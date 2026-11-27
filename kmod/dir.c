@@ -282,13 +282,39 @@ static int cetrafs_sr_dirent(struct buffer_head *bh, void *unused)
     return !cetrafs_tear_injected() && cetrafs_dirent_block_valid(bh) ? CETRAFS_SR_KEEP : CETRAFS_SR_TORN;
 }
 
+/* TEST ONLY: the reader takes the address as given, as before audit
+ * N-250 -- the control of tests/kernel/dirent_read_addr.sh. */
+static bool cetrafs_dirent_read_addr_unchecked;
+cetrafs_test_param(dirent_read_addr_unchecked, cetrafs_dirent_read_addr_unchecked, bool, 0644);
+MODULE_PARM_DESC(dirent_read_addr_unchecked, "TEST ONLY: the dirent reader does not check its block's address");
+
 static struct buffer_head *__cetrafs_dirent_bread_why(struct super_block *sb, u64 ino, u64 generation, u64 lba,
                                                       int *why)
 {
     struct buffer_head *bh = NULL;
-    int nread;
+    int nread, chk;
 
     *why = -EIO;
+
+    /* The address was read off the disk (rule 19). The walks check their
+     * extents before they get here; the reader checks it too, as
+     * cetrafs_blk_tail_bread() does for every other block kind, so no
+     * caller can aim a read -- and the journaled rewrite after it -- at
+     * a block outside the data regions (audit N-250). */
+    chk = READ_ONCE(cetrafs_dirent_read_addr_unchecked) ? 0 : cetrafs_lba_run_check(sb, lba, 1);
+    if (chk == -EAGAIN) {
+        *why = -EAGAIN; /* past a layout this node has not caught up with */
+        return NULL;
+    }
+    if (chk) {
+        pr_err_ratelimited("dirent block %llu is not a data address -- refusing it (fsck)\n",
+                           (unsigned long long) lba);
+        if (cetrafs_tree_damage_unowned())
+            ino = generation = 0;
+        cetrafs_sb_corrupt_owner(sb, ino, generation);
+        *why = -EUCLEAN;
+        return NULL;
+    }
 
     /* Read again on a mismatch rather than give up. A mismatch
      * here means a writer on ANOTHER node has a partially-written
@@ -316,6 +342,10 @@ static struct buffer_head *__cetrafs_dirent_bread_why(struct super_block *sb, u6
                            CETRAFS_DIRENT_READ_RETRIES);
         return NULL;
     }
+    /* Whatever the verdict below, the last attempt's buffer is cached
+     * and uptodate with content that did not verify: dropped, so no
+     * reader is served it (as cetrafs_blk_tail_bread()). */
+    cetrafs_invalidate_block(sb, lba);
     if (cetrafs_dirent_tear_explained(sb, ino, lba)) {
         *why = -EAGAIN;
         return NULL;
@@ -690,6 +720,12 @@ static bool cetrafs_dir_density_unchecked;
 cetrafs_test_param(dir_density_unchecked, cetrafs_dir_density_unchecked, bool, 0644);
 MODULE_PARM_DESC(dir_density_unchecked, "TEST ONLY: a directory's extents may leave logical gaps");
 
+/* TEST ONLY: the directory walk's extent address check is skipped, so the
+ * dirent reader's own is the only one left (tests/kernel/dirent_read_addr.sh). */
+static bool cetrafs_dir_addr_unchecked;
+cetrafs_test_param(dir_addr_unchecked, cetrafs_dir_addr_unchecked, bool, 0644);
+MODULE_PARM_DESC(dir_addr_unchecked, "TEST ONLY: a directory's extents are not address-checked by the walk");
+
 /* TEST ONLY: growth writes into the block it mapped without looking, as
  * before audit 2026-11-22 N-28 -- with dir_density_unchecked, the
  * control of tests/kernel/dir_sparse_refused.sh. */
@@ -741,6 +777,8 @@ static int cetrafs_dir_extents_addr_ok(struct inode *dir, const struct cetrafs_d
             return -EUCLEAN;
         }
 
+        if (READ_ONCE(cetrafs_dir_addr_unchecked))
+            chk = 0; /* test-only, see the knob */
         if (chk == -EAGAIN)
             return -EIO; /* past a layout this node cannot catch up with: not damage */
         if (chk) {
@@ -2997,7 +3035,6 @@ static int cetrafs_dir_tally_modes(struct super_block *sb, u64 dir_ino, struct c
     kfree(craw);
     return 0;
 }
-
 
 struct cetrafs_name_tally {
     const u64 *inos;
