@@ -344,6 +344,7 @@ struct cetrafs_zg_cas_ctx {
     bool reassert;   /* a mount re-asserting a ZG it still owns: bump hb_seq */
     bool took_unowned; /* claim: the swap found the Zone Group unowned (released by its owner) */
     bool released;     /* release: this pass gave it back (not "it was not ours any more") */
+    bool owner_moved;  /* -EBUSY because the owner is not who we expected, not a contended swap */
 };
 
 /*
@@ -383,9 +384,12 @@ static int cetrafs_zg_cas_mutate(void *image, unsigned int len, void *priv)
 
     ctx->took_unowned = false; /* this pass's, not a lost compare's */
     ctx->released = false;
+    ctx->owner_moved = false;
     if (ctx->reassert) {
-        if (owner != (u16) ctx->my_node_id)
+        if (owner != (u16) ctx->my_node_id) {
+            ctx->owner_moved = true;
             return -EBUSY; /* a peer took it while we were away */
+        }
     } else if (ctx->claim) {
         bool unowned = (owner == CETRAFS_NODE_ID_NONE);
         /* The owner id alone names a ROW, not an incarnation: the owner
@@ -396,8 +400,10 @@ static int cetrafs_zg_cas_mutate(void *image, unsigned int len, void *priv)
 
         if (owner == (u16) ctx->my_node_id)
             return 1; /* already ours -- nothing to swap */
-        if (!unowned && !stealable)
+        if (!unowned && !stealable) {
+            ctx->owner_moved = true;
             return -EBUSY; /* a live peer owns it (or took it since we looked) */
+        }
 
         ctx->took_unowned = unowned;
         zg->owner_node_id = cpu_to_le16((u16) ctx->my_node_id);
@@ -417,12 +423,23 @@ static int cetrafs_zg_cas_mutate(void *image, unsigned int len, void *priv)
     return 0;
 }
 
+/* TEST ONLY, one-shot: the next Zone Group swap gives up as a contended
+ * one does after its retries (-EBUSY, the mutator never run) -- the
+ * control of tests/kernel/zg_reassert_contended.sh. */
+static bool cetrafs_zg_cas_contended_once;
+cetrafs_test_param(zg_cas_contended_once, cetrafs_zg_cas_contended_once, bool, 0644);
+MODULE_PARM_DESC(zg_cas_contended_once, "TEST ONLY: the next Zone Group swap runs out of retries");
+
 static int cetrafs_zg_cas(struct super_block *sb, u32 zg_id, struct cetrafs_zg_cas_ctx *ctx)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
 
     if (!raw_sb)
         return -EINVAL;
+    if (unlikely(READ_ONCE(cetrafs_zg_cas_contended_once)) && xchg(&cetrafs_zg_cas_contended_once, false)) {
+        ctx->owner_moved = false;
+        return -EBUSY; /* test-only, see the knob */
+    }
     return cetrafs_cas_record(sb, le64_to_cpu(raw_sb->zg_table_start) + zg_id, cetrafs_zg_cas_mutate, ctx);
 }
 
@@ -1358,10 +1375,19 @@ static int __cetrafs_zg_try_claim_one(struct super_block *sb,
         struct cetrafs_zg_cas_ctx rctx = {.my_node_id = my_node_id, .claim = true, .reassert = true};
 
         ret = cetrafs_zg_cas(sb, zg_id, &rctx);
-        if (ret == -EBUSY) {
+        if (ret == -EBUSY && rctx.owner_moved) {
             pr_warn("ZG claim: ZG %u was taken by a peer while this node was away\n", zg_id);
             ret = 0;
             goto out_unlock;
+        }
+        /* -EBUSY with the owner still us is the swap running out of
+         * retries on a contended record: nobody took the Zone Group, and
+         * reading it as taken left this node not using a group the
+         * device still says is its own (audit N-179). Fail instead. */
+        if (ret == -EBUSY) {
+            pr_err("ZG claim: ZG %u is still this node's, but re-asserting it did not land (record contended)\n",
+                   zg_id);
+            ret = -EAGAIN;
         }
         if (ret)
             goto out_unlock;

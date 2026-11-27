@@ -2476,6 +2476,7 @@ cetrafs_rename_locked below:the-target-changed-cetrafs_rename-retries
 cetrafs_nslock_try below:a-held-lock-the-acquire-loop-waits-on
 cetrafs_nslock_mutate below:a-cas-callback-held-by-another
 cetrafs_zg_cas_mutate below:a-cas-callback-owned-by-a-live-peer
+cetrafs_zg_cas final:test-injection-a-contended-swap-out-of-retries
 cetrafs_caw_scsi below:a-miscompare-the-cas-loop-re-reads
 cetrafs_node_fence_peer_full below:the-peer-came-back-callers-wait-as-for-a-live-holder
 cetrafs_journal_replay_node_scoped below:the-node-came-back-its-own-mount-replays
