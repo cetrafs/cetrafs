@@ -153,6 +153,12 @@ static bool cetrafs_xattr_read_judges;
 cetrafs_test_param(xattr_read_judges, cetrafs_xattr_read_judges, bool, 0644);
 MODULE_PARM_DESC(xattr_read_judges, "TEST ONLY: a lockless xattr read judges a bad block before re-reading the record");
 
+/* TEST ONLY: a dead record's bad xattr block is judged damage, as before
+ * audit N-193 (tests/kernel/xattr_read_dead_record.sh). */
+static bool cetrafs_xattr_read_dead_judges;
+cetrafs_test_param(xattr_read_dead_judges, cetrafs_xattr_read_dead_judges, bool, 0644);
+MODULE_PARM_DESC(xattr_read_dead_judges, "TEST ONLY: a lockless xattr read judges a dead record's bad block as damage");
+
 static int cetrafs_xattr_read_block(struct inode *inode, void **out)
 {
     struct super_block *sb = inode->i_sb;
@@ -207,6 +213,16 @@ static int cetrafs_xattr_read_block(struct inode *inode, void **out)
                 goto out;
             if (cetrafs_le64(raw.generation) == cetrafs_inode_get_generation(inode) &&
                 cetrafs_le64(raw.xattr_block) == lba && cetrafs_le64(raw.xattr_seq) == seq) {
+                /* A DEAD record still names its block: evict frees the
+                 * blocks and leaves the record as it was (super_ops.c),
+                 * and a holder that never opened the file -- a process
+                 * whose cwd it is -- does not stop a peer's evict. The
+                 * block can be anybody's now: no xattrs, and no damage
+                 * (audit N-193). */
+                if (cetrafs_le32(raw.nlink) == 0 && !READ_ONCE(cetrafs_xattr_read_dead_judges)) {
+                    ret = -ENODATA;
+                    goto out;
+                }
                 cetrafs_blk_tail_judge(sb, inode->i_ino, cetrafs_inode_get_generation(inode), lba, "xattr");
                 ret = -EIO;
                 goto out;
