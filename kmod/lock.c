@@ -7814,6 +7814,15 @@ out:
  * on-disk EXCLUSIVE claim (only if it is still ours -- a CAS), leaving the
  * fd open. The migration orchestrator flock(LOCK_UN)s to open the handoff
  * window, then flock(LOCK_EX) again on the same fd to close it.
+ *
+ * Not a durability point, by design (audit N-22): the window opens while
+ * the source still writes, so a flush here would cover nothing that
+ * follows it. The destination's view at switchover is made durable by
+ * the source's own flush (qemu's when it stops the VM) or close, and kept
+ * fresh by nofilelock's file_seq gate. cetrafs_lock_suspend(), the
+ * default mount's LOCK_UN, is different: it hands over a file this node
+ * stops writing, so it drains and makes it durable first.
+ * docs/internal/OPERATIONS.md ("LOCK_UN is not a durability point").
  */
 static int cetrafs_lock_explicit_release(struct inode *inode, struct file *file)
 {
