@@ -22,9 +22,9 @@
 # -- the mode that otherwise prints no summary and reads like success.
 
 RUN     := ./run.sh
-# io_shim is an LD_PRELOAD library, not a program: fsck_io_partial.sh
-# builds it itself with -shared.
-HELPERS := $(patsubst helpers/%.c,.build/%,$(filter-out helpers/io_shim.c,$(wildcard helpers/*.c)))
+# io_shim and sigalloc_shim are LD_PRELOAD libraries, not programs: their
+# suites (fsck_io_partial.sh, repair_handlers_no_alloc.sh) build them with -shared.
+HELPERS := $(patsubst helpers/%.c,.build/%,$(filter-out helpers/io_shim.c helpers/sigalloc_shim.c,$(wildcard helpers/*.c)))
 CFLAGS  := -D_FILE_OFFSET_BITS=64 -I ../include -I ../userspace -O2 -std=gnu99
 
 .PHONY: check image kernel list helpers run caw sparse soak matrix clean crash crash-a crash-b share
