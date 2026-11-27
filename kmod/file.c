@@ -8354,8 +8354,7 @@ static int __cetrafs_truncate_shrink(struct inode *inode, loff_t new_size)
         fd_seq = cetrafs_inode_fd_seq(inode);
         ret = unlikely(cetrafs_fail_extent_record_write) ? -EIO
                                                          : cetrafs_write_raw_inode_fd_planned(sb, inode->i_ino, &raw, inode,
-                                                                                              cetrafs_le64(old_raw.file_seq),
-                                                                                              &landed);
+                                                                                              &old_raw, &landed);
         if (!ret) {
             cetrafs_inode_fd_published(inode, fd_seq); /* this publish supersedes the overlaid shadow */
             i_size_write(inode, new_size);
@@ -8804,7 +8803,7 @@ static int cetrafs_do_allocate(struct inode *inode, loff_t offset, loff_t len, b
 #define raw (recs[0])
 #define old_raw (recs[1])
     u64 b, start_block, end_block, hint = 0;
-    u64 added = 0, meta_blocks = 0, plan_seq;
+    u64 added = 0, meta_blocks = 0;
     bool foreign = false, announced = false; /* the old tree's meta is a peer's (cetrafs_frees_begin()) */
     loff_t end = offset + len;
     cetrafs_extent_t *add = NULL, *flat = NULL;
@@ -8871,7 +8870,6 @@ static int cetrafs_do_allocate(struct inode *inode, loff_t offset, loff_t len, b
         ret = -EIO;
         goto out_free;
     }
-    plan_seq = cetrafs_le64(raw.file_seq);
     old_raw = raw; /* its eh/et name the OLD tree, freed after the publish */
     /*
      * The tree holds a bounded number of extents, and on a fragmented
@@ -9125,7 +9123,7 @@ static int cetrafs_do_allocate(struct inode *inode, loff_t offset, loff_t len, b
 
         cetrafs_inode_fd_pub_lock(inode);
         fd_seq = cetrafs_inode_fd_seq(inode);
-        ret = cetrafs_write_raw_inode_fd_planned(sb, inode->i_ino, &raw, inode, plan_seq, &landed);
+        ret = cetrafs_write_raw_inode_fd_planned(sb, inode->i_ino, &raw, inode, &old_raw, &landed);
         if (!ret)
             cetrafs_inode_fd_published(inode, fd_seq); /* this publish supersedes the overlaid shadow */
         cetrafs_inode_fd_pub_unlock(inode);
@@ -9989,8 +9987,7 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
         raw.atime = cetrafs_cpu_to_le64(cetrafs_atime_disk(inode));
         ret = unlikely(cetrafs_fail_extent_record_write) ? -EIO
                                                          : cetrafs_write_raw_inode_fd_planned(sb, inode->i_ino, &raw, inode,
-                                                                                              cetrafs_le64(old_raw.file_seq),
-                                                                                              &landed);
+                                                                                              &old_raw, &landed);
         if (!ret)
             cetrafs_inode_fd_published(inode, fd_seq); /* this publish supersedes the overlaid shadow */
         cetrafs_inode_fd_pub_unlock(inode);

@@ -1688,6 +1688,36 @@ static int cetrafs_fd_write_mutate(void *image, unsigned int len, void *priv)
     return 0;
 }
 
+/* TEST ONLY (fd_cas_lost_ack_moved): publish 'src' again with a byte of
+ * an unused inline slot changed -- a root that is neither tree and still
+ * names every child the published one does. */
+static void cetrafs_fd_publish_moved(struct super_block *sb, u64 ino, u64 lba, const cetrafs_inode_t *src,
+                                     struct inode *self)
+{
+    struct cetrafs_fd_write_ctx c = {.sb = sb, .self = self};
+    cetrafs_inode_t *peer;
+    int r;
+
+    if (cetrafs_le16(src->eh.eh_entries) >= ARRAY_SIZE(src->et.leaf)) {
+        pr_info("TEST fd_cas_lost_ack_moved: ino=%llu has no unused inline slot -- not moved\n",
+                (unsigned long long) ino);
+        return;
+    }
+    peer = kmemdup(src, sizeof(*src), GFP_NOFS);
+    if (!peer)
+        return;
+    ((u8 *) &peer->et.leaf[ARRAY_SIZE(peer->et.leaf) - 1])[0] ^= 0x5a;
+    c.src = peer;
+    if (self)
+        cetrafs_inode_claim_lock(self);
+    r = cetrafs_cas_record_fd_seeded(sb, lba, NULL, 0, cetrafs_fd_write_mutate, &c);
+    if (self)
+        cetrafs_inode_claim_unlock(self);
+    pr_info("TEST fd_cas_lost_ack_moved: ino=%llu a later publish names a third root (%d)\n",
+            (unsigned long long) ino, r);
+    kfree(peer);
+}
+
 /*
  * Publish a record's FILE-domain sector: size, blocks, atime/mtime,
  * flags and the extent root, from 'src' (whose ns half carries the
@@ -1712,9 +1742,57 @@ MODULE_PARM_DESC(fd_landed_hidden, "TEST ONLY: a publish that landed and then fa
 static bool cetrafs_fd_cas_lost_ack;
 cetrafs_test_param(fd_cas_lost_ack, cetrafs_fd_cas_lost_ack, bool, 0644);
 MODULE_PARM_DESC(fd_cas_lost_ack, "TEST ONLY: the next fd-sector swap lands but reports an error, as an unsettled timeout");
+/* TEST ONLY: with fd_cas_lost_ack, a later publish lands over ours before
+ * the record is asked -- a peer's, built on ours: its root differs from
+ * both trees and still names our new leaves (tests/kernel/
+ * publish_unknown_neither.sh). And its control: a record naming neither
+ * tree is taken as the old one, as before audit 2026-11-22 N-215. */
+static bool cetrafs_fd_cas_lost_ack_moved;
+cetrafs_test_param(fd_cas_lost_ack_moved, cetrafs_fd_cas_lost_ack_moved, bool, 0644);
+MODULE_PARM_DESC(fd_cas_lost_ack_moved, "TEST ONLY: after fd_cas_lost_ack, a later publish names a third root");
+static bool cetrafs_publish_undo_on_neither;
+cetrafs_test_param(publish_undo_on_neither, cetrafs_publish_undo_on_neither, bool, 0644);
+MODULE_PARM_DESC(publish_undo_on_neither, "TEST ONLY: an unknown publish whose record names neither tree is undone");
+
+static bool cetrafs_tree_root_eq(const cetrafs_inode_t *a, const cetrafs_inode_t *b)
+{
+    return !memcmp(&a->eh, &b->eh, sizeof(a->eh)) && !memcmp(&a->et, &b->et, sizeof(a->et));
+}
+
+/*
+ * Which tree the record names after a publish whose outcome is unknown
+ * (rule 21: an unknown publish frees nothing). 'new' is what was
+ * published, 'old' (may be NULL) the record it was built from. OLD only
+ * when a fresh read shows the tree the publish replaced: the swap did
+ * not land, and nothing names the new tree -- the one verdict that lets
+ * a caller undo. NEW when it shows the published tree. Anything else is
+ * UNKNOWN: unreadable, or a third tree -- a later publish built on ours
+ * (a peer under nofilelock, or this node's own boundary) can still name
+ * our new leaves through a root that differs from both, so "not the new
+ * root" is not "the new tree is unreferenced" (audit 2026-11-22 N-215).
+ */
+enum cetrafs_pub_verdict cetrafs_publish_verdict(struct super_block *sb, u64 ino, const cetrafs_inode_t *new,
+                                                 const cetrafs_inode_t *old)
+{
+    enum cetrafs_pub_verdict v = CETRAFS_PUB_UNKNOWN;
+    cetrafs_inode_t *now = kmalloc(sizeof(*now), GFP_NOFS);
+
+    if (!now)
+        return v;
+    cetrafs_invalidate_raw_inode(sb, ino);
+    if (!cetrafs_read_raw_inode(sb, ino, now)) {
+        if (cetrafs_tree_root_eq(now, new))
+            v = CETRAFS_PUB_NEW;
+        else if ((old && cetrafs_tree_root_eq(now, old)) || READ_ONCE(cetrafs_publish_undo_on_neither))
+            v = CETRAFS_PUB_OLD;
+    }
+    kfree(now);
+    return v;
+}
 
 static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const cetrafs_inode_t *src,
-                                       struct inode *self, const u64 *plan_seq, bool *landed)
+                                       struct inode *self, const u64 *plan_seq, const cetrafs_inode_t *old,
+                                       bool *landed, enum cetrafs_pub_verdict *verdict)
 {
     struct cetrafs_fd_write_ctx ctx = {.src = src, .sb = sb, .self = self};
     u64 lba = cetrafs_inode_lba(sb, ino);
@@ -1752,8 +1830,11 @@ static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const c
         ret = cetrafs_cas_record_fd_seeded(sb, lba, NULL, 0, cetrafs_fd_write_mutate, &ctx);
         if (self)
             cetrafs_inode_claim_unlock(self);
-        if (!ret && xchg(&cetrafs_fd_cas_lost_ack, false))
+        if (!ret && xchg(&cetrafs_fd_cas_lost_ack, false)) {
+            if (xchg(&cetrafs_fd_cas_lost_ack_moved, false))
+                cetrafs_fd_publish_moved(sb, ino, lba, src, self);
             ret = -EIO; /* TEST ONLY: landed, reported as an outcome unknown */
+        }
 
         if (ret == 0) {
             int fret;
@@ -1808,20 +1889,15 @@ static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const c
             /* A failed swap is not proof that nothing landed: one whose
              * command timed out and could not be settled returns an
              * error with its outcome unknown (caw.c, the undecided
-             * path). Undoing it frees the new tree -- safe exactly when
-             * the record does not name it, so ask the record (rule 21:
-             * an unknown publish frees nothing). Unreadable: unknown. */
-            cetrafs_inode_t *now = kmalloc(sizeof(*now), GFP_NOFS);
+             * path). Undoing it frees the new tree -- safe only when the
+             * record provably still names the old one, so ask the record
+             * (cetrafs_publish_verdict()). */
+            enum cetrafs_pub_verdict v = cetrafs_publish_verdict(sb, ino, src, old);
 
-            if (!now) {
+            if (v != CETRAFS_PUB_OLD)
                 *landed = true;
-            } else {
-                cetrafs_invalidate_raw_inode(sb, ino);
-                if (cetrafs_read_raw_inode(sb, ino, now) || (!memcmp(&now->eh, &src->eh, sizeof(now->eh)) &&
-                                                             !memcmp(&now->et, &src->et, sizeof(now->et))))
-                    *landed = true;
-                kfree(now);
-            }
+            if (verdict)
+                *verdict = v;
         }
         return ret;
     }
@@ -1830,7 +1906,16 @@ static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const c
 int cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const cetrafs_inode_t *src, struct inode *self,
                                bool *landed)
 {
-    return __cetrafs_write_raw_inode_fd(sb, ino, src, self, NULL, landed);
+    return __cetrafs_write_raw_inode_fd(sb, ino, src, self, NULL, NULL, landed, NULL);
+}
+
+/* The same publish, judged against 'old' when its outcome is unknown:
+ * *verdict says what the record was found to name (left as it was when
+ * no record had to be asked). */
+int cetrafs_write_raw_inode_fd_judged(struct super_block *sb, u64 ino, const cetrafs_inode_t *src, struct inode *self,
+                                      const cetrafs_inode_t *old, bool *landed, enum cetrafs_pub_verdict *verdict)
+{
+    return __cetrafs_write_raw_inode_fd(sb, ino, src, self, NULL, old, landed, verdict);
 }
 
 /*
@@ -1938,12 +2023,16 @@ int cetrafs_inode_forget_tree(struct super_block *sb, u64 ino, u64 generation, u
 
 
 /* The same publish, refused with -ETXTBSY if another node stamped the
- * file sector since 'plan_seq' -- for a caller that built what it
- * publishes from a record read earlier (truncate, punch). */
+ * file sector since 'old' was read -- for a caller that built what it
+ * publishes from that record (truncate, punch, fallocate). An unknown
+ * outcome is judged against it: *landed stays false only if the record
+ * still names old's tree. */
 int cetrafs_write_raw_inode_fd_planned(struct super_block *sb, u64 ino, const cetrafs_inode_t *src,
-                                       struct inode *self, u64 plan_seq, bool *landed)
+                                       struct inode *self, const cetrafs_inode_t *old, bool *landed)
 {
-    return __cetrafs_write_raw_inode_fd(sb, ino, src, self, &plan_seq, landed);
+    u64 plan_seq = cetrafs_le64(old->file_seq);
+
+    return __cetrafs_write_raw_inode_fd(sb, ino, src, self, &plan_seq, old, landed, NULL);
 }
 
 /* TEST ONLY, one-shot: the next record write of inode

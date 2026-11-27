@@ -2015,7 +2015,14 @@ int cetrafs_inode_ns_cas_or_skip(struct super_block *sb, u64 ino, u64 generation
 int cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const cetrafs_inode_t *src, struct inode *self,
                                bool *landed);
 int cetrafs_write_raw_inode_fd_planned(struct super_block *sb, u64 ino, const cetrafs_inode_t *src,
-                                       struct inode *self, u64 plan_seq, bool *landed);
+                                       struct inode *self, const cetrafs_inode_t *old, bool *landed);
+/* What a record names after a publish whose outcome is unknown: undo
+ * (free the new tree) on CETRAFS_PUB_OLD alone (inode.c). */
+enum cetrafs_pub_verdict { CETRAFS_PUB_UNJUDGED, CETRAFS_PUB_UNKNOWN, CETRAFS_PUB_OLD, CETRAFS_PUB_NEW };
+enum cetrafs_pub_verdict cetrafs_publish_verdict(struct super_block *sb, u64 ino, const cetrafs_inode_t *new,
+                                                 const cetrafs_inode_t *old);
+int cetrafs_write_raw_inode_fd_judged(struct super_block *sb, u64 ino, const cetrafs_inode_t *src, struct inode *self,
+                                      const cetrafs_inode_t *old, bool *landed, enum cetrafs_pub_verdict *verdict);
 int cetrafs_inode_ns_zero_nlink(struct super_block *sb, u64 ino, const cetrafs_inode_t *seed);
 /* Inode-number arbitration between a creator and an orphan scrub, on the
  * record itself -- see inode.c. */

@@ -235,6 +235,31 @@ rm -f "$XPL"
 [ -z "$TBAD" ] && pass "record readers: the torn-read retry loop is cetrafs_read_stable() alone" ||
     fail "record readers: an open-coded torn-read retry outside cetrafs_read_stable():$TBAD -- use the helper, or list it in TEAR_OK with why"
 
+# Class 61: what a record names after a publish of unknown outcome is
+# judged in one place, cetrafs_publish_verdict(), which undoes only on
+# proof of the OLD tree. Two copies had drifted: one undid on "not the
+# new root" (audit 2026-11-22 N-215). A root compared anywhere else is a
+# verdict grown back.
+root_cmps() { # <files...>: file:fn comparing an extent root (eh) with memcmp
+    local f
+    for f in "$@"; do
+        awk -v F="$(basename "$f")" '
+            /^[a-z].*\(/ && !/;$/ { match($0, /[a-z_0-9]+\(/); fname = substr($0, RSTART, RLENGTH - 1) }
+            /^[[:space:]]*\*/ || /^[[:space:]]*\/\*/ { next }
+            /memcmp\(&[a-z_0-9]+(->|\.)eh,/ { print F "|" fname }' "$f"
+    done | sort -u
+}
+RCP="$(mktemp -d)"
+printf 'static int planted_undo(const cetrafs_inode_t *now, const cetrafs_inode_t *src)\n{\n    return !memcmp(&now->eh, &src->eh, sizeof(now->eh));\n}\n' >"$RCP/planted.c"
+[ "$(root_cmps "$RCP/planted.c")" = "planted.c|planted_undo" ] &&
+    pass "class 61: control -- a planted root comparison is found" ||
+    fail "class 61: control -- the planted comparison gave '$(root_cmps "$RCP/planted.c")'"
+rm -rf "$RCP"
+RC="$(root_cmps "$K"/*.c | tr '\n' ' ' | sed 's/ $//')"
+[ "$RC" = "inode.c|cetrafs_tree_root_eq" ] &&
+    pass "class 61: an unknown publish is judged by cetrafs_publish_verdict() alone" ||
+    fail "class 61: extent roots compared outside cetrafs_tree_root_eq(): '$RC' -- judge an unknown publish with cetrafs_publish_verdict()"
+
 log "checking no forced-fresh read turns a racing NULL into a hard error"
 # CLAUDE.md: a NULL from a forced-fresh read is usually another thread's
 # invalidation, not a device error -- any site whose NULL becomes -EIO

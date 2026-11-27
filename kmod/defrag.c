@@ -751,6 +751,7 @@ static int cetrafs_defrag_commit(struct inode *inode,
     u64 meta = 0;
     bool verdict_old = false; /* a failed publish proven NOT to have landed */
     bool landed = false;      /* the publish reached the device, whatever it returned */
+    enum cetrafs_pub_verdict v = CETRAFS_PUB_UNJUDGED; /* what a failed publish's record named */
     int ret;
 
     out = kvmalloc_array(cap, sizeof(*out), GFP_KERNEL);
@@ -810,6 +811,7 @@ static int cetrafs_defrag_commit(struct inode *inode,
         u64 fd_seq;
 
         verdict_old = false;
+        v = CETRAFS_PUB_UNJUDGED;
         cetrafs_inode_fd_pub_lock(inode);
         /*
          * Size and times come from the LIVE inode, read under the
@@ -829,44 +831,37 @@ static int cetrafs_defrag_commit(struct inode *inode,
         raw->atime = cetrafs_cpu_to_le64(cetrafs_atime_disk(inode));
         raw->mtime = cetrafs_cpu_to_le64(cetrafs_mtime_disk(inode));
         fd_seq = cetrafs_inode_fd_seq(inode);
-        ret = cetrafs_write_raw_inode_fd(sb, inode->i_ino, raw, inode, &landed);
+        ret = cetrafs_write_raw_inode_fd_judged(sb, inode->i_ino, raw, inode, old, &landed, &v);
         if (!ret && cetrafs_defrag_publish_lost_ack) {
             cetrafs_defrag_publish_lost_ack = false;
             landed = false; /* an outcome the caller cannot know */
             ret = -EIO;     /* test only, see the knob */
         }
-        if (ret && !landed) {
+        if (ret && !landed && v == CETRAFS_PUB_UNJUDGED) {
             /*
-             * A failed publish is not proof that nothing landed: a CAS
-             * whose timeout could not be settled returns an error with
-             * its outcome unknown. Freeing the new tree on the strength
-             * of the error alone leaves a record that may name it
-             * reading FREE to the allocator. Ask the record which tree
-             * it names -- under this mutex, so a landing is marked
-             * published exactly as a clean one is -- and free only what
-             * it provably does not name. If it cannot say, free
-             * neither: a leak the scrub reclaims, never a shared block.
+             * A failed publish is not proof that nothing landed, and the
+             * publish did not ask the record (it failed before its swap,
+             * or the knob above stands in for an unknown outcome). Ask it
+             * -- under this mutex, so a landing is marked published
+             * exactly as a clean one is -- and free only what it provably
+             * does not name (cetrafs_publish_verdict()).
              */
-            cetrafs_inode_t *now = kmalloc(sizeof(*now), GFP_NOFS);
-            int vret = -ENOMEM;
-
-            if (now) {
-                cetrafs_invalidate_raw_inode(sb, inode->i_ino);
-                vret = cetrafs_read_raw_inode(sb, inode->i_ino, now);
-            }
-            if (!vret && !memcmp(&now->eh, &raw->eh, sizeof(now->eh)) && !memcmp(&now->et, &raw->et, sizeof(now->et))) {
+            v = cetrafs_publish_verdict(sb, inode->i_ino, raw, old);
+            if (v == CETRAFS_PUB_NEW) {
                 pr_warn("defrag: ino=%llu publish reported %d but the record names the new tree -- keeping it\n",
                         (unsigned long long) inode->i_ino, ret);
                 ret = 0;
-            } else if (!vret && !memcmp(&now->eh, &old->eh, sizeof(now->eh)) &&
-                       !memcmp(&now->et, &old->et, sizeof(now->et))) {
-                verdict_old = true;
-            } else {
-                pr_err("defrag: ino=%llu publish failed (%d) and the record names neither tree (%d) -- freeing "
-                       "neither, nor the copied data; what is unreferenced is a leak the scrub reclaims\n",
-                       (unsigned long long) inode->i_ino, ret, vret);
             }
-            kfree(now);
+        }
+        if (ret && v == CETRAFS_PUB_OLD) {
+            verdict_old = true;
+        } else if (ret && v == CETRAFS_PUB_UNKNOWN) {
+            /* If it cannot say, free neither: a leak the scrub
+             * reclaims, never a shared block. */
+            pr_err("defrag: ino=%llu publish failed (%d) and the record names neither tree -- freeing neither, nor "
+                   "the copied data; what is unreferenced is a leak the scrub reclaims\n",
+                   (unsigned long long) inode->i_ino, ret);
+            landed = false;
         }
         if (!ret)
             cetrafs_inode_fd_published(inode, fd_seq); /* this publish supersedes the overlaid shadow */
