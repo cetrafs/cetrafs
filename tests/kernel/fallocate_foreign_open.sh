@@ -16,12 +16,17 @@
 # where ETXTBSY was a guest I/O error for a whole migration pre-copy
 # (audit 2026-11-15 B-11). For the same reason a resize to the size the
 # file already has succeeds -- it frees nothing -- while a real resize
-# stays refused.
+# stays refused. Unless it owes a setuid/setgid kill: the VFS makes that
+# a mode change, a chmod under a live peer is refused, and the same-size
+# answer used to return 0 and drop the kill in silence (audit 2026-11-22
+# N-73) -- an unprivileged same-size truncate of a 6777 file now fails
+# ETXTBSY and leaves the mode for its writer to judge.
 #
 # DISCRIMINATION: remove the check from cetrafs_fallocate()'s ALLOCATE
 # branch and the first assertion fails -- the preallocation succeeds and
 # takes blocks while the peer is still using the file.
 # falloc_foreign_etxtbsy=1 (the old answers): ETXTBSY for both.
+# setattr_same_size_drops_kill=1: the kill case returns 0 again.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -39,12 +44,16 @@ require_cetrafs_mount "$MNT"
 
 dd if=/dev/zero of="$MNT/image" bs=4096 count=64 conv=fsync status=none
 INO="$(stat -c '%i' "$MNT/image")"
+dd if=/dev/zero of="$MNT/suid" bs=4096 count=4 conv=fsync status=none
+chmod 6777 "$MNT/suid"
+SINO="$(stat -c '%i' "$MNT/suid")"
 FREE_BEFORE="$(sed -n 's/^free_data_blocks: //p' "$(ct_procdir "$DEV")/info")"
 ct_umount "$MNT"
 
 # A peer that registered, still beats, and has the file OPEN -- not a
 # lock claim: under nofilelock there is none, which is the whole point.
 "$LOCK_POKE" "$DEV" "$INO" --reader 1 >/dev/null
+"$LOCK_POKE" "$DEV" "$SINO" --reader 1 >/dev/null
 ct_mount "$DEV" "$MNT"
 "$NODE_POKE" "$DEV" 1 1 aa "$(date +%s)" >/dev/null
 
@@ -77,7 +86,27 @@ PY
 # A write fd is needed, and the access rule refuses a write-open while
 # a live peer reads (access_rule.sh). Turn that half off for this one
 # open, so fallocate's own check is the only thing that can refuse.
+# <blocks>: the same, as nobody (no CAP_FSETID), on the 6777 file
+trunc_nobody() {
+    python3 - "$MNT/suid" "$1" <<'PY'
+import os, sys
+os.setgroups([]); os.setgid(65534); os.setuid(65534)
+f = os.open(sys.argv[1], os.O_RDWR)
+try:
+    os.ftruncate(f, int(sys.argv[2]) * 4096); print("0 0")
+except OSError as e:
+    print("-1 %d" % e.errno)
+os.close(f)
+PY
+}
+
 ct_param_set lock_ignore_readers 1
+KSAME="$(trunc_nobody 4)"
+KMODE="$(stat -c %a "$MNT/suid")"
+ct_param_set setattr_same_size_drops_kill 1
+KCTL="$(trunc_nobody 4)"
+ct_param_set setattr_same_size_drops_kill 0
+KCMODE="$(stat -c %a "$MNT/suid")"
 OUT="$(falloc)"
 TSAME="$(trunc 64)"
 TGROW="$(trunc 80)"
@@ -98,6 +127,14 @@ log "control (old answers): fallocate -> $COUT, truncate same size -> $CSAME"
 [ "$COUT" = "-1 26" ] && [ "$CSAME" = "-1 26" ] && pass "control: the old answers were ETXTBSY for both" ||
     fail "control: the old answers were $COUT / $CSAME -- the knob does not reach them"
 
+log "same-size truncate owing a kill -> $KSAME mode $KMODE; control -> $KCTL mode $KCMODE"
+[ "$KCMODE" = 6777 ] || fail "setup: the 6777 file's mode is $KCMODE before the control"
+[ "$KSAME" = "-1 26" ] && [ "$KMODE" = 6777 ] &&
+    pass "a same-size truncate owing a setuid kill is refused (ETXTBSY), not done without it" ||
+    fail "a same-size truncate owing a setuid kill returned $KSAME with mode $KMODE"
+[ "$KCTL" = "0 0" ] && pass "control: the old answer returned 0 and kept 6777 -- the kill dropped" ||
+    fail "control: the old answer was $KCTL -- the knob does not reach it"
+
 FREE_NOW="$(sed -n 's/^free_data_blocks: //p' "$(ct_procdir "$DEV")/info")"
 [ "$FREE_NOW" = "$FREE_BEFORE" ] &&
     pass "and took no block from the allocator ($FREE_NOW)" ||
@@ -109,6 +146,8 @@ ct_umount "$MNT"
 "$NODE_POKE" "$DEV" 1 0 aa 0 >/dev/null
 "$LOCK_POKE" "$DEV" "$INO" --reader 65535 >/dev/null 2>&1 ||
     "$LOCK_POKE" "$DEV" "$INO" 65535 0 >/dev/null
+"$LOCK_POKE" "$DEV" "$SINO" --reader 65535 >/dev/null 2>&1 ||
+    "$LOCK_POKE" "$DEV" "$SINO" 65535 0 >/dev/null
 ct_mount "$DEV" "$MNT"
 
 OUT2="$(falloc)"

@@ -10175,6 +10175,13 @@ static bool cetrafs_setattr_ns_fail_once;
 cetrafs_test_param(setattr_ns_fail_once, cetrafs_setattr_ns_fail_once, bool, 0644);
 MODULE_PARM_DESC(setattr_ns_fail_once, "TEST ONLY: fail setattr's next namespace-sector publish with -EIO");
 
+/* TEST ONLY: a same-size truncate under a peer's open returns 0 even
+ * when it owes a setuid/setgid kill, as before audit 2026-11-22 N-73 --
+ * the control of tests/kernel/fallocate_foreign_open.sh. */
+static bool cetrafs_setattr_same_size_drops_kill;
+cetrafs_test_param(setattr_same_size_drops_kill, cetrafs_setattr_same_size_drops_kill, bool, 0644);
+MODULE_PARM_DESC(setattr_same_size_drops_kill, "TEST ONLY: a same-size truncate under a peer drops its setuid kill");
+
 static int cetrafs_setattr_locked(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
 {
     struct {
@@ -10238,10 +10245,20 @@ static int cetrafs_setattr_locked(struct mnt_idmap *idmap, struct dentry *dentry
             /* A resize to the size the file has frees and reshapes
              * nothing: done, not refused -- qemu's resize to the current
              * length under a migration's open destination was an error
-             * to the guest (B-11). Its time update is what is skipped. */
+             * to the guest (B-11). What is left of it is not ours to
+             * write while a peer uses the file: its times are the file
+             * domain the peer writes, and are skipped (POSIX owes them
+             * only when the size changes). A setuid/setgid kill is not
+             * skippable -- the VFS turned it into a mode change, which
+             * is a chmod, and a chmod under a live peer is refused
+             * below; returning 0 here dropped it in silence (audit
+             * 2026-11-22 N-73, tests/kernel/fallocate_foreign_open.sh). */
             if ((blocked || reader) && attr->ia_size == i_size_read(inode) &&
-                !READ_ONCE(cetrafs_falloc_foreign_etxtbsy))
+                !READ_ONCE(cetrafs_falloc_foreign_etxtbsy)) {
+                if ((attr->ia_valid & ATTR_MODE) && !READ_ONCE(cetrafs_setattr_same_size_drops_kill))
+                    return -ETXTBSY;
                 return 0;
+            }
             if (blocked || reader)
                 return -ETXTBSY;
         } else {
