@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-.PHONY: soak all clean mod userspace format check check-one check-slow check-fsck check-caw check-crash ctest endian-check deb deb-clean
+.PHONY: soak all clean mod userspace format check check-one check-share check-slow check-fsck check-caw check-crash check-crash-a check-crash-b ctest endian-check deb deb-clean
 
 SDIR = $(CURDIR)
 
@@ -107,6 +107,9 @@ check-one: all
 	@test -n "$(SUITE)" || { echo "usage: make check-one SUITE=kernel/<name>.sh"; exit 2; }
 	$(MAKE) -C $(SDIR)/tests run SUITE=$(SUITE)
 
+check-share: all
+	$(MAKE) -C $(SDIR)/tests share N=$(N) K=$(K)
+
 # The CAS/CAW coverage a loop device cannot give: needs a real device
 # that reports an atomic COMPARE AND WRITE length, and REFORMATS it.
 # Device is a required argument, deliberately -- e.g.
@@ -126,6 +129,12 @@ check-slow: all
 # dm-log-writes/dm-flakey). Not part of `check`.
 check-crash: all
 	$(MAKE) -C $(SDIR)/tests crash
+
+check-crash-a: all
+	$(MAKE) -C $(SDIR)/tests crash-a
+
+check-crash-b: all
+	$(MAKE) -C $(SDIR)/tests crash-b
 
 # Not part of `all`: ctest/ is a standalone Go tool for
 # multi-node concurrency testing, independent of the kernel module/

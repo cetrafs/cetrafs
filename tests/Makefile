@@ -9,6 +9,8 @@
 #   make -C tests image     image-level only, no module, seconds
 #   make -C tests kernel    everything needing a loaded module
 #   make -C tests list      every suite with its one-line purpose
+#   make -C tests share N=3 K=1  share K of N of the regression set, by time
+#   make -C tests crash-a / crash-b  the crash rig's two halves (crash = both)
 #   make -C tests helpers   just build the C poke helpers
 #   make -C tests caw DEV=/dev/sdX  DESTRUCTIVE, real device only
 #   make -C tests sparse            slow, opt-in (loop-backed, multi-GiB)
@@ -25,7 +27,7 @@ RUN     := ./run.sh
 HELPERS := $(patsubst helpers/%.c,.build/%,$(filter-out helpers/io_shim.c,$(wildcard helpers/*.c)))
 CFLAGS  := -D_FILE_OFFSET_BITS=64 -I ../include -I ../userspace -O2 -std=gnu99
 
-.PHONY: check image kernel list helpers run caw sparse soak matrix clean crash
+.PHONY: check image kernel list helpers run caw sparse soak matrix clean crash crash-a crash-b share
 
 # One invocation, not `image kernel` as two: the module is then loaded
 # once for the whole batch and there is a single results table.
@@ -59,8 +61,15 @@ caw:
 sparse:
 	./stress/sparse_bigfile.sh
 
-crash:
+# The crash rig, ~3 h on one box. Split in two halves of about the same
+# length so a release run can give each its own box from the start
+# (release-matrix.sh -S crash-a / -S crash-b); `crash` is both, in order.
+crash: crash-a crash-b
+
+crash-a:
 	./crash/crash_consistency.sh
+
+crash-b:
 	./crash/buffered_extent_order.sh
 	./crash/leaf_batch_order.sh
 	./crash/growfs_crash.sh
@@ -82,3 +91,9 @@ clean:
 run:
 	@test -n "$(SUITE)" || { echo "usage: make run SUITE=kernel/<name>.sh"; exit 2; }
 	$(RUN) $(SUITE)
+
+# One box's share of `check`: N boxes running K=1..N on the same tree cover
+# every image/ and kernel/ suite exactly once (split.sh, suite-times.txt).
+share:
+	@test -n "$(N)" -a -n "$(K)" || { echo "usage: make share N=<boxes> K=<1..N>"; exit 2; }
+	@suites="$$(./split.sh $(N) $(K))" && test -n "$$suites" && $(RUN) $$suites

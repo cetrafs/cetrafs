@@ -28,6 +28,8 @@
 #          failure without repeating what already passed. Names:
 #            build,check,crash,sparse,fuzz-fsck,fuzz-fsck-fields,
 #            fuzz-mount,fuzz-mount-fields,soak
+#          and crash-a / crash-b, the crash rig's two halves, run only
+#          when named: give each its own box (crash is both).
 #          e.g.  -S fuzz-mount-fields,soak
 #   -R [D] resume: re-run the stages that FAILED in run D (default: the
 #          most recent release-matrix-* directory) BEFORE anything else.
@@ -234,6 +236,14 @@ want_stage() {
     return 1
 }
 
+# want_named <name> -- true only if -S named it: the crash rig's halves,
+# which a plain run covers through "crash" and must not run twice.
+want_named() {
+    [ -n "$ONLY" ] || return 1
+    case "$ONLY" in *",$1,"*) return 0 ;; esac
+    return 1
+}
+
 # run_stage <name> <label> <logfile-basename> <command...>
 run_stage() {
     local name="$1" label="$2" logname="$3"; shift 3
@@ -289,6 +299,12 @@ run_pass() {
     run_stage build "build (clean)"        "p${pass}-build"  make -C "$SDIR" clean all      || [ "$KEEPGOING" = 1 ] || return 1
     run_stage check "make check"           "p${pass}-check"  make -C "$SDIR" check          || [ "$KEEPGOING" = 1 ] || return 1
     run_stage crash "crash rig"            "p${pass}-crash"  make -C "$SDIR" check-crash    || [ "$KEEPGOING" = 1 ] || return 1
+    if want_named crash-a; then
+        run_stage crash-a "crash rig (a)"    "p${pass}-crash-a" make -C "$SDIR" check-crash-a || [ "$KEEPGOING" = 1 ] || return 1
+    fi
+    if want_named crash-b; then
+        run_stage crash-b "crash rig (b)"    "p${pass}-crash-b" make -C "$SDIR" check-crash-b || [ "$KEEPGOING" = 1 ] || return 1
+    fi
     run_stage sparse "sparse / big file"    "p${pass}-sparse" make -C "$SDIR" check-slow     || [ "$KEEPGOING" = 1 ] || return 1
 
     run_stage fuzz-fsck "fuzz fsck"            "p${pass}-fuzz-fsck" \
@@ -344,6 +360,8 @@ if [ -n "$RESUME" ]; then
     FAILED_LAST="$(awk '/^FAILED:/ { sub(/^FAILED:/, ""); print }' "$RDIR/summary.txt" |
         sed -e 's/build (clean)/build/g' \
             -e 's/make check/check/g' \
+            -e 's/crash rig (a)/crash-a/g' \
+            -e 's/crash rig (b)/crash-b/g' \
             -e 's/crash rig/crash/g' \
             -e 's|sparse / big file|sparse|g' \
             -e 's/fuzz fsck (fields)/fuzz-fsck-fields/g' \
