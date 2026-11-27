@@ -2918,8 +2918,20 @@ static bool cetrafs_dirent_is_dot(const cetrafs_dirent_t *de)
     return (nl == 1 && de->name[0] == '.') || (nl == 2 && de->name[0] == '.' && de->name[1] == '.');
 }
 
+/* Subdirectories are counted by each child record's mode, as removals go
+ * (cetrafs_dir_entry_is_dir()), not by the entry's type byte: a damaged
+ * byte made the recount call a subdirectory a file (audit N-270). The
+ * visit only collects; the records are read after it. */
+struct cetrafs_dir_child {
+    u64 ino;
+    u8 file_type;
+};
+
 struct cetrafs_dir_tally {
     u64 slots, subdirs;
+    struct cetrafs_dir_child *child;
+    u32 n, cap;
+    bool nomem;
 };
 
 static void cetrafs_dir_tally_visit(void *priv, const cetrafs_dirent_t *de)
@@ -2927,9 +2939,65 @@ static void cetrafs_dir_tally_visit(void *priv, const cetrafs_dirent_t *de)
     struct cetrafs_dir_tally *t = priv;
 
     t->slots++;
-    if (de->file_type == CETRAFS_FT_DIR && !cetrafs_dirent_is_dot(de))
-        t->subdirs++;
+    if (cetrafs_dirent_is_dot(de) || t->nomem)
+        return;
+    if (t->n == t->cap) {
+        u32 cap = t->cap ? t->cap * 2 : 64;
+        struct cetrafs_dir_child *c = cap > t->cap ? kvmalloc_array(cap, sizeof(*c), GFP_NOFS) : NULL;
+
+        if (!c) {
+            t->nomem = true;
+            return;
+        }
+        if (t->n)
+            memcpy(c, t->child, t->n * sizeof(*c));
+        kvfree(t->child);
+        t->child = c;
+        t->cap = cap;
+    }
+    t->child[t->n].ino = cetrafs_le64(de->inode);
+    t->child[t->n].file_type = de->file_type;
+    t->n++;
 }
+
+/* Each collected child's record, read fresh: its mode decides. A record
+ * that cannot be read is counted by its entry's byte, and said. */
+static int cetrafs_dir_tally_modes(struct super_block *sb, u64 dir_ino, struct cetrafs_dir_tally *t)
+{
+    cetrafs_inode_t *craw;
+    u32 i;
+
+    if (t->nomem)
+        return -ENOMEM;
+    craw = kmalloc(sizeof(*craw), GFP_NOFS);
+    if (!craw)
+        return -ENOMEM;
+    for (i = 0; i < t->n; i++) {
+        const struct cetrafs_dir_child *c = &t->child[i];
+
+        if ((i & 63) == 63) {
+            cond_resched();
+            if (fatal_signal_pending(current)) {
+                kfree(craw);
+                return -EINTR;
+            }
+        }
+        cetrafs_invalidate_raw_inode(sb, c->ino);
+        if (cetrafs_read_raw_inode(sb, c->ino, craw)) {
+            pr_warn_ratelimited("%s: dir ino=%llu: the record of ino=%llu cannot be read -- counted by its entry's "
+                                "type (run fsck)\n",
+                                sb->s_id, (unsigned long long) dir_ino, (unsigned long long) c->ino);
+            if (c->file_type == CETRAFS_FT_DIR)
+                t->subdirs++;
+            continue;
+        }
+        if (cetrafs_dir_entry_is_dir(sb, dir_ino, c->ino, c->file_type, cetrafs_le32(craw->mode)))
+            t->subdirs++;
+    }
+    kfree(craw);
+    return 0;
+}
+
 
 struct cetrafs_name_tally {
     const u64 *inos;
@@ -3298,6 +3366,8 @@ int cetrafs_ns_reconcile_counted(struct super_block *sb, u64 ino, u64 generation
         goto out;
     }
     ret = cetrafs_dir_raw_visit(sb, raw, dr, cetrafs_dir_tally_visit, &tally);
+    if (!ret)
+        ret = cetrafs_dir_tally_modes(sb, ino, &tally);
     if (ret)
         goto out;
     want_size = tally.slots * sizeof(cetrafs_dirent_t);
@@ -3356,6 +3426,7 @@ int cetrafs_ns_reconcile_counted(struct super_block *sb, u64 ino, u64 generation
     if (!ret)
         atomic64_inc(&cetrafs_ns_recounts);
 out:
+    kvfree(tally.child);
     kfree(dr);
     kfree(raw);
     return ret;
