@@ -2555,4 +2555,31 @@ static inline void cetrafs_ei_init(cetrafs_extent_idx_t *i, u64 lo, u64 end, u64
     cetrafs_ei_set_child(i, child);
 }
 
+/*
+ * Sizes the format depends on, asserted at compile time for the kernel
+ * and every tool (audit N-153). A whole-block structure is read and
+ * written as exactly one block; the tree and xattr arrays must end
+ * before the block tail their readers index up to.
+ */
+#define CETRAFS_ASSERT_SIZE(name, cond) typedef char cetrafs_size_##name[(cond) ? 1 : -1]
+CETRAFS_ASSERT_SIZE(zone_group_is_a_block, sizeof(cetrafs_zone_group_t) == CETRAFS_BLOCK_SIZE);
+CETRAFS_ASSERT_SIZE(block_group_is_a_block, sizeof(cetrafs_block_group_t) == CETRAFS_BLOCK_SIZE);
+CETRAFS_ASSERT_SIZE(bg_header_is_a_block, sizeof(cetrafs_bg_header_t) == CETRAFS_BLOCK_SIZE);
+CETRAFS_ASSERT_SIZE(seg_hdr_is_a_block, sizeof(cetrafs_seg_hdr_t) == CETRAFS_BLOCK_SIZE);
+CETRAFS_ASSERT_SIZE(journal_header_is_a_block, sizeof(cetrafs_journal_header_t) == CETRAFS_BLOCK_SIZE);
+CETRAFS_ASSERT_SIZE(node_journal_hdr_is_a_block, sizeof(cetrafs_node_journal_hdr_t) == CETRAFS_BLOCK_SIZE);
+CETRAFS_ASSERT_SIZE(extent_is_16, sizeof(cetrafs_extent_t) == 16);
+CETRAFS_ASSERT_SIZE(extent_idx_is_16, sizeof(cetrafs_extent_idx_t) == 16);
+CETRAFS_ASSERT_SIZE(leaf_fits_before_tail, sizeof(cetrafs_extent_hdr_t) + CETRAFS_EXT_BLOCK_MAX_LEAVES *
+                                                                              sizeof(cetrafs_extent_t) <=
+                                               CETRAFS_BLK_TAIL_OFF);
+CETRAFS_ASSERT_SIZE(index_fits_before_tail, sizeof(cetrafs_extent_hdr_t) + CETRAFS_EXT_BLOCK_MAX_IDX *
+                                                                               sizeof(cetrafs_extent_idx_t) <=
+                                                CETRAFS_BLK_TAIL_OFF);
+CETRAFS_ASSERT_SIZE(xattrs_fit_before_tail, (CETRAFS_BLOCK_SIZE / sizeof(cetrafs_xattr_entry_t)) *
+                                                    sizeof(cetrafs_xattr_entry_t) <=
+                                                CETRAFS_BLK_TAIL_OFF);
+CETRAFS_ASSERT_SIZE(dirents_fit_before_tail, CETRAFS_DIRENTS_PER_BLOCK * sizeof(cetrafs_dirent_t) <=
+                                                 CETRAFS_DIRENT_TAIL_OFF);
+
 #endif /* CETRAFS_LAYOUT_H */
