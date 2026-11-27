@@ -1125,6 +1125,19 @@ static bool cetrafs_journal_take_fenced_once;
 cetrafs_test_param(journal_take_fenced_once, cetrafs_journal_take_fenced_once, bool, 0644);
 MODULE_PARM_DESC(journal_take_fenced_once, "TEST ONLY: the next journal slot take fails its fence check");
 
+/* TEST ONLY: a writer waiting for a slot does not see a fence until a
+ * slot comes back, as before audit 2026-11-22 N-114 -- the control of
+ * tests/kernel/journal_slot_wait_fenced.sh. */
+static bool cetrafs_journal_slot_wait_fence_blind;
+cetrafs_test_param(journal_slot_wait_fence_blind, cetrafs_journal_slot_wait_fence_blind, bool, 0644);
+MODULE_PARM_DESC(journal_slot_wait_fence_blind, "TEST ONLY: a journal slot wait ends only when a slot comes back");
+
+/* Does a fence end a wait for a slot? (Not under the knob above.) */
+static bool cetrafs_journal_slot_wait_fenced(struct super_block *sb)
+{
+    return !READ_ONCE(cetrafs_journal_slot_wait_fence_blind) && cetrafs_sb_is_fenced(sb);
+}
+
 static int cetrafs_journal_take_slot(struct super_block *sb, struct cetrafs_journal *j, u64 lba, bool nowait,
                                      u64 *out_slot, u64 *txn_id, bool *out_reused)
 {
@@ -1169,9 +1182,23 @@ static int cetrafs_journal_take_slot(struct super_block *sb, struct cetrafs_jour
             return -EAGAIN;
         }
         /* Every free slot is in flight: those operations hold no lock
-         * we hold and only do their own I/O, so one comes back. */
+         * we hold and only do their own I/O, so one comes back -- after
+         * as long as the device takes. A fence landing meanwhile ends
+         * the wait: the entry could never commit (the check below), and
+         * the waiter slept on, uninterruptibly, behind writes that may
+         * now never finish (audit 2026-11-22 N-114). Not cut short by a
+         * signal, for the reason the batch wait gives
+         * (cetrafs_journal_take_batch()). The fence wakes nobody,
+         * so the wait looks again every tenth of a second. Nothing is
+         * taken yet: the refusal is a write that never started. */
         mutex_unlock(&j->lock);
-        wait_event(j->slot_wq, cetrafs_journal_slot_or_none(j));
+        wait_event_timeout(j->slot_wq,
+                           cetrafs_journal_slot_or_none(j) || cetrafs_journal_slot_wait_fenced(sb), HZ / 10);
+        if (cetrafs_journal_slot_wait_fenced(sb)) {
+            pr_err_ratelimited("journal: fenced while waiting for a slot -- refusing to write block %llu\n",
+                               (unsigned long long) lba);
+            return -EIO;
+        }
         mutex_lock(&j->lock);
     }
 
@@ -2452,7 +2479,16 @@ static int cetrafs_journal_take_batch(struct super_block *sb, struct cetrafs_jou
          * when an in-flight write does. */
         if (READ_ONCE(cetrafs_journal_batch_eintr) && fatal_signal_pending(current))
             return -EINTR; /* test-only; see the parameter */
-        wait_event_timeout(j->slot_wq, cetrafs_journal_slot_or_none(j), HZ / 10);
+        /* A fence ends it, as it ends a single writer's wait
+         * (cetrafs_journal_take_slot()): no slot taken from here on
+         * could commit (N-114). The slots already taken are the
+         * caller's to give back, as on every error. */
+        if (cetrafs_journal_slot_wait_fenced(sb)) {
+            pr_err_ratelimited("journal: fenced while a batch of %u tree blocks waited for slots -- refused\n", n);
+            return -EIO;
+        }
+        wait_event_timeout(j->slot_wq, cetrafs_journal_slot_or_none(j) || cetrafs_journal_slot_wait_fenced(sb),
+                           HZ / 10);
     }
     return 0;
 }
