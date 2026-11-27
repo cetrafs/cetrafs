@@ -86,16 +86,21 @@ orphan_of() {
     ORPH="$(grep -E "$ORPHAN" <<<"$out" | head -1 | awk '{print $3}' || true)"
     LASTF="$(grep -m2 "^ERR\|^WARN" <<<"$out" | tr "\n" " " || true)"
 }
+# The snapshots never change, so neither does their orphan: each is read
+# once here, not again by every round (each fsck of a copy waits out the
+# probe of a row that looks live).
+declare -A ORPH_OF
 for k in file0 file1 dir0 dir1; do
     orphan_of "${SNAP[$k]}"
     [ -n "$ORPH" ] || { fail "setup: the $k copy shows no unnamed record: $LASTF"; ct_exit; }
+    ORPH_OF[${SNAP[$k]}]="$ORPH"
 done
 pass "setup: every copy holds a record no name reaches"
 
 # <snapshot> <reattach|peer> -> 0 when fsck names the orphan no more; LAST
 round() {
     local img="$1" how="$2" work sdev out i c0
-    orphan_of "$img"
+    ORPH="${ORPH_OF[$img]}"
     work="$(ct_tmp)"
     cp --sparse=always "$img" "$work"
     sdev="$(ct_loop "$work")"
