@@ -1330,6 +1330,7 @@ void cetrafs_dmpath_failed(struct block_device *bdev, struct scsi_device *sdev)
 void cetrafs_dmpath_forget(struct block_device *bdev)
 {
     unsigned int i;
+    bool waited = false;
 
     if (!bdev)
         return;
@@ -1341,13 +1342,18 @@ restart:
 
         if (e->dm_dev != bdev->bd_dev)
             continue;
-        /* A resolution is in flight for this device and will write its
-         * result into this slot. Let it finish -- clearing the slot
-         * underneath it would leave the path open with nothing naming
-         * it. This is the unmount path; waiting is what it is for. */
-        if (e->resolving) {
+        /* A resolution is in flight for this device. Give it one
+         * resolve-wait to finish and cache its path, which is then
+         * dropped below like any other. Not more: the wait was repeated
+         * for as long as the resolution ran, and a resolution stuck on
+         * a dead path held the unmount in D state with it (audit N-136).
+         * Clearing the slot under it is safe -- the resolver re-checks
+         * the slot when it finishes, finds it taken, and releases what
+         * it opened instead of writing it in (cetrafs_dmpath_sdev()). */
+        if (e->resolving && !waited) {
             mutex_unlock(&cetrafs_dmpath_mutex);
             wait_event_timeout(cetrafs_dmpath_wq, !READ_ONCE(e->resolving), CETRAFS_DMPATH_RESOLVE_WAIT);
+            waited = true;
             goto restart;
         }
         cetrafs_dmpath_drop_refs(e);
