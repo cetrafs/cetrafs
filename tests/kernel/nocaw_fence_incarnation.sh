@@ -28,9 +28,11 @@ DEV="$(ct_dev 560 nocawinc)"
 MNT="$(ct_mnt nocawinc)"
 ct_mkfs_small "$DEV" -M 4 >/dev/null
 ct_track mnt "$MNT"
+# Compressed first: a row planted under the default window advertises
+# it, and the gate then watches it for 120 s instead of seconds.
+set_stale_window "$TEST_STALE_SECS"
 poke_dead_peer "$DEV" 1 aa
 blockdev --flushbufs "$DEV"
-set_stale_window "$TEST_STALE_SECS"
 ct_param_set nocaw_fence_stall_ms 4000
 
 MARK="$(dmesg_mark)"

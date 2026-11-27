@@ -51,9 +51,11 @@ ct_param_set auto_defrag 0
 dd if=/dev/zero of="$MNT/f" bs=64k count=16 conv=fsync status=none
 ct_umount "$MNT"
 "$ZG_POKE" "$DEV" "$OTHER" 1 >/dev/null # Zone Group OTHER now belongs to node 1...
+# Compressed before the row is planted: planted under the default window
+# it advertises 120 s, and the mount's gate watches it that long.
+set_stale_window "$TEST_STALE_SECS"
 poke_dead_peer "$DEV" 1 aa              # ...whose row stops beating
 
-set_stale_window "$TEST_STALE_SECS"
 ct_mount "$DEV" "$MNT"
 require_cetrafs_mount "$MNT"
 info | grep -qE "zg $OTHER: owner=1( |,|$)" || { fail "setup: Zone Group $OTHER is not node 1's: $(info | grep "zg $OTHER:")"; ct_umount "$MNT"; ct_exit; }

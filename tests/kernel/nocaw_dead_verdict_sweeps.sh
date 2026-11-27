@@ -39,10 +39,12 @@ dep() { blockdev --flushbufs "$DEV"; "$NODE_POKE" "$DEV" "$1" | sed -n 's/.* dep
 
 # ------------------------------------------------------------------- A
 log "A: the no-CAW gate's verdict on a silent row"
+# Compressed first: a row planted under the default window advertises
+# it, and the gate then watches it for 120 s instead of seconds.
+set_stale_window "$TEST_STALE_SECS"
 poke_dead_peer "$DEV" 1 aa
 blockdev --flushbufs "$DEV"
 [ "$(dep 1)" = 0 ] || { fail "setup: the planted peer row already records a departure ($(dep 1))"; ct_exit; }
-set_stale_window "$TEST_STALE_SECS"
 MARK="$(dmesg_mark)"
 ct_mount "$DEV" "$MNT"
 require_cetrafs_mount "$MNT"

@@ -31,13 +31,14 @@ VICTIM_INO="$(stat -c '%i' "$LOCK_MNT/victim")"
 # entirely the wrong reason. The thing under test is reclaiming from a
 # node that really did register and then die.
 umount "$LOCK_MNT"
+# This section needs node 1 to become judgeably dead, so compress the
+# window -- before the row is planted: planted under the default window
+# it advertises 120 s, and the mount's gate watches it that long.
+set_stale_window "$TEST_STALE_SECS"
 poke_dead_peer "$LOCK_LOOPDEV" 1 aa
 mount -t cetrafs "$LOCK_LOOPDEV" "$LOCK_MNT"
 
 log "checking stale file-lock reclaim"
-# This section needs node 1 to become judgeably dead, so compress the
-# window.
-set_stale_window "$TEST_STALE_SECS"
 # lock.c's lazy reclaim-at-open-time path, as opposed to zonegroup.c's
 # periodic/mount-time pass: poke victim's lock to "exclusively held by
 # node 1" and let node 1's row go stale.
