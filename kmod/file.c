@@ -8222,7 +8222,70 @@ static int cetrafs_rebuild_recheck(struct inode *inode, const char *what)
 
 static bool cetrafs_fail_extent_record_write;
 cetrafs_test_param(fail_extent_record_write, cetrafs_fail_extent_record_write, bool, 0644);
-MODULE_PARM_DESC(fail_extent_record_write, "TEST ONLY: fail the record write in truncate/punch-hole");
+MODULE_PARM_DESC(fail_extent_record_write, "TEST ONLY: fail the record write in truncate/punch/fallocate");
+
+/*
+ * The publish of a rebuild -- truncate, punch, fallocate -- whose new
+ * tree is in 'raw', planned from 'old'. Under the publish mutex: the
+ * times from the LIVE inode, never from the image the operation read
+ * earlier (the defrag step publish has the same rule); the planned swap,
+ * refused (-ETXTBSY) if a peer stamped the file since 'old', and judged
+ * against it if its outcome is unknown (*landed). 'now' non-NULL: the
+ * operation's own mtime is taken here and published, and returned
+ * through it. 'new_size' >= 0: the record carries it, and i_size moves to
+ * it under the same mutex once the record says so -- a failed write
+ * leaves both where they were, and no other publish can slip the old
+ * size in between (audit 2026-11-22 N-72: three copies of this, which
+ * differed in the times they published).
+ */
+static int cetrafs_rebuild_publish(struct inode *inode, cetrafs_inode_t *raw, const cetrafs_inode_t *old, u64 *now,
+                                   loff_t new_size, bool *landed)
+{
+    u64 fd_seq, mtime;
+    int ret;
+
+    cetrafs_inode_fd_pub_lock(inode);
+    if (new_size >= 0)
+        raw->size = cetrafs_cpu_to_le64((u64) new_size);
+    /* An operation's own mtime goes out with its map: in nanoseconds it
+     * always differs from the record's, so stamped after, it cost a
+     * second publish -- one that could fail where the first had landed. */
+    mtime = now ? cetrafs_now_disk() : cetrafs_mtime_disk(inode);
+    if (now)
+        now[0] = mtime;
+    raw->atime = cetrafs_cpu_to_le64(cetrafs_atime_disk(inode));
+    raw->mtime = cetrafs_cpu_to_le64(mtime);
+    fd_seq = cetrafs_inode_fd_seq(inode);
+    ret = unlikely(cetrafs_fail_extent_record_write)
+              ? -EIO
+              : cetrafs_write_raw_inode_fd_planned(inode->i_sb, inode->i_ino, raw, inode, old, landed);
+    if (!ret) {
+        cetrafs_inode_fd_published(inode, fd_seq); /* this publish supersedes the overlaid shadow */
+        if (new_size >= 0)
+            i_size_write(inode, new_size);
+    }
+    cetrafs_inode_fd_pub_unlock(inode);
+    return ret;
+}
+
+/*
+ * After a rebuild's publish: the old tree's meta goes back -- unless a
+ * peer arrived after the last check (cetrafs_rebuild_recheck()): it may
+ * hold the old tree, so nothing it might still name is freed, and 'left'
+ * is left allocated for the scrub. True when the caller may go on to
+ * free what the operation dropped.
+ */
+static bool cetrafs_rebuild_free_old(struct inode *inode, const cetrafs_inode_t *old, const cetrafs_inode_t *raw,
+                                     const char *what, const char *left)
+{
+    if (cetrafs_rebuild_peer_present(inode)) {
+        pr_warn("%s: ino=%llu was opened on another node during the publish -- leaving %s allocated for the scrub\n",
+                what, (unsigned long long) inode->i_ino, left);
+        return false;
+    }
+    cetrafs_tree_free_meta_except(inode, old, raw);
+    return true;
+}
 
 /* TEST ONLY: the next shrink's tail zeroing fails; _err_returned
  * returns that error from the published truncate, as before audit
@@ -8346,29 +8409,8 @@ static int __cetrafs_truncate_shrink(struct inode *inode, loff_t new_size)
         return ret;
     }
     ret = cetrafs_rebuild_recheck(inode, "truncate");
-    if (!ret) {
-        u64 fd_seq;
-
-        cetrafs_inode_fd_pub_lock(inode);
-        /* Times from the LIVE inode under the publish mutex, never from
-         * the image this operation read earlier (the defrag step publish
-         * has the same rule). The size is the one being set: the in-core
-         * size moves to it under the same mutex, only once the record
-         * says so -- a failed write leaves both where they were, and no
-         * other publish can slip the old size in between. */
-        raw.size = cetrafs_cpu_to_le64((u64) new_size);
-        raw.atime = cetrafs_cpu_to_le64(cetrafs_atime_disk(inode));
-        raw.mtime = cetrafs_cpu_to_le64(cetrafs_mtime_disk(inode));
-        fd_seq = cetrafs_inode_fd_seq(inode);
-        ret = unlikely(cetrafs_fail_extent_record_write) ? -EIO
-                                                         : cetrafs_write_raw_inode_fd_planned(sb, inode->i_ino, &raw, inode,
-                                                                                              &old_raw, &landed);
-        if (!ret) {
-            cetrafs_inode_fd_published(inode, fd_seq); /* this publish supersedes the overlaid shadow */
-            i_size_write(inode, new_size);
-        }
-        cetrafs_inode_fd_pub_unlock(inode);
-    }
+    if (!ret)
+        ret = cetrafs_rebuild_publish(inode, &raw, &old_raw, NULL, new_size, &landed);
     if (ret) {
         cetrafs_frees_end(sb, foreign);
         /* The record may name the new tree (the flush after the swap was
@@ -8425,16 +8467,8 @@ static int __cetrafs_truncate_shrink(struct inode *inode, loff_t new_size)
      * new tree still names. A crash after publish but before freeing is a
      * leaked block fsck names -- the trade made everywhere here.
      */
-    if (cetrafs_rebuild_peer_present(inode)) {
-        /* A peer arrived after the last check: it may hold the old tree.
-         * Free nothing it might still name (cetrafs_rebuild_recheck()). */
-        pr_warn("truncate: ino=%llu was opened on another node during the publish -- leaving the dropped blocks "
-                "allocated for the scrub\n",
-                (unsigned long long) inode->i_ino);
-    } else {
-        cetrafs_tree_free_meta_except(inode, &old_raw, &raw);
+    if (cetrafs_rebuild_free_old(inode, &old_raw, &raw, "truncate", "the dropped blocks"))
         cetrafs_leaf_array_trim(sb, old_flat, old_n, new_block_count, &discard, /*do_free=*/true);
-    }
     cetrafs_frees_end(sb, foreign);
 
     kvfree(new_flat);
@@ -9126,16 +9160,8 @@ static int cetrafs_do_allocate(struct inode *inode, loff_t offset, loff_t len, b
         announced = true;
     }
     ret = cetrafs_rebuild_recheck(inode, "fallocate");
-    if (!ret) {
-        u64 fd_seq;
-
-        cetrafs_inode_fd_pub_lock(inode);
-        fd_seq = cetrafs_inode_fd_seq(inode);
-        ret = cetrafs_write_raw_inode_fd_planned(sb, inode->i_ino, &raw, inode, &old_raw, &landed);
-        if (!ret)
-            cetrafs_inode_fd_published(inode, fd_seq); /* this publish supersedes the overlaid shadow */
-        cetrafs_inode_fd_pub_unlock(inode);
-    }
+    if (!ret)
+        ret = cetrafs_rebuild_publish(inode, &raw, &old_raw, NULL, -1, &landed);
     if (ret) {
         if (announced)
             cetrafs_frees_end(sb, foreign);
@@ -9152,12 +9178,7 @@ static int cetrafs_do_allocate(struct inode *inode, loff_t offset, loff_t len, b
     if (built) {
         if (cetrafs_falloc_free_stall_ms)
             msleep(cetrafs_falloc_free_stall_ms); /* TEST ONLY: see the parameter */
-        if (cetrafs_rebuild_peer_present(inode))
-            pr_warn("fallocate: ino=%llu was opened on another node during the publish -- leaving the old "
-                    "map's blocks allocated for the scrub\n",
-                    (unsigned long long) inode->i_ino);
-        else
-            cetrafs_tree_free_meta_except(inode, &old_raw, &raw);
+        cetrafs_rebuild_free_old(inode, &old_raw, &raw, "fallocate", "the old map's blocks");
     }
     if (announced)
         cetrafs_frees_end(sb, foreign);
@@ -9980,26 +10001,8 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
     ret = cetrafs_rebuild_recheck(inode, "punch");
     if (ret == -ETXTBSY)
         ret = -EOPNOTSUPP; /* a peer opened it meanwhile: as the check above (A-12) */
-    if (!ret) {
-        u64 fd_seq;
-
-        cetrafs_inode_fd_pub_lock(inode);
-        fd_seq = cetrafs_inode_fd_seq(inode);
-        /* The punch's mtime goes out with its map, and the live atime
-         * beside it, under the publish mutex: in nanoseconds the time a
-         * punch stamps always differs from the record's, so stamped
-         * after, it cost a second publish -- one that could fail where
-         * the first had landed. */
-        pnow = cetrafs_now_disk();
-        raw.mtime = cetrafs_cpu_to_le64(pnow);
-        raw.atime = cetrafs_cpu_to_le64(cetrafs_atime_disk(inode));
-        ret = unlikely(cetrafs_fail_extent_record_write) ? -EIO
-                                                         : cetrafs_write_raw_inode_fd_planned(sb, inode->i_ino, &raw, inode,
-                                                                                              &old_raw, &landed);
-        if (!ret)
-            cetrafs_inode_fd_published(inode, fd_seq); /* this publish supersedes the overlaid shadow */
-        cetrafs_inode_fd_pub_unlock(inode);
-    }
+    if (!ret) /* the punch's own mtime goes out with its map */
+        ret = cetrafs_rebuild_publish(inode, &raw, &old_raw, &pnow, -1, &landed);
     if (ret) {
         cetrafs_frees_end(sb, foreign);
         if (!landed) /* may have landed (BL-79, as truncate): undo nothing */
@@ -10034,16 +10037,10 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
     /* Free the OLD tree's meta, then the punched DATA blocks (a do_free
      * pass over the old flat array) -- same two-pass, publish-before-free
      * shape as cetrafs_truncate_shrink(). */
-    if (cetrafs_rebuild_peer_present(inode)) {
-        /* As in truncate: a peer arrived after the last check. */
-        pr_warn("punch: ino=%llu was opened on another node during the publish -- leaving the punched blocks "
-                "allocated for the scrub\n",
-                (unsigned long long) inode->i_ino);
-    } else {
+    if (cetrafs_rebuild_free_old(inode, &old_raw, &raw, "punch", "the punched blocks")) {
         u32 discard_entries = old_n;
         int fret;
 
-        cetrafs_tree_free_meta_except(inode, &old_raw, &raw);
         fret = cetrafs_leaf_array_punch(sb, old_flat, &discard_entries, old_n + 2, start_block, end_block, &discard,
                                             /*do_free=*/true);
         if (fret)

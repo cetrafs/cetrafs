@@ -1611,7 +1611,7 @@ dir.c:cetrafs_rmdir_locked timestamp
 dir.c:cetrafs_symlink_locked timestamp
 dir.c:cetrafs_unlink_locked timestamp
 file.c:cetrafs_do_allocate timestamp
-file.c:cetrafs_fallocate timestamp
+file.c:cetrafs_rebuild_publish timestamp
 xattr.c:cetrafs_xattr_set timestamp
 fs.c:cetrafs_fill_super anchor-of-the-monotonic-stamp-clock
 fs.c:cetrafs_sb_stamp_ns no-mount-fallback
@@ -2729,8 +2729,9 @@ cetrafs_inode_set_reservation own:a-reservation-run-never-published
 cetrafs_inode_drop_reservation own:the-unused-rest-of-a-reservation-run
 cetrafs_tree_resv_release own:the-unused-tree-block-reserve-of-a-convert-never-published
 cetrafs_evict_inode recheck:cetrafs_free_inode_begin
-__cetrafs_truncate_shrink recheck:cetrafs_rebuild_peer_present
-cetrafs_fallocate recheck:cetrafs_rebuild_peer_present
+__cetrafs_truncate_shrink recheck:cetrafs_rebuild_free_old
+cetrafs_fallocate recheck:cetrafs_rebuild_free_old
+cetrafs_rebuild_free_old recheck:cetrafs_rebuild_peer_present
 cetrafs_xattr_set_locked own:a-new-block-its-failed-publish-never-named
 cetrafs_xattr_swap_block recheck:cetrafs_xattr_publish
 scrub_free_confirmed recheck:cetrafs_free_data_extent_unless_reserved
@@ -2962,6 +2963,7 @@ file.c:cetrafs_leaf_array_punch:primitive -- its do_free callers are checked
 file.c:cetrafs_leaf_array_trim:primitive -- its do_free callers are checked
 file.c:cetrafs_tree_free_meta:primitive -- its callers are checked
 file.c:cetrafs_tree_free_meta_except:primitive -- its callers are checked
+file.c:cetrafs_rebuild_free_old:inside its callers'"'"' bracket (truncate, punch, fallocate: frees_begin before the publish)
 defrag.c:cetrafs_defrag_commit:inside its only caller'"'"'s bracket (cetrafs_defrag_inode)
 super_ops.c:cetrafs_evict_inode:the claimed dead record names every block until forget_tree (H1)
 scrub.c:scrub_free_confirmed:the judge itself
@@ -3005,8 +3007,8 @@ post_publish_frees() {
             /^[a-z_][a-z0-9_ *]*\(/ && !/;$/ { fn = $0; sub(/\(.*/, "", fn); n = split(fn, a, " "); fn = a[n]; sub(/^\*+/, "", fn); pub = 0; beg = 0 }
             /^[[:space:]]*\*/ || /^[[:space:]]*\/\*/ { next }
             /cetrafs_frees_begin\(/ && !/^[a-z_]/ { beg = 1 }
-            /cetrafs_write_raw_inode[a-z_]*\(|cetrafs_write_vfs_inode\(/ && !/^[a-z_]/ { pub = 1 }
-            /(cetrafs_free_data_block|cetrafs_free_data_extent|cetrafs_free_data_extent_batched|cetrafs_tree_free_meta|cetrafs_tree_free_meta_except|cetrafs_leaf_array_trim|cetrafs_leaf_array_punch)\(/ && !/^[a-z_]/ && pub && !beg { print F ":" fn ":" FNR }' "$f"
+            /cetrafs_write_raw_inode[a-z_]*\(|cetrafs_write_vfs_inode\(|cetrafs_rebuild_publish\(/ && !/^[a-z_]/ { pub = 1 }
+            /(cetrafs_free_data_block|cetrafs_free_data_extent|cetrafs_free_data_extent_batched|cetrafs_tree_free_meta|cetrafs_tree_free_meta_except|cetrafs_leaf_array_trim|cetrafs_leaf_array_punch|cetrafs_rebuild_free_old)\(/ && !/^[a-z_]/ && pub && !beg { print F ":" fn ":" FNR }' "$f"
     done
 }
 # function:count:what covers them -- the count pins the sites, so a new
