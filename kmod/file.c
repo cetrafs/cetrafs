@@ -6172,6 +6172,7 @@ MODULE_PARM_DESC(tree_append_room_off,
  * the append would walk them all too.
  *
  * 0: room. -ENOSPC: none. -EIO: a tree block could not be read.
+ * -EUCLEAN: the last path is malformed, and the file is marked damaged.
  */
 struct cetrafs_room_ctx {
     u32 need, avail;
@@ -6188,6 +6189,16 @@ static bool cetrafs_leaf_room_count(struct buffer_head *lbh, void *arg)
     return r->avail >= r->need;
 }
 
+/* TEST ONLY: the next room check finds the last path malformed;
+ * _flatten answers -EIO and leaves the file unmarked, as before audit
+ * 2026-11-22 N-76 -- the control of tests/kernel/append_room_malformed.sh. */
+static bool cetrafs_append_room_malformed_once;
+cetrafs_test_param(append_room_malformed_once, cetrafs_append_room_malformed_once, bool, 0644);
+MODULE_PARM_DESC(append_room_malformed_once, "TEST ONLY: the next append room check finds the last path malformed");
+static bool cetrafs_append_room_flatten;
+cetrafs_test_param(append_room_flatten, cetrafs_append_room_flatten, bool, 0644);
+MODULE_PARM_DESC(append_room_flatten, "TEST ONLY: a malformed last path in the room check is -EIO, the file unmarked");
+
 static int cetrafs_tree_append_room(struct inode *inode, const cetrafs_inode_t *raw, u32 need)
 {
     struct cetrafs_room_ctx r = {.need = need};
@@ -6197,9 +6208,22 @@ static int cetrafs_tree_append_room(struct inode *inode, const cetrafs_inode_t *
 
     if (READ_ONCE(cetrafs_tree_append_room_off) || cetrafs_le16(raw->eh.eh_depth) == 0)
         return 0; /* TEST ONLY: the old order; a depth-0 tree can always grow a level */
-    ret = cetrafs_tree_last_path(inode, raw, 0, false, &p);
-    if (ret)
+    if (unlikely(xchg(&cetrafs_append_room_malformed_once, false)))
+        ret = -EUCLEAN; /* test-only; see the parameter */
+    else
+        ret = cetrafs_tree_last_path(inode, raw, 0, false, &p);
+    if (ret && READ_ONCE(cetrafs_append_room_flatten))
         return -EIO;
+    /* As the append itself answers it: a malformed tree is damage, and
+     * the file is marked so its writes stop until fsck (audit 2026-11-22
+     * N-76). It was flattened to -EIO here, which marked nothing. */
+    if (ret == -EUCLEAN) {
+        pr_err_ratelimited("ino=%llu: the extent tree's last path is malformed -- refusing to append\n",
+                           (unsigned long long) inode->i_ino);
+        cetrafs_sb_corrupt_inode(inode);
+    }
+    if (ret)
+        return ret;
     r.avail = CETRAFS_EXT_BLOCK_MAX_LEAVES - min_t(u32, p.n[0], CETRAFS_EXT_BLOCK_MAX_LEAVES);
     linkable = cetrafs_tpath_can_link(raw, &p, 1);
     cetrafs_tpath_put(&p);
