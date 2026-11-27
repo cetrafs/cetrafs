@@ -1870,6 +1870,10 @@ static inline void cetrafs_inode_fd_copy(cetrafs_inode_t *dst, const cetrafs_ino
 #define CETRAFS_INODE_EXTENTS      0x00000001  /* inode uses extents (always true here) */
 #define CETRAFS_INODE_SNAPSHOT     0x00000002
 #define CETRAFS_INODE_COMPRESSED   0x00000004
+/* Set while the record names an xattr block, cleared when it stops
+ * (kmod/xattr.c). Maintained, never read: the xattr_block field is the
+ * truth, and nothing -- kernel, fsck or tools -- may decide anything on
+ * this bit. It is kept so every writer leaves the same records. */
 #define CETRAFS_INODE_XATTR        0x00000008
 /* The record's namespace counts (a directory's size and nlink, a file's
  * nlink) may be behind its entries: an operation stopped holding the
