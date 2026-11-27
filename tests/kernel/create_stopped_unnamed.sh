@@ -111,16 +111,21 @@ round() {
         poke_dead_peer "$sdev" 1 bb
     fi
     ct_param_set trim_quarantine_secs 1 # else every claim holds the scrub off for 600 s
-    ct_mount "$sdev" "$MNT"
-    [ "$how" = peer ] && wait_out_stale_window
+    # The scrub's timings before the mount: set after it, the first round's
+    # scrub slept out the default interval and never ran in the window --
+    # and that round's control passed on a scrub that did nothing.
     ct_param_set scrub_interval_secs 2
     ct_param_set scrub_gap_floor_secs 1
     ct_param_set scrub_gap_secs 1
+    ct_mount "$sdev" "$MNT"
+    [ "$how" = peer ] && wait_out_stale_window
     ct_param_set scrub 1
     # Three whole cycles: one breaks the lock (the file's recount frees
     # it as it evicts), the next reclaims a number left dead.
     c0="$(sed -n 's/^scrub_cycles: //p' "$(ct_procdir "$sdev")/info")"
-    wait_for 60 "[ \$(sed -n 's/^scrub_cycles: //p' '$(ct_procdir "$sdev")/info') -ge $((c0 + 3)) ]" || true
+    if ! wait_for 60 "[ \$(sed -n 's/^scrub_cycles: //p' '$(ct_procdir "$sdev")/info') -ge $((c0 + 3)) ]"; then
+        SCRUB_STUCK="$SCRUB_STUCK $how"
+    fi
     ct_param_set scrub 0
     ct_umount "$MNT"
     out="$(ct_fsck "$sdev" 2>&1 || true)"
@@ -130,6 +135,7 @@ round() {
     ! grep -qE "^(ERR|WARN): inode $ORPH " <<<"$out"
 }
 
+SCRUB_STUCK=""
 for what in file dir; do
     for how in reattach peer; do
         round "${SNAP[${what}1]}" "$how" &&
@@ -140,4 +146,9 @@ for what in file dir; do
             fail "$what/$how: the orphan survives: $LAST"
     done
 done
+# A round whose scrub never completed its cycles measured nothing: its
+# control "survives" and its fix "reclaimed" could both be the re-attach
+# sweep alone, or nobody.
+[ -z "$SCRUB_STUCK" ] && pass "setup: the scrub ran its three cycles in every round" ||
+    fail "setup: the scrub did not complete three cycles in round(s):$SCRUB_STUCK -- those rounds prove nothing"
 ct_exit
