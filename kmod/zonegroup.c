@@ -634,16 +634,37 @@ static int cetrafs_zg_delta_mutate(void *image, unsigned int len, void *priv)
  * delta atomically. */
 struct cetrafs_zg_pool_ctx {
     s64 delta;
+    struct super_block *sb;
+    u32 zg_id;
 };
 
 static int cetrafs_zg_pool_mutate(void *image, unsigned int len, void *priv)
 {
+    struct cetrafs_zg_pool_ctx *ctx = priv;
+
+    /*
+     * The shard is any Zone Group's record, owned by us or not. A damaged
+     * record of a group this node owns stays the corruption it is
+     * (-EUCLEAN: the swap marks the volume). Any other is what a read
+     * already treats as a group to leave alone until fsck rebuilds it
+     * (cetrafs_read_zg(), B-14): this pool move fails like any other the
+     * caller cannot land -- df off until fsck -- instead of marking the
+     * whole volume corrupt, which under corruption=stop stopped the
+     * mount over a record of a group it does not use (audit N-180).
+     */
     if (!cetrafs_zg_image_ok(image)) {
-        pr_warn_ratelimited("ZG CAS: the record on the device fails its checksum -- refusing to stamp a fresh one\n");
-        return -EUCLEAN;
+        if (cetrafs_sb_zg_owned_cached(ctx->sb, ctx->zg_id) || READ_ONCE(cetrafs_zg_unreadable_fatal)) {
+            pr_warn_ratelimited("ZG CAS: the record on the device fails its checksum -- refusing to stamp a fresh "
+                                "one\n");
+            return -EUCLEAN;
+        }
+        if (cetrafs_sb_zg_note_unreadable(ctx->sb, ctx->zg_id))
+            pr_err("ZG %u: its record failed its checksum on a pool update -- damaged; this node leaves the group "
+                   "alone until `fsck.cetra -r` rebuilds it\n",
+                   ctx->zg_id);
+        return -EBADMSG;
     }
 
-    struct cetrafs_zg_pool_ctx *ctx = priv;
     cetrafs_zone_group_t *zg = (cetrafs_zone_group_t *) image;
     s64 cur = (s64) le64_to_cpu(zg->pool_free_blocks);
     s64 want = cur + ctx->delta;
@@ -679,12 +700,13 @@ static int cetrafs_zg_pool_mutate(void *image, unsigned int len, void *priv)
 int cetrafs_zg_adjust_pool_blocks(struct super_block *sb, u32 bg_id, s64 delta)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
-    struct cetrafs_zg_pool_ctx ctx = {.delta = delta};
+    struct cetrafs_zg_pool_ctx ctx = {.delta = delta, .sb = sb};
     u32 zg_id;
 
     if (!raw_sb)
         return -EINVAL;
     zg_id = cetrafs_sb_zg_shard(raw_sb, bg_id);
+    ctx.zg_id = zg_id;
     return cetrafs_cas_record(sb, le64_to_cpu(raw_sb->zg_table_start) + zg_id, cetrafs_zg_pool_mutate, &ctx);
 }
 
