@@ -148,8 +148,12 @@ MODULE_PARM_DESC(bmap_bad_unremembered, "TEST ONLY: a damaged bitmap block is re
 static struct buffer_head *__cetrafs_bmap_bread(struct super_block *sb, u64 lba, u64 lo, u64 hi, int *err,
                                                 bool scan)
 {
+    /* The range is a caller's arithmetic: clamped to the block, so a
+     * wrong one checks fewer sectors, never sectors past the buffer
+     * (cetrafs_bmap_sectors_ok() indexes by them). */
+    const u64 hi_c = WARN_ON_ONCE(hi > CETRAFS_BMAP_BUF_BITS) ? CETRAFS_BMAP_BUF_BITS : hi;
     const u64 first = lo / (CETRAFS_BMAP_SECTOR * 8ULL);
-    const u64 n = hi > lo ? DIV_ROUND_UP(hi, CETRAFS_BMAP_SECTOR * 8ULL) - first : 0;
+    const u64 n = hi_c > lo ? DIV_ROUND_UP(hi_c, CETRAFS_BMAP_SECTOR * 8ULL) - first : 0;
     /* The sectors asked for, one bit each (a block has eight). */
     const u8 mask = n ? (u8) (GENMASK_ULL(first + n - 1, first) & 0xFF) : 0;
     u8 badmask = mask; /* the sectors the last read found failing */
