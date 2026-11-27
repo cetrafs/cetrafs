@@ -1245,12 +1245,13 @@ u64 cetrafs_ext_cache_stale_refused_count(void);
 void cetrafs_inode_ext_cache_drop(struct inode *inode);
 u64 cetrafs_ext_cache_hit_count(void);
 u64 cetrafs_ext_cache_miss_count(void);
-struct buffer_head *cetrafs_read_tree_bh_trust(struct inode *inode, u64 lba, u32 tail_magic, const char *what,
-                                               bool trusted);
-struct buffer_head *cetrafs_read_tree_bh(struct inode *inode, u64 lba, u32 tail_magic, const char *what);
-struct buffer_head *cetrafs_read_index_bh(struct inode *inode, u64 lba);
+/* A tree block read where its parent says 'level' sits: of that kind
+ * (tail magic) and that depth, or refused -- never read as one (audit
+ * 2026-11-22 N-185: the depth was each caller's to check). */
+struct buffer_head *cetrafs_read_tree_bh_trust(struct inode *inode, u64 lba, int level, bool trusted);
+struct buffer_head *cetrafs_read_tree_bh(struct inode *inode, u64 lba, int level);
 bool cetrafs_tree_cache_trusted(struct inode *inode, bool reader);
-struct buffer_head *cetrafs_read_tree_bh_for(struct inode *inode, u64 lba, u32 tail_magic, const char *what, bool reader);
+struct buffer_head *cetrafs_read_tree_bh_for(struct inode *inode, u64 lba, int level, bool reader);
 
 /* What an extent-tree block at 'level' is: an index above 0, a leaf at 0. */
 static inline u32 cetrafs_tree_level_magic(int level)
@@ -1259,8 +1260,13 @@ static inline const char *cetrafs_tree_level_what(int level)
 { return level ? "extent index" : "extent leaf"; }
 static inline u32 cetrafs_tree_level_cap(int level)
 { return level ? CETRAFS_EXT_BLOCK_MAX_IDX : CETRAFS_EXT_BLOCK_MAX_LEAVES; }
-struct buffer_head *cetrafs_read_leaf_bh_for(struct inode *inode, u64 lba, bool reader);
-struct buffer_head *cetrafs_read_index_bh_for(struct inode *inode, u64 lba, bool reader);
+/* Its header says it sits at 'level': the depth its parent gave it. */
+static inline bool cetrafs_tree_hdr_at_level(const struct buffer_head *bh, int level)
+{
+    const cetrafs_extent_hdr_t *h = (const cetrafs_extent_hdr_t *) bh->b_data;
+
+    return cetrafs_le16(h->eh_magic) == CETRAFS_EXT_MAGIC && cetrafs_le16(h->eh_depth) == level;
+}
 int cetrafs_flush_tree_blocks(struct inode *inode, const cetrafs_inode_t *raw, bool mapping_locked);
 void cetrafs_tree_invalidate_cached(struct inode *inode, const cetrafs_inode_t *raw);
 int cetrafs_tree_flatten(struct inode *inode, const cetrafs_inode_t *raw, cetrafs_extent_t **out_arr, u32 *out_n);

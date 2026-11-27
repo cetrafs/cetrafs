@@ -1379,7 +1379,6 @@ file.c:cetrafs_tree_append_inner the-editor,-under-invalidate_lock-exclusive
 file.c:cetrafs_tpath_cover the-editor,-the-append's-path,-under-invalidate_lock-exclusive
 file.c:cetrafs_tpath_link the-editor,-the-append's-path,-under-invalidate_lock-exclusive
 file.c:cetrafs_tpath_find_in the-editors'-search,-under-invalidate_lock-exclusive
-file.c:cetrafs_tree_blk_at_level a-header-check-for-its-two-callers-(cetrafs_patch_open,-cetrafs_tpath_find_in),-both-under-invalidate_lock-exclusive
 file.c:cetrafs_tpath_narrow the-editor,-convert's-path,-under-invalidate_lock-exclusive
 file.c:cetrafs_tree_split_leaf the-editor,-under-invalidate_lock-exclusive-(asserted);-its-new-leaf-a-new-block
 file.c:cetrafs_tree_insert_any_leaf the-editor,-under-invalidate_lock-exclusive-(asserted)
@@ -3128,6 +3127,13 @@ rm -rf "$ACP"
 AC="$(addr_copies "$K"/*.c | tr '\n' ' ')"
 [ -z "$AC" ] && pass "class 19: a file's disk addresses are refused through cetrafs_extent_addr_check() alone" ||
     fail "class 19: an open-coded address check that marks the file: $AC -- use cetrafs_extent_addr_check()"
+# A tree block's depth is the reader's to check, not each caller's
+# (audit 2026-11-22 N-185): the reader takes the level and refuses a
+# header at another; the batch path refuses it as well.
+any_fn_body "$K/inode.c" cetrafs_read_tree_bh_trust | has 'cetrafs_tree_hdr_at_level(' &&
+    any_fn_body "$K/extwalk.c" cetrafs_tree_batch_fast | has 'cetrafs_tree_hdr_at_level(' &&
+    pass "class 12: the tree block readers refuse a block at the wrong depth themselves" ||
+    fail "class 12: cetrafs_read_tree_bh_trust()/cetrafs_tree_batch_fast() no longer check the block's depth"
 UH="$(unhandled_check "$K"/*.c)"
 [ -z "$UH" ] && pass "class 48: every one of $(grep -c . <<<"$CK") cetrafs_lba_run_check() callers handles 'cannot tell'" ||
     fail "class 48: a caller of cetrafs_lba_run_check() never handles -EAGAIN: $(echo $UH)"
@@ -3221,7 +3227,6 @@ cetrafs_do_allocate writes:fallocate-plans-and-publishes-extents
 cetrafs_evict_inode frees:every-block-it-names
 cetrafs_fallocate writes:punch-and-collapse-rebuild-the-tree
 cetrafs_falloc_map_build writes:the-plan-the-publish-is-built-over
-cetrafs_read_index_bh wraps:cetrafs_read_tree_bh
 cetrafs_read_leaf_bh wraps:cetrafs_read_tree_bh
 cetrafs_tree_append_inner writes:the-tree
 cetrafs_tree_append_room writes:the-room-check-before-a-convert-edits-the-tree

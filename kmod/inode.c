@@ -3203,8 +3203,8 @@ int cetrafs_extent_addr_refuse(struct inode *inode, int chk, u64 lba, u64 count,
  * (cetrafs_dir_needs_fresh()). A trusted block is served from the cache,
  * structure-checked; any other comes off the device, tail-checked.
  */
-struct buffer_head *cetrafs_read_tree_bh_trust(struct inode *inode, u64 lba, u32 tail_magic, const char *what,
-                                               bool trusted)
+static struct buffer_head *__cetrafs_read_tree_bh(struct inode *inode, u64 lba, u32 tail_magic, const char *what,
+                                                  bool trusted)
 {
     int chk;
 
@@ -3261,6 +3261,25 @@ struct buffer_head *cetrafs_read_tree_bh_trust(struct inode *inode, u64 lba, u32
     return cetrafs_blk_tail_bread(inode->i_sb, inode->i_ino, cetrafs_inode_get_generation(inode), lba, tail_magic, what);
 }
 
+/* The kind is the tail's to say, the depth the header's: a block one
+ * level off -- an index naming a leaf where an index belongs, or itself
+ * -- passed the tail and was refused only by the callers that checked.
+ * Not marked: a lockless reader can meet a block freed and reused at
+ * another depth, as the walker's own check (extwalk.c) never marks. */
+struct buffer_head *cetrafs_read_tree_bh_trust(struct inode *inode, u64 lba, int level, bool trusted)
+{
+    struct buffer_head *bh =
+        __cetrafs_read_tree_bh(inode, lba, cetrafs_tree_level_magic(level), cetrafs_tree_level_what(level), trusted);
+
+    if (!bh || likely(cetrafs_tree_hdr_at_level(bh, level)))
+        return bh;
+    pr_err_ratelimited("ino=%llu: %s block %llu: depth %u where %d was expected -- refusing it (fsck)\n",
+                       (unsigned long long) inode->i_ino, cetrafs_tree_level_what(level), (unsigned long long) lba,
+                       cetrafs_le16(((const cetrafs_extent_hdr_t *) bh->b_data)->eh_depth), level);
+    brelse(bh);
+    return NULL;
+}
+
 /* TEST ONLY: the control of tests/kernel/dir_tree_edit_fresh.sh. */
 static bool cetrafs_dir_tree_lock_trust;
 cetrafs_test_param(dir_tree_lock_trust, cetrafs_dir_tree_lock_trust, bool, 0644);
@@ -3288,37 +3307,19 @@ bool cetrafs_tree_cache_trusted(struct inode *inode, bool reader)
     return reader ? cetrafs_lock_read_cache_trusted(inode) : cetrafs_lock_held_for_write_locally(inode);
 }
 
-struct buffer_head *cetrafs_read_tree_bh_for(struct inode *inode, u64 lba, u32 tail_magic, const char *what, bool reader)
+struct buffer_head *cetrafs_read_tree_bh_for(struct inode *inode, u64 lba, int level, bool reader)
 {
-    return cetrafs_read_tree_bh_trust(inode, lba, tail_magic, what, cetrafs_tree_cache_trusted(inode, reader));
+    return cetrafs_read_tree_bh_trust(inode, lba, level, cetrafs_tree_cache_trusted(inode, reader));
 }
 
-struct buffer_head *cetrafs_read_tree_bh(struct inode *inode, u64 lba, u32 tail_magic, const char *what)
+struct buffer_head *cetrafs_read_tree_bh(struct inode *inode, u64 lba, int level)
 {
-    return cetrafs_read_tree_bh_for(inode, lba, tail_magic, what, false);
+    return cetrafs_read_tree_bh_for(inode, lba, level, false);
 }
 
 struct buffer_head *cetrafs_read_leaf_bh(struct inode *inode, u64 lba)
 {
-    return cetrafs_read_tree_bh(inode, lba, CETRAFS_LEAF_TAIL_MAGIC, "extent leaf");
-}
-
-/* v2: an interior index block, same freshness rules, its own tail magic
- * so a block of the wrong KIND is caught rather than mis-parsed. */
-struct buffer_head *cetrafs_read_index_bh(struct inode *inode, u64 lba)
-{
-    return cetrafs_read_tree_bh(inode, lba, CETRAFS_INDEX_TAIL_MAGIC, "extent index");
-}
-
-/* The read-path variants: see cetrafs_read_tree_bh_for(). */
-struct buffer_head *cetrafs_read_leaf_bh_for(struct inode *inode, u64 lba, bool reader)
-{
-    return cetrafs_read_tree_bh_for(inode, lba, CETRAFS_LEAF_TAIL_MAGIC, "extent leaf", reader);
-}
-
-struct buffer_head *cetrafs_read_index_bh_for(struct inode *inode, u64 lba, bool reader)
-{
-    return cetrafs_read_tree_bh_for(inode, lba, CETRAFS_INDEX_TAIL_MAGIC, "extent index", reader);
+    return cetrafs_read_tree_bh(inode, lba, 0);
 }
 
 /*

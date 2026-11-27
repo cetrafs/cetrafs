@@ -4857,33 +4857,15 @@ static int cetrafs_patch_children(struct inode *inode, struct cetrafs_tree_patch
 }
 
 /* Open the level-l node at 'lba' and take the range out of what is below it. */
-/* A tree block read where its parent says level 'level' sits: the
- * walker's own check (cetrafs_tw_block()), for the readers that keep
- * their own loop. A block that is not one is refused, never read as one. */
-static bool cetrafs_tree_blk_at_level(struct inode *inode, struct buffer_head *bh, int level)
-{
-    const cetrafs_extent_hdr_t *h = (const cetrafs_extent_hdr_t *) bh->b_data;
-
-    if (cetrafs_le16(h->eh_magic) == CETRAFS_EXT_MAGIC && cetrafs_le16(h->eh_depth) == level)
-        return true;
-    pr_err_ratelimited("ino=%llu: extent %s block %llu: depth %u where %d was expected -- refusing it (fsck)\n",
-                       (unsigned long long) inode->i_ino, level ? "index" : "leaf",
-                       (unsigned long long) bh->b_blocknr, cetrafs_le16(h->eh_depth), level);
-    return false;
-}
 
 static int cetrafs_patch_open(struct inode *inode, struct cetrafs_tree_patch_ws *ws, int l, u64 lba, bool spine)
 {
-    struct buffer_head *bh = l ? cetrafs_read_index_bh(inode, lba) : cetrafs_read_leaf_bh(inode, lba);
+    struct buffer_head *bh = cetrafs_read_tree_bh(inode, lba, l);
     u32 freed = 0;
     int ret;
 
     if (!bh)
         return -EIO;
-    if (!cetrafs_tree_blk_at_level(inode, bh, l)) {
-        brelse(bh);
-        return -EIO;
-    }
     ws->n[l] = min_t(u32, cetrafs_le16(((const cetrafs_extent_hdr_t *) bh->b_data)->eh_entries),
                      cetrafs_tree_level_cap(l));
     if (l)
@@ -5816,14 +5798,9 @@ static int cetrafs_tpath_find_in(struct inode *inode, struct cetrafs_tpath *p, i
 
         if (level < p->depth && iblock != U64_MAX && !cetrafs_idx_may_hold(&arr[i], iblock))
             continue; /* its range rules it out: not even read */
-        bh = cl ? cetrafs_read_index_bh(inode, cetrafs_ei_child(&arr[i]))
-                : cetrafs_read_leaf_bh(inode, cetrafs_ei_child(&arr[i]));
+        bh = cetrafs_read_tree_bh(inode, cetrafs_ei_child(&arr[i]), cl);
         if (!bh)
             return -EIO;
-        if (!cetrafs_tree_blk_at_level(inode, bh, cl)) {
-            brelse(bh);
-            return -EIO;
-        }
         cn = cetrafs_le16(((const cetrafs_extent_hdr_t *) bh->b_data)->eh_entries);
         cn = min_t(u32, cn, cetrafs_tree_level_cap(cl));
         p->bh[cl] = bh;

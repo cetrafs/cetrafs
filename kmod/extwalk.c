@@ -71,9 +71,10 @@ MODULE_PARM_DESC(flatten_prefetch_off, "TEST ONLY: a tree walk reads its extent 
  * that one block through cetrafs_read_tree_bh_for(), which retries, refuses
  * and reports exactly as before.
  */
-static void cetrafs_tree_batch_fast(struct inode *inode, const sector_t *lbas, u32 n, u32 magic, bool trusted,
+static void cetrafs_tree_batch_fast(struct inode *inode, const sector_t *lbas, u32 n, int level, bool trusted,
                                     struct buffer_head **bhs)
 {
+    u32 magic = cetrafs_tree_level_magic(level);
     struct super_block *sb = inode->i_sb;
     sector_t *nl = NULL;
     struct buffer_head **nb = NULL;
@@ -99,7 +100,7 @@ static void cetrafs_tree_batch_fast(struct inode *inode, const sector_t *lbas, u
     for (i = 0; i < n; i++) {
         struct buffer_head *bh = trusted ? sb_getblk(sb, lbas[i]) : NULL;
 
-        if (bh && buffer_uptodate(bh) && cetrafs_blk_struct_ok_magic(bh, magic)) {
+        if (bh && buffer_uptodate(bh) && cetrafs_blk_struct_ok_magic(bh, magic) && cetrafs_tree_hdr_at_level(bh, level)) {
             bhs[i] = bh;
             continue;
         }
@@ -112,7 +113,8 @@ static void cetrafs_tree_batch_fast(struct inode *inode, const sector_t *lbas, u
             struct buffer_head *bh = nb[j];
 
             /* The per-block reader's test for a fresh read, plus the counts. */
-            if (bh && cetrafs_blk_read_accepts(bh, magic) && cetrafs_blk_struct_ok_magic(bh, magic))
+            if (bh && cetrafs_blk_read_accepts(bh, magic) && cetrafs_blk_struct_ok_magic(bh, magic) &&
+                cetrafs_tree_hdr_at_level(bh, level))
                 bhs[na[j]] = bh;
             else
                 brelse(bh);
@@ -130,18 +132,18 @@ out:
  * not take. bhs[i] is NULL only where that reader failed; the caller
  * releases every non-NULL entry.
  */
-static void cetrafs_tree_read_batch(struct inode *inode, const sector_t *lbas, u32 n, u32 magic, const char *what,
-                                    bool trusted, struct buffer_head **bhs)
+static void cetrafs_tree_read_batch(struct inode *inode, const sector_t *lbas, u32 n, int level, bool trusted,
+                                    struct buffer_head **bhs)
 {
     u32 i;
 
     for (i = 0; i < n; i++)
         bhs[i] = NULL;
     if (n >= 2 && !READ_ONCE(cetrafs_flatten_prefetch_off))
-        cetrafs_tree_batch_fast(inode, lbas, n, magic, trusted, bhs);
+        cetrafs_tree_batch_fast(inode, lbas, n, level, trusted, bhs);
     for (i = 0; i < n; i++) {
         if (!bhs[i])
-            bhs[i] = cetrafs_read_tree_bh_trust(inode, lbas[i], magic, what, trusted);
+            bhs[i] = cetrafs_read_tree_bh_trust(inode, lbas[i], level, trusted);
     }
 }
 
@@ -182,19 +184,18 @@ struct buffer_head *cetrafs_scrub_tree_bread(struct super_block *sb, u64 lba, u3
 static void cetrafs_tw_read(struct cetrafs_tw *w, const sector_t *lbas, u32 n, int level, struct buffer_head **bhs)
 {
     u32 magic = cetrafs_tree_level_magic(level);
-    const char *what = cetrafs_tree_level_what(level);
     u32 i;
 
     switch (w->read) {
     case CETRAFS_TW_READER:
-        cetrafs_tree_read_batch(w->inode, lbas, n, magic, what, cetrafs_tree_cache_trusted(w->inode, true), bhs);
+        cetrafs_tree_read_batch(w->inode, lbas, n, level, cetrafs_tree_cache_trusted(w->inode, true), bhs);
         return;
     case CETRAFS_TW_WRITER:
-        cetrafs_tree_read_batch(w->inode, lbas, n, magic, what, cetrafs_tree_cache_trusted(w->inode, false), bhs);
+        cetrafs_tree_read_batch(w->inode, lbas, n, level, cetrafs_tree_cache_trusted(w->inode, false), bhs);
         return;
     case CETRAFS_TW_CACHED:
     case CETRAFS_TW_FRESH:
-        cetrafs_tree_read_batch(w->inode, lbas, n, magic, what, w->read == CETRAFS_TW_CACHED, bhs);
+        cetrafs_tree_read_batch(w->inode, lbas, n, level, w->read == CETRAFS_TW_CACHED, bhs);
         return;
     case CETRAFS_TW_SCRUB:
     case CETRAFS_TW_SCRUB_FRESH:
@@ -259,7 +260,7 @@ static int cetrafs_tw_block(struct cetrafs_tw *w, struct cetrafs_tw_chunk *lv, s
     /* Exactly one level below the parent, or the walk stops here: a block
      * that names itself, or an ancestor, as its child cannot then make the
      * walk go round, and nothing deeper than the record says is reached. */
-    if (cetrafs_le16(h->eh_magic) != CETRAFS_EXT_MAGIC || cetrafs_le16(h->eh_depth) != level) {
+    if (!cetrafs_tree_hdr_at_level(bh, level)) {
         pr_err_ratelimited("extent %s block %llu: depth %u where %d was expected -- refusing it (fsck)\n",
                            level ? "index" : "leaf", (unsigned long long) lba, cetrafs_le16(h->eh_depth), level);
         /* Not descended either way; a walk that skips an unreadable child
@@ -556,8 +557,7 @@ int cetrafs_tree_last_path(struct inode *inode, const cetrafs_inode_t *raw, int 
     lba = cetrafs_ei_child(&raw->et.idx[n - 1]);
     for (level = depth - 1; level >= upto; level--) {
         p->slot[level] = p->n[level + 1] - 1;
-        struct buffer_head *bh = cetrafs_read_tree_bh_for(inode, lba, cetrafs_tree_level_magic(level),
-                                                          cetrafs_tree_level_what(level), reader);
+        struct buffer_head *bh = cetrafs_read_tree_bh_for(inode, lba, level, reader);
         const cetrafs_extent_hdr_t *h;
         u32 cap = cetrafs_tree_level_cap(level);
 
@@ -567,8 +567,6 @@ int cetrafs_tree_last_path(struct inode *inode, const cetrafs_inode_t *raw, int 
         }
         p->bh[level] = bh;
         h = (const cetrafs_extent_hdr_t *) bh->b_data;
-        if (cetrafs_le16(h->eh_magic) != CETRAFS_EXT_MAGIC || cetrafs_le16(h->eh_depth) != level)
-            goto fail;
         cetrafs_bh_read_lock(bh);
         n = min_t(u32, cetrafs_le16(h->eh_entries), cap);
         if (level && n)
