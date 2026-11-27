@@ -31,7 +31,9 @@ blockdev --flushbufs "$DEV"
 BEAT=$!
 ct_track cmd "kill $BEAT"
 H0="$(dd if="$DEV" bs=4096 count=1 status=none | sha256sum)"
-rc=0; out="$("$ROOT/userspace/growfs.cetra" "$DEV" 2>&1)" || rc=$?
+# The probe is 5 s, not the stale window: the row beats every second,
+# and the order of claim and probe is what is asserted.
+rc=0; out="$(CETRAFS_PEER_PROBE_SECS=5 "$ROOT/userspace/growfs.cetra" "$DEV" 2>&1)" || rc=$?
 kill "$BEAT" 2>/dev/null || true; wait "$BEAT" 2>/dev/null || true
 H1="$(dd if="$DEV" bs=4096 count=1 status=none | sha256sum)"
 log "$(grep -E 'claimed registry row|mounted by another node' <<<"$out" | tr '\n' ' ')"
