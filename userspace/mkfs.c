@@ -130,7 +130,7 @@ static void zero_blocks(int fd, u64 start_block, u64 count, bool do_write)
     static size_t zlen;
     if (!z) {
         zlen = CETRAFS_BLOCK_SIZE;
-        z = (u8 *) calloc(1, zlen);
+        z = (u8 *) xcalloc(1, zlen);
     }
     for (u64 i = 0; i < count; ++i)
         write_block(fd, start_block + i, z, true);
