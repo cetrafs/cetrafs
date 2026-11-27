@@ -143,10 +143,13 @@ BATCH_START=$SECONDS
 #   wait_for  seconds spent inside wait_for polls (lib/harness.sh)
 #   timeouts  wait_for polls that ran out; a passing suite with these is
 #             one that waits for something that never comes
+#   slept     seconds the suite's own shell spent in sleep (CT_SLEEP_LOG)
 # The kernel figure is read past a marker written to /dev/kmsg: if the ring
 # wraps during a suite the marker is gone and the figure reads 0.
 CT_WAIT_LOG="$(mktemp /tmp/ct-wait.XXXXXX)" || exit 2
-export CT_WAIT_LOG
+CT_SLEEP_LOG="$(mktemp /tmp/ct-sleep.XXXXXX)" || exit 2
+export CT_WAIT_LOG CT_SLEEP_LOG
+ct_track cmd "rm -f '$CT_SLEEP_LOG'"
 ct_track cmd "rm -f '$CT_WAIT_LOG'"
 watch_secs() { # <marker>
     dmesg 2>/dev/null | awk -v m="$1" '
@@ -179,6 +182,7 @@ for s in "${SUITES[@]}"; do
     LIMIT="$(sed -n 's/^# ct-timeout: *\([0-9][0-9]*\) *$/\1/p' "$s" | head -1)"
     LIMIT="${CT_SUITE_TIMEOUT:-${LIMIT:-300}}"
     : >"$CT_WAIT_LOG"
+    : >"$CT_SLEEP_LOG"
     KMARK="CTRUN-$$-$RANDOM-$RANDOM"
     echo "$KMARK" >/dev/kmsg 2>/dev/null || true
     OUT="$(timeout -k 10 "$LIMIT" bash "$s" 2>&1)"
@@ -190,7 +194,11 @@ for s in "${SUITES[@]}"; do
     WATCH=$((WATCH + $(awk '/watching (for |it )?[0-9]+s to see whether/ {
             x = $0; sub(/.*watching (for |it )?/, "", x); sub(/s.*/, "", x); s += x } END { print s + 0 }' <<<"$OUT")))
     read -r WAITED WTO < <(awk '{ s += $1; if ($2 != 0) n++ } END { print s + 0, n + 0 }' "$CT_WAIT_LOG")
-    PROFILE+=("$s $TOOK $WATCH $WAITED $WTO")
+    # sleep's arguments: seconds, or with an s/m suffix; anything else is skipped
+    SLEPT="$(awk '{ for (i = 1; i <= NF; i++) { v = $i; m = 1
+                if (v ~ /m$/) { m = 60; sub(/m$/, "", v) } else sub(/s$/, "", v)
+                if (v ~ /^[0-9]*\.?[0-9]+$/) s += v * m } } END { printf "%d", s + 0.5 }' "$CT_SLEEP_LOG")"
+    PROFILE+=("$s $TOOK $WATCH $WAITED $WTO $SLEPT")
     P="$(grep -c '^PASS:' <<<"$OUT")"
     F="$(grep -c '^FAIL:' <<<"$OUT")"
     TOTAL_PASS=$((TOTAL_PASS + P))
@@ -264,7 +272,7 @@ if [ "${CT_MODULE_LOADED:-0}" = "1" ]; then
 fi
 
 if [ -n "${CT_PROFILE:-}" ]; then
-    { echo "# path took watch wait_for timeouts"; printf '%s\n' "${PROFILE[@]}"; } >"$CT_PROFILE"
+    { echo "# path took watch wait_for timeouts slept"; printf '%s\n' "${PROFILE[@]}"; } >"$CT_PROFILE"
 fi
 WAITING="$(printf '%s\n' "${PROFILE[@]}" | awk '$3 + $4 >= 30 || $5 > 0' | sort -k3,3nr -k4,4nr | head -20)"
 if [ -n "$WAITING" ]; then

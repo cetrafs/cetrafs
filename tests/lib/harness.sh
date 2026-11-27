@@ -669,6 +669,18 @@ suite() { log "$*"; }
 # interval, which either flakes or wastes the difference.
 # Lived in heartbeat_tick_work.sh; promoted when a second suite needed
 # it rather than copied.
+# Under run.sh, every sleep the suite's own shell takes is logged to
+# CT_SLEEP_LOG (its argument, in seconds), so the batch can tell time
+# spent waiting from time spent working. Background loops (a planted row
+# beating, a twin) sleep in a subshell and are not counted: they run
+# alongside the suite, not instead of it.
+sleep() {
+    if [ -n "${CT_SLEEP_LOG:-}" ] && [ "$BASHPID" = "$$" ]; then
+        echo "$*" >>"$CT_SLEEP_LOG" 2>/dev/null || true
+    fi
+    command sleep "$@"
+}
+
 # Under run.sh every call is logged to CT_WAIT_LOG ("<waited> <rc> <limit>"),
 # so the batch can say how much of a suite's time was spent polling and how
 # many polls ran out. The locals carry a prefix: $2 is eval'd here, and
@@ -681,7 +693,7 @@ wait_for() { # <seconds> <shell-expression>
             _ctw_rc=0
             break
         fi
-        sleep 1
+        command sleep 1 # counted as wait_for, not as a sleep
     done
     [ -z "${CT_WAIT_LOG:-}" ] || echo "$((SECONDS - _ctw_t0)) $_ctw_rc $1" >>"$CT_WAIT_LOG" 2>/dev/null || true
     return $_ctw_rc
