@@ -2419,13 +2419,16 @@ static inline int cetrafs_data_align_ok(u64 align_blocks, u64 bg_size_blocks)
 }
 
 /* ---- Extent helpers (ext4-compatible layout semantics) ---- */
-/* A file's logical blocks are addressed by cetrafs_extent_t.ee_block,
- * which is 32 bits wide -- so no file can be longer than 2^32 blocks
- * (16 TiB at 4 KiB), however much capacity the volume has. This is a
- * FORMAT limit, not a policy one: a write past it truncates the logical
- * block number silently and aliases a low offset in the same file.
- * fs.c clamps s_maxbytes by it and file.c refuses past it. */
+/* A file's logical blocks are addressed by cetrafs_extent_t.ee_block and
+ * ee_block_hi, 48 bits together -- so no file can be longer than 2^48
+ * blocks (1 EiB at 4 KiB). This is a FORMAT limit, not a policy one: the
+ * setters below truncate past it and would alias a low offset in the
+ * same file. fs.c clamps s_maxbytes by it and file.c refuses past it. */
 #define CETRAFS_MAX_FILE_BLOCKS (1ULL << 48) /* v0x000A: 48-bit logical blocks */
+/* Physical addresses are 48 bits too (ee_start, ei_leaf): a volume of
+ * more blocks than this would have LBAs the setters truncate, so the
+ * mount, fsck and mkfs refuse one (audit N-157). */
+#define CETRAFS_MAX_TOTAL_BLOCKS (1ULL << 48)
 /* A record's size, bounded by what the format can address: the kernel
  * refuses a record past it (-EUCLEAN, cetrafs_size_sane()) and fsck
  * reports one -- one constant for both, or they drift (audit 2026-11-22

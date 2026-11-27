@@ -849,6 +849,9 @@ int main(int argc, char **argv)
         die("%s too small: %llu bytes (blocks=%" PRIu64 ")", fs_bytes ? "-s size" : "device",
             (unsigned long long) fs_size_bytes, (uint64_t) total_blocks);
     }
+    if (total_blocks > CETRAFS_MAX_TOTAL_BLOCKS)
+        die("%s too large: %" PRIu64 " blocks, the format addresses at most %llu (use -s)", fs_bytes ? "-s size" : "device",
+            (uint64_t) total_blocks, (unsigned long long) CETRAFS_MAX_TOTAL_BLOCKS);
 
     if (fs_size_bytes < dev_bytes)
         fprintf(stderr,

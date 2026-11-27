@@ -704,6 +704,9 @@ int main(int argc, char **argv)
             "       this tool only grows, and formatting is the only way back",
             dev, old_total, dev_blocks);
 
+    if (target_blocks > CETRAFS_MAX_TOTAL_BLOCKS)
+        die("%s: %llu blocks -- the format addresses at most %llu; grow to less (-s)", dev,
+            (unsigned long long) target_blocks, (unsigned long long) CETRAFS_MAX_TOTAL_BLOCKS);
     if (target_blocks <= old_total) {
         /* A grow stopped after block 0 and before its copy: its last
          * write is still to do, and this is the re-run that finishes it.

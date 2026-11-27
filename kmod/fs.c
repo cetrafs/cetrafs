@@ -2257,6 +2257,12 @@ static int cetrafs_validate_layout(const cetrafs_superblock_t *sb, u64 total_blo
     u64 zg_cnt = le32_to_cpu(sb->zone_group_count);
     u64 bg_cnt = le32_to_cpu(sb->block_group_count);
 
+    /* Every LBA is stored in 48 bits (cetrafs.h). */
+    if (le64_to_cpu(sb->total_blocks) > CETRAFS_MAX_TOTAL_BLOCKS) {
+        pr_err("superblock: %llu blocks -- the format addresses at most %llu\n",
+               (unsigned long long) le64_to_cpu(sb->total_blocks), (unsigned long long) CETRAFS_MAX_TOTAL_BLOCKS);
+        return -EINVAL;
+    }
     /* A zero-sized pending-free queue gives every cross-node free
      * nowhere to go: each one leaks. fsck refuses the volume for it; the
      * mount used to accept it (audit L11). */

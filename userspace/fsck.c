@@ -4064,6 +4064,11 @@ int main(int argc, char **argv)
                     CETRAFS_MAX_ZONE_GROUPS);
             return 1;
         }
+        if (cetrafs_le64(sb.total_blocks) > CETRAFS_MAX_TOTAL_BLOCKS) {
+            fprintf(stderr, "ERR: total_blocks %" PRIu64 " -- the format addresses at most %llu; it will not mount\n",
+                    (uint64_t) cetrafs_le64(sb.total_blocks), (unsigned long long) CETRAFS_MAX_TOTAL_BLOCKS);
+            return 1;
+        }
         if (!bgs || bgs > CETRAFS_MAX_BLOCK_GROUPS) {
             fprintf(stderr, "ERR: block_group_count %" PRIu64 " (1..%u) -- it will not mount\n", bgs,
                     CETRAFS_MAX_BLOCK_GROUPS);
