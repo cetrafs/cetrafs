@@ -290,7 +290,7 @@ if [ -n "$WAITING" ]; then
     echo
     echo "===== time spent waiting (watch + wait_for >= 30s, or a wait_for that timed out) ====="
     printf '%-44s %8s %8s %8s %8s\n' "suite" "took" "watch" "wait_for" "timeouts"
-    while read -r p t w wf to; do
+    while read -r p t w wf to _; do # _: the slept column, not in this table
         printf '%-44s %8s %8s %8s %8d\n' "$p" "$(fmt_dur "$t")" "$(fmt_dur "$w")" "$(fmt_dur "$wf")" "$to"
     done <<<"$WAITING"
 fi
