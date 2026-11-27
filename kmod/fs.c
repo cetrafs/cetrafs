@@ -1223,6 +1223,16 @@ static struct cetrafs_bg_layout *cetrafs_layout_alloc(const cetrafs_superblock_t
         return NULL; /* a layout never loses Block Groups; the caller refuses first */
     if (nbg > CETRAFS_MAX_BLOCK_GROUPS)
         return NULL; /* every path that sizes a layout by the count: the mount refuses it first (F4) */
+    /* The birth maps below are sized by inodes_count, which counts grown
+     * segments too and is checked against them only by the walk that
+     * runs after this: bounded here by the volume (a record is a block),
+     * so a hostile count cannot allocate hundreds of MiB before it is
+     * refused (audit N-214). */
+    if ((u64) le32_to_cpu(raw->inodes_count) > le64_to_cpu(raw->total_blocks)) {
+        pr_err("superblock: %u inodes on a volume of %llu blocks\n", le32_to_cpu(raw->inodes_count),
+               (unsigned long long) le64_to_cpu(raw->total_blocks));
+        return NULL;
+    }
     l = kvzalloc(struct_size(l, chunk, nchunks), GFP_KERNEL);
     if (!l)
         return NULL;
