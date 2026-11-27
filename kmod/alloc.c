@@ -2578,13 +2578,24 @@ int cetrafs_bg_seed_count_epochs(struct super_block *sb, u32 zg_id)
         if (cetrafs_sb_bg_owner(sb, b) != zg_id)
             continue;
 
+        /* Under alloc_mutex, as every accrual is: the tick cached the
+         * ownership already, so a writer can be allocating here, and a
+         * move between its two steps (take the delta, clear the flush
+         * mark) would keep an allocation's delta in memory with nothing
+         * left to flush it -- the device counting those blocks free
+         * (audit N-82). Held across the read too, so no recount moves
+         * the epoch between the read and the move. A re-attach, not the
+         * per-block path. */
+        cetrafs_sb_alloc_lock(sb);
         /* Fresh: a cached descriptor can predate an epoch advanced by
          * whoever last reconciled this BG. */
         cetrafs_invalidate_block(sb, cetrafs_sb_bg_desc_lba(sb, b));
         ret = cetrafs_read_bg_geom(sb, b, &bg);
+        if (!ret)
+            cetrafs_sb_set_bg_epoch(sb, b, bg.reconcile_seq);
+        cetrafs_sb_alloc_unlock(sb);
         if (ret)
             return ret;
-        cetrafs_sb_set_bg_epoch(sb, b, bg.reconcile_seq);
     }
     return 0;
 }

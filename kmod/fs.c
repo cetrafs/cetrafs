@@ -8873,6 +8873,12 @@ u64 cetrafs_sb_bg_epoch(struct super_block *sb, u32 bg_id)
  * truth, the recount just read them, and nothing of ours is lost that
  * the recount did not already record.
  */
+/* TEST ONLY: pause an epoch move that drops a delta, between its two
+ * steps on the delta and its flush mark (tests/kernel/bg_epoch_move_race.sh). */
+static unsigned int cetrafs_bg_epoch_move_stall_ms;
+cetrafs_test_param(bg_epoch_move_stall_ms, cetrafs_bg_epoch_move_stall_ms, uint, 0644);
+MODULE_PARM_DESC(bg_epoch_move_stall_ms, "TEST ONLY: pause an epoch move between taking the delta and its flush mark");
+
 /* Returns the accrued delta the move dropped (0 if none). */
 s64 cetrafs_sb_set_bg_epoch(struct super_block *sb, u32 bg_id, u64 seq)
 {
@@ -8898,6 +8904,16 @@ s64 cetrafs_sb_set_bg_epoch(struct super_block *sb, u32 bg_id, u64 seq)
      * another owner's recount, whose count -- already read fresh into
      * the cache -- holds every durable effect of what is dropped. */
     stale = atomic64_xchg(&c->bg_free_delta[i], 0);
+    {
+        unsigned int pause = xchg(&cetrafs_bg_epoch_move_stall_ms, 0);
+
+        if (pause) {
+            pr_info("BG %u: epoch move %llu -> %llu, pausing %u ms (test)\n", bg_id, (unsigned long long) prev,
+                    (unsigned long long) seq, pause);
+            msleep(pause); /* test-only; see the parameter */
+            pr_info("BG %u: epoch move resumed (test)\n", bg_id);
+        }
+    }
     /* class 55: nothing is written behind this mark -- the delta it
      * stood for is dropped here, not flushed. */
     clear_bit(i, c->bg_free_dirty);
