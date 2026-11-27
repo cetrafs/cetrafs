@@ -483,12 +483,19 @@ static inline int cetrafs_pread_direct_fd(int fd, dev_t rdev)
 static inline ssize_t cetrafs_pread_device(int fd, void *buf, size_t len, off_t off)
 {
     struct stat st;
-    off_t a = off & ~(off_t) (CETRAFS_BLOCK_SIZE - 1);
-    size_t span = (size_t) (off - a) + len;
+    size_t head, span;
+    off_t a;
     unsigned char *bounce;
     ssize_t got;
     int dfd, slot, own;
 
+    if (off < 0) { /* what pread() says, before any of the arithmetic below */
+        errno = EINVAL;
+        return -1;
+    }
+    head = (size_t) off & (CETRAFS_BLOCK_SIZE - 1);
+    a = off - (off_t) head;
+    span = head + len;
     if (fstat(fd, &st) != 0)
         return -1;
     if (!S_ISBLK(st.st_mode))
@@ -514,14 +521,14 @@ static inline ssize_t cetrafs_pread_device(int fd, void *buf, size_t len, off_t 
     got = pread(dfd, bounce, span, a);
     if (own)
         close(dfd);
-    if (got < (ssize_t) (off - a)) {
+    if (got < (ssize_t) head) {
         __atomic_fetch_sub(&cetrafs_pread_depth, 1, __ATOMIC_SEQ_CST);
         return got < 0 ? -1 : 0;
     }
-    got -= off - a;
+    got -= (ssize_t) head;
     if ((size_t) got > len)
         got = (ssize_t) len;
-    memcpy(buf, bounce + (off - a), (size_t) got);
+    memcpy(buf, bounce + head, (size_t) got);
     __atomic_fetch_sub(&cetrafs_pread_depth, 1, __ATOMIC_SEQ_CST);
     return got;
 }
@@ -619,9 +626,17 @@ static inline int cetrafs_read_live_candidate(int fd,
  * proceeds, and a repairer that dies releases the volume after the
  * ordinary staleness window rather than blocking it forever.
  */
+/* Some callers run before any layout check, on a node_table_start that
+ * can be anything (audit N-168): an offset past what off_t holds comes
+ * back as -1, which every pread/pwrite refuses with EINVAL, rather than
+ * wrapped onto another block. */
 static inline off_t cetrafs_node_row_off(const cetrafs_superblock_t *sb, uint32_t idx)
 {
-    return (off_t) ((cetrafs_le64(sb->node_table_start) + idx) * CETRAFS_BLOCK_SIZE);
+    uint64_t lba = cetrafs_le64(sb->node_table_start) + idx;
+
+    if (lba < cetrafs_le64(sb->node_table_start) || lba >= (uint64_t) INT64_MAX / CETRAFS_BLOCK_SIZE)
+        return (off_t) -1;
+    return (off_t) (lba * CETRAFS_BLOCK_SIZE);
 }
 
 static inline void cetrafs_node_row_stamp(cetrafs_node_entry_t *ne)
@@ -1264,8 +1279,17 @@ static inline int cetrafs_node_table_placed_ok(int fd, const cetrafs_superblock_
 
     if (!first || first > bg)
         first = bg;
-    if (!data_end)
-        data_end = cetrafs_le64(sb->bg_regions_start) + bg * cetrafs_le64(sb->bg_size_blocks);
+    /* Every value below is the superblock's, so every sum and product is
+     * checked: one that wraps would make a region look small and the
+     * overlap test below pass (audit N-168). A region that does not fit
+     * the volume is a layout this tool will not write rows into. */
+    if (!data_end) {
+        uint64_t span;
+
+        if (__builtin_mul_overflow(bg, cetrafs_le64(sb->bg_size_blocks), &span) ||
+            __builtin_add_overflow(cetrafs_le64(sb->bg_regions_start), span, &data_end))
+            return 0;
+    }
     r[n].start = 0, r[n++].count = CETRAFS_SB_AREA_BLOCKS;
     r[n].start = cetrafs_le64(sb->zg_table_start), r[n++].count = zg;
     r[n].start = cetrafs_le64(sb->bg_table_start), r[n++].count = first;
@@ -1276,9 +1300,15 @@ static inline int cetrafs_node_table_placed_ok(int fd, const cetrafs_superblock_
     r[n++].count = (uint64_t) cetrafs_le32(sb->node_table_count) * cetrafs_le32(sb->node_journal_blocks);
     r[n].start = cetrafs_le64(sb->bg_regions_start),
     r[n++].count = data_end > cetrafs_le64(sb->bg_regions_start) ? data_end - cetrafs_le64(sb->bg_regions_start) : 0;
-    for (i = 0; i < n; i++)
-        if (r[i].count && start < r[i].start + r[i].count && r[i].start < start + nblk)
+    for (i = 0; i < n; i++) {
+        if (!r[i].count)
+            continue;
+        if (r[i].count > total || r[i].start > total - r[i].count)
+            return 0; /* a region past the volume: not a layout to trust */
+        /* start + nblk <= total, checked above: neither sum wraps */
+        if (start < r[i].start + r[i].count && r[i].start < start + nblk)
             return 0;
+    }
     return 1;
 }
 
