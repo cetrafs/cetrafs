@@ -2096,14 +2096,14 @@ static void cetrafs_node_reap_repair_claim(struct super_block *sb, u32 idx, cons
  *
  * A LEASE, not a flag: the repairer renews hb_seq on a timer, so a
  * repairer that was killed stops blocking the volume as soon as a probe
- * sees its row stand still. A row whose checksum does not verify is
- * NOT ignored: cetrafs_read_node_entry() retries a tear and then marks
- * the volume corrupt, so the mount is refused as damage -- a repairer's
- * row read bad can never let a mount through
- * (tests/kernel/repair_claim_bad_row.sh).
+ * sees its row stand still. A row whose checksum does not verify after
+ * cetrafs_read_node_entry()'s retries is returned as an error here, and
+ * both callers refuse the mount on it: a repairer's row read bad can
+ * never let a mount through (tests/kernel/repair_claim_bad_row.sh).
  *
- * Fails CLOSED on an I/O error: not being able to read the registry is
- * not the same as there being no repairer in it.
+ * Fails CLOSED on every read error, and on a registry size the mount
+ * would have refused: not being able to read the registry is not the
+ * same as there being no repairer in it.
  */
 int cetrafs_node_repair_claim_exists(struct super_block *sb, bool *out_exists, char *out_label, size_t label_sz)
 {
@@ -2118,7 +2118,7 @@ int cetrafs_node_repair_claim_exists(struct super_block *sb, bool *out_exists, c
         return -EIO;
     count = cetrafs_le32(raw_sb->node_table_count);
     if (!count || count > CETRAFS_MAX_READER_NODES)
-        return 0;
+        return -EUCLEAN; /* the mount refuses this registry; never "no repairer" */
     before = kcalloc(count, sizeof(*before), GFP_KERNEL);
     if (!before)
         return -ENOMEM;
@@ -2135,12 +2135,12 @@ int cetrafs_node_repair_claim_exists(struct super_block *sb, bool *out_exists, c
     for (idx = 0; idx < count; idx++) {
         int r = cetrafs_node_get_entry(sb, idx, &ne);
 
-        if (r == -EIO) {
+        if (r) {
             ret = r;
-            goto out; /* cannot verify: see the contract above */
+            goto out; /* cannot verify -- a bad row may be a repairer's: see the contract above */
         }
-        if (r || cetrafs_le32(ne.state) != CETRAFS_NODE_STATE_REPAIR)
-            continue; /* a bad row is not a claim */
+        if (cetrafs_le32(ne.state) != CETRAFS_NODE_STATE_REPAIR)
+            continue;
         before[idx].watched = true;
         cetrafs_row_mark_of(&before[idx].mark, &ne);
         claims++;
@@ -2173,12 +2173,12 @@ int cetrafs_node_repair_claim_exists(struct super_block *sb, bool *out_exists, c
                 continue;
             int r = cetrafs_node_get_entry(sb, idx, &ne);
 
-            if (r == -EIO) {
+            /* Any error, as above: a claim read bad for the rest of the
+             * window must not end it judged dead and the mount let in. */
+            if (r) {
                 ret = r;
                 goto out;
             }
-            if (r)
-                continue;
             if (cetrafs_le32(ne.state) != CETRAFS_NODE_STATE_REPAIR) {
                 before[idx].watched = false; /* released */
                 continue;
