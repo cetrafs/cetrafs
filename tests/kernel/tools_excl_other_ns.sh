@@ -35,6 +35,9 @@ EXCL_MSG="the exclusive open was refused (EBUSY)"
 
 DEV="$(ct_dev 560 excl)"
 ct_mkfs_small "$DEV" >/dev/null
+# Cases 4 and 5 run a tool that watches the holder's row for two of its
+# beats plus 5 s: 15 s at the legal minimum beat, 35 s at the default.
+ct_param_set hb_interval_secs 5
 MNT="$(ct_mnt excl)"
 SCR="$(ct_mnt excl-scr)" # tracked directory for the holder's handshake files
 READY="$SCR/ready"
@@ -117,7 +120,9 @@ else
 fi
 
 # 4: a read-only fsck is not an exclusive open and is not refused by it.
-OUT="$("$FSCK" "$DEV" 2>&1 || true)"
+# It then watches the holder's row for the stale window before it reads
+# on; that watch is not what this asserts, so it is two beats.
+OUT="$(CETRAFS_PEER_PROBE_SECS=1 "$FSCK" "$DEV" 2>&1 || true)"
 if grep -qF "$EXCL_MSG" <<<"$OUT"; then
     fail "4: a read-only fsck was refused by the exclusive open: $(tail -2 <<<"$OUT" | tr '\n' ' ')"
 else
@@ -127,7 +132,9 @@ fi
 # 5: CONTROL. With the exclusive open skipped, mkfs gets past it, and the
 # next refusal is the Node Registry's: the holder is still heartbeating.
 # The refusal above was the open's, not something else's.
-OUT="$(CETRAFS_TEST_TOOLS_NO_EXCL=1 "$MKFS" "$DEV" -z 1 -b 512 -J 0 -N 1024 -f 2>&1)" && RC=0 || RC=$?
+# The registry check watches the holder's row; two beats are enough to
+# see it beating (the mount beats every interval), not the stale window.
+OUT="$(CETRAFS_TEST_TOOLS_NO_EXCL=1 CETRAFS_PEER_PROBE_SECS=1 "$MKFS" "$DEV" -z 1 -b 512 -J 0 -N 1024 -f 2>&1)" && RC=0 || RC=$?
 if grep -qF "$EXCL_MSG" <<<"$OUT"; then
     fail "5: control: with the exclusive open skipped the refusal still came -- the knob did not take"
 elif grep -qF "is mounted by another node" <<<"$OUT"; then
