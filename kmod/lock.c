@@ -1833,6 +1833,10 @@ static void cetrafs_inode_init_once(void *foo)
     INIT_WORK(&ci->cold_work, cetrafs_inode_cold_work);
     INIT_LIST_HEAD(&ci->cold_park);
     mt_init_flags(&ci->pending, MT_FLAGS_USE_RCU);
+    /* A slab object starts as whatever the page held: the identity init
+     * below warns on a non-zero reservation count, which here would be
+     * garbage, not a leak (a spurious WARN, fatal under panic_on_warn). */
+    ci->tree_resv_n = 0;
     cetrafs_inode_identity_init_ci(ci);
     inode_init_once(&ci->vfs_inode);
 }
