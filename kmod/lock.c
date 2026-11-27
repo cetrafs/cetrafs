@@ -7307,8 +7307,15 @@ static int cetrafs_lock_arm_stale_steal(struct inode *inode, u32 my_node_id, cet
     ret = cetrafs_node_fence_peer(sb, owner, "a file lock (flock)");
     if (ret == -EBUSY)
         ret = -ETXTBSY; /* its owner came back: a live holder */
-    if (!ret && READ_ONCE(cetrafs_lock_steal_replay_stall_ms))
-        msleep(READ_ONCE(cetrafs_lock_steal_replay_stall_ms)); /* test-only; see the parameter */
+    if (!ret && READ_ONCE(cetrafs_lock_steal_replay_stall_ms)) {
+        /* test-only; see the parameter. The line is the suite's sign that
+         * the steal is past its fence, with lock_mutex held or dropped as
+         * it will be for the replay (lock_steal_drops_mutex.sh). */
+        pr_info("TEST lock_steal_replay_stall: ino=%llu stalling %u ms before the replay, lock_mutex %s\n",
+                (unsigned long long) inode->i_ino, READ_ONCE(cetrafs_lock_steal_replay_stall_ms),
+                drop ? "dropped" : "held");
+        msleep(READ_ONCE(cetrafs_lock_steal_replay_stall_ms));
+    }
     if (!ret)
         ret = cetrafs_journal_replay_node_scoped(sb, owner, /*wait_for_claim=*/true, inode->i_ino);
     if (drop) {

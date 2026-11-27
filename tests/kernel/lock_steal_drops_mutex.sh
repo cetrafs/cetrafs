@@ -37,7 +37,7 @@ ct_param_set lock_steal_replay_stall_ms 0
 
 # round <holds 0|1> -> "<B close ms> <A locked yes|no>"
 round() {
-    local img dev ino goa gob aout bout pa pb ms alock=no
+    local img dev ino goa gob aout bout pa pb ms mark alock=no
     img="$(ct_image 560 "lsdm$1")"
     dev="$(ct_loop "$img")"
     ct_mkfs_small "$dev" >/dev/null
@@ -72,11 +72,15 @@ print("closed", int((time.monotonic() - t) * 1000), flush=True)' "$MNT/vm.img" "
     "$LOCK_POKE" "$img" "$ino" 1 1 >/dev/null
     echo "$1" >$P/lock_steal_holds_mutex
     echo 8000 >$P/lock_steal_replay_stall_ms
+    mark="$(dmesg_mark)"
     touch "$goa"
-    # A inside the steal's stall (the dead row must first be judged stale)
-    wait_for 40 'grep -q cetrafs_lock_arm_stale_steal "/proc/$pa/stack" 2>/dev/null' ||
+    # A inside the steal's stall: past the fence, with lock_mutex held or
+    # dropped as it stays for the replay. Waiting for "the steal function
+    # is on A's stack" was not that -- A is there while the row is judged
+    # stale and fenced, before the mutex is dropped, and on a loaded box
+    # B's close slipped in first and the control saw no hang.
+    wait_for 40 'grep -q "TEST lock_steal_replay_stall: ino=$ino " <<<"$(dmesg_since "$mark")"' ||
         { echo "setup-steal no"; kill -9 "$pa" "$pb"; echo 0 >$P/lock_steal_replay_stall_ms; echo 0 >$P/lock_steal_holds_mutex; ct_umount "$MNT"; return; }
-    sleep 0.5
     touch "$gob"
     wait_for 15 'grep -q closed "$bout"' || true
     ms="$(sed -n 's/^closed //p' "$bout")"
