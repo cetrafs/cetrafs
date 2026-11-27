@@ -94,6 +94,17 @@ done
     exit 2
 }
 
+# One batch per machine. The module, its parameters and the kernel log
+# are machine-wide, and after every suite this runner unmounts any cetrafs
+# mount it finds -- a second batch running alongside would have its live
+# mounts torn down by the first (it happened). A second run.sh waits.
+CT_RUN_LOCK="${CT_RUN_LOCK:-/run/lock/cetrafs-tests.lock}"
+exec 9>"$CT_RUN_LOCK" || exit 2
+if ! flock -n 9; then
+    echo "run.sh: another batch is running on this machine -- waiting for it ($CT_RUN_LOCK)" >&2
+    flock 9
+fi
+
 # What the batch needs decides what gets built. image/ suites never load
 # the module -- they corrupt a structure mkfs wrote and require fsck to
 # report that fault -- so building it for them demands kernel headers a
