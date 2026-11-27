@@ -829,21 +829,36 @@ in_place:
     bh = cetrafs_blk_tail_bread(sb, inode->i_ino, cetrafs_inode_get_generation(inode), cetrafs_le64(raw.xattr_block), CETRAFS_XATTR_TAIL_MAGIC, "xattr");
     if (!bh)
         return -EIO;
-    /* Claim it before touching any entry -- see ioutil.c. An early exit
-     * (-EEXIST, -ENODATA, -ENOSPC) has modified nothing and gives the
-     * claim up with cetrafs_bh_abort_update(): nothing is written. */
+    /* Claim it before touching any entry -- see ioutil.c. The edit is
+     * made on a copy and lands in the buffer only when it is the one to
+     * write: an early exit (-EEXIST, -ENODATA, -ENOSPC) or the last
+     * entry gone (the block is freed by the swap, which can still be
+     * refused) leaves the cached block exactly as the device has it. It
+     * used to be edited in the buffer itself, and abort keeps the bytes
+     * of a buffer with a write pending -- an emptied image that write
+     * would then carry out (audit N-127). */
     {
         const u32 prev_crc = cetrafs_bh_begin_update_crc(bh);
+        void *img = kmalloc(CETRAFS_BLOCK_SIZE, GFP_NOFS);
 
-        ret = cetrafs_xattr_edit((cetrafs_xattr_entry_t *) bh->b_data, name, value, size, flags, &any_left);
+        if (!img) {
+            cetrafs_bh_abort_update(bh);
+            brelse(bh);
+            return -ENOMEM;
+        }
+        memcpy(img, bh->b_data, CETRAFS_BLOCK_SIZE);
+        ret = cetrafs_xattr_edit(img, name, value, size, flags, &any_left);
         if (ret || !any_left) {
             /* the last entry gone: the block is freed, nothing written */
+            kfree(img);
             cetrafs_bh_abort_update(bh);
             brelse(bh);
             if (ret)
                 return ret;
             return cetrafs_xattr_swap_block(inode, &raw, &g, 0, now);
         }
+        memcpy(bh->b_data, img, CETRAFS_BLOCK_SIZE);
+        kfree(img);
         cetrafs_blk_tail_stamp(bh, CETRAFS_XATTR_TAIL_MAGIC);
         ret = cetrafs_journal_write_block(sb, cetrafs_journal_owner_of(inode), bh, prev_crc);
     }
