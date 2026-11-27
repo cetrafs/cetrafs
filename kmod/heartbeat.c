@@ -282,7 +282,11 @@ static void cetrafs_heartbeat_tick(struct work_struct *work)
      * is at most 15). sync_fs does the same at unmount. */
     if (cetrafs_sb_is_fenced(sb)) {
         if (sb->s_bdev) {
-            unsigned long n = cetrafs_drop_dirty_metadata(sb) + cetrafs_deferred_drop_all(sb);
+            /* The held list too, as every other stopped-mount sweep
+             * does (audit N-224): a held block is written by nothing
+             * after the stop, and its pin outlived the tick. */
+            unsigned long n =
+                cetrafs_drop_dirty_metadata(sb) + cetrafs_deferred_drop_all(sb) + cetrafs_held_drop_all(sb);
 
             if (n)
                 pr_err("%s: stopped mount: discarded %lu metadata buffer(s) dirtied after the stop\n", sb->s_id,
