@@ -1339,6 +1339,15 @@ int cetrafs_dir_add_entry(struct inode *dir, const struct qstr *name, u64 ino, u
     bool fresh;
     int ret;
 
+    /* The name is copied into a CETRAFS_FILENAME_MAX field below. The
+     * VFS bounds a name at PATH_MAX, not at this field; cetrafs_lookup()
+     * refuses a longer one, but this is where the copy is, so this is
+     * where it is checked -- whoever the caller is. */
+    if (name->len > CETRAFS_FILENAME_MAX)
+        return -ENAMETOOLONG;
+    if (!name->len)
+        return -EINVAL;
+
     /* An earlier step of this same operation may already have updated
      * this record and staged it for the lock release (a rename whose
      * source and destination are the same directory). The staged image
