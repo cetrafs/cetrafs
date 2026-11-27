@@ -752,7 +752,7 @@ static int cetrafs_dir_extents_addr_ok(struct inode *dir, const struct cetrafs_d
     for (i = 0; i < de->entries; i++) {
         u64 phys = cetrafs_ee_pblk(&de->arr[i]);
         u32 len = cetrafs_ee_len(&de->arr[i]);
-        int chk = cetrafs_lba_run_check(dir->i_sb, phys, len);
+        int chk;
 
         /* Dense from block 0, by construction: a directory grows only at
          * its end (cetrafs_dir_add_entry(), next_logical = the blocks it
@@ -788,17 +788,10 @@ static int cetrafs_dir_extents_addr_ok(struct inode *dir, const struct cetrafs_d
             return -EUCLEAN;
         }
 
-        if (READ_ONCE(cetrafs_dir_addr_unchecked))
-            chk = 0; /* test-only, see the knob */
-        if (chk == -EAGAIN)
-            return -EIO; /* past a layout this node cannot catch up with: not damage */
-        if (chk) {
-            pr_err_ratelimited("dir ino=%llu: extent %u names blocks %llu+%u outside the data area -- refusing it "
-                               "(fsck)\n",
-                               (unsigned long long) dir->i_ino, i, (unsigned long long) phys, len);
-            cetrafs_sb_corrupt_inode(dir);
-            return -EUCLEAN;
-        }
+        chk = READ_ONCE(cetrafs_dir_addr_unchecked) ? 0 /* test-only, see the knob */
+                  : cetrafs_extent_addr_check(dir, phys, len, "dir extent", cetrafs_ee_lblk(&de->arr[i]));
+        if (chk)
+            return chk;
     }
     return 0;
 }

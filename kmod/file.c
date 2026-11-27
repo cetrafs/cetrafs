@@ -4336,20 +4336,10 @@ static int cetrafs_tree_lookup_hole(struct inode *inode,
     if (ret || !*found)
         return ret;
 
-    ret = cetrafs_lba_run_check(inode->i_sb, *out_lba, out_run ? *out_run : 1);
-    if (ret == -EAGAIN) {
+    ret = cetrafs_extent_addr_check(inode, *out_lba, out_run ? *out_run : 1, "extent", iblock);
+    if (ret)
         *found = false;
-        return -EIO; /* past a layout this node cannot catch up with: not damage */
-    }
-    if (ret) {
-        pr_err_ratelimited("ino=%llu: logical block %llu maps to [%llu,+%u), which is not a data address -- refusing it (fsck)\n",
-                           (unsigned long long) inode->i_ino, iblock, (unsigned long long) *out_lba,
-                           out_run ? *out_run : 1);
-        cetrafs_sb_corrupt_inode(inode);
-        *found = false;
-        return -EUCLEAN;
-    }
-    return 0;
+    return ret;
 }
 
 /* A miss reports nothing about the hole, and no remembered hole answers. */
@@ -8753,7 +8743,6 @@ static void cetrafs_falloc_map_free(struct cetrafs_falloc_map *m)
 static int cetrafs_falloc_map_build(struct inode *inode, const cetrafs_inode_t *raw, u64 start_block, u64 end_block,
                                     struct cetrafs_falloc_map *m)
 {
-    struct super_block *sb = inode->i_sb;
     struct cetrafs_inode_extents ex;
     u32 i, k = 0;
     int ret;
@@ -8776,19 +8765,9 @@ static int cetrafs_falloc_map_build(struct inode *inode, const cetrafs_inode_t *
         if (!run || cetrafs_falloc_map_end(e) <= start_block || cetrafs_falloc_map_start(e) >= end_block)
             continue;
         /* The same check cetrafs_tree_lookup() makes of a block it found. */
-        ret = cetrafs_lba_run_check(sb, lba, run);
-        if (ret == -EAGAIN) {
-            ret = -EIO; /* past a layout this node cannot catch up with: not damage */
+        ret = cetrafs_extent_addr_check(inode, lba, run, "extent", cetrafs_falloc_map_start(e));
+        if (ret)
             goto out;
-        }
-        if (ret) {
-            pr_err_ratelimited("ino=%llu: extent [%llu,+%llu) maps to [%llu,+%llu), which is not a data address -- refusing it (fsck)\n",
-                               (unsigned long long) inode->i_ino, (unsigned long long) cetrafs_falloc_map_start(e),
-                               (unsigned long long) run, (unsigned long long) lba, (unsigned long long) run);
-            cetrafs_sb_corrupt_inode(inode);
-            ret = -EUCLEAN;
-            goto out;
-        }
         m->v[k++] = *e;
     }
     m->n = k;
@@ -9415,19 +9394,9 @@ static long cetrafs_zero_inplace_held(struct inode *inode, loff_t offset, loff_t
             plba = cetrafs_ee_pblk(e) + (lo - eb);
             /* An address read off the disk, about to aim a write (rule
              * 19): the same check every mapping gets. */
-            ret = cetrafs_lba_run_check(sb, plba, hi - lo);
-            if (ret) {
-                if (ret == -EAGAIN) {
-                    ret = -EIO;
-                } else {
-                    pr_err_ratelimited("ino=%llu: extent [block %llu +%llu] at lba %llu is not a data address -- "
-                                       "refusing to zero it (fsck)\n",
-                                       (unsigned long long) inode->i_ino, eb, elen, (unsigned long long) plba);
-                    cetrafs_sb_corrupt_inode(inode);
-                    ret = -EUCLEAN;
-                }
+            ret = cetrafs_extent_addr_check(inode, plba, hi - lo, "extent to zero", lo);
+            if (ret)
                 break;
-            }
             if (fail_after_one && zeroed) {
                 pr_info("TEST zero_inplace_fail_after_one: ino=%llu\n", (unsigned long long) inode->i_ino);
                 ret = -EIO; /* test-only; see the parameter */

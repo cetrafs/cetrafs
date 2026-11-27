@@ -266,6 +266,24 @@ static inline bool cetrafs_lba_run_is_data(struct super_block *sb, u64 lba, u64 
 {
     return cetrafs_lba_run_check(sb, lba, count) == 0;
 }
+/*
+ * An address a FILE's record names -- an extent's blocks, a tree child --
+ * about to aim I/O (rule 19). 0: data. -EIO: past a layout this node
+ * cannot catch up with, nothing marked. -EUCLEAN: not data, logged and
+ * the file marked damaged. 'what' names the reference for the log;
+ * 'lblk' the logical block it maps, or CETRAFS_ADDR_NO_LBLK. Inline to
+ * the check: tree lookup is on the per-block path, and a valid address
+ * costs what cetrafs_lba_run_check() does (audit 2026-11-22 N-217: six
+ * open-coded copies of this, each with its own message).
+ */
+#define CETRAFS_ADDR_NO_LBLK U64_MAX
+int cetrafs_extent_addr_refuse(struct inode *inode, int chk, u64 lba, u64 count, const char *what, u64 lblk);
+static inline int cetrafs_extent_addr_check(struct inode *inode, u64 lba, u64 count, const char *what, u64 lblk)
+{
+    int chk = cetrafs_lba_run_check(inode->i_sb, lba, count);
+
+    return likely(!chk) ? 0 : cetrafs_extent_addr_refuse(inode, chk, lba, count, what, lblk);
+}
 int cetrafs_sb_adjust_free_inodes(struct super_block *sb, s64 delta);
 int cetrafs_sb_get_free_inodes(struct super_block *sb, u64 *out);
 bool cetrafs_sb_statfs_fill_begin(struct super_block *sb);

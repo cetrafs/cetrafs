@@ -1438,7 +1438,7 @@ C20_GONE="$(comm -13 <(echo "$C20_FOUND") <(echo "$C20_LISTED"))"
 # address only from the checked lookup: so (a) map_bh() appears in no
 # other function, (b) __cetrafs_get_block() calls no *_unchecked lookup,
 # and (c) cetrafs_tree_lookup_hole() -- the lookup every other one goes
-# through -- still calls cetrafs_lba_run_check() on what it returns. Tree and dirent blocks are validated where they are
+# through -- still calls cetrafs_extent_addr_check() on what it returns. Tree and dirent blocks are validated where they are
 # read (cetrafs_blk_tail_bread(), cetrafs_read_tree_bh_for()); frees
 # resolve the BG themselves. Negative control: a planted map_bh() in
 # another function, and a planted unchecked lookup, must both be found.
@@ -1449,14 +1449,14 @@ c12_scan() { # <file>: prints a line per violation
         /^[[:space:]]*(\*|\/\*)/ { next }
         /[^a-z_]map_bh\(/ && fn != "__cetrafs_get_block" { print "map_bh in " fn }
         fn == "__cetrafs_get_block" && /_unchecked\(/ { print "unchecked lookup in __cetrafs_get_block" }
-        fn == "cetrafs_tree_lookup_hole" && /cetrafs_lba_run_check\(/ { checked = 1 }
+        fn == "cetrafs_tree_lookup_hole" && /cetrafs_extent_addr_check\(/ { checked = 1 }
         END { if (!checked) print "cetrafs_tree_lookup_hole no longer checks its address" }' "$1"
 }
 C12P="$(mktemp)"
 cat >"$C12P" <<'EOF'
 int cetrafs_tree_lookup_hole(struct inode *inode)
 {
-    return cetrafs_lba_run_check(sb, lba, 1);
+    return cetrafs_extent_addr_check(inode, lba, 1, "extent", iblock);
 }
 
 static int __cetrafs_get_block(struct inode *inode)
@@ -3044,7 +3044,30 @@ unhandled_check() { # <files...>: callers of cetrafs_lba_run_check() that never 
     done
 }
 CK="$(fns_with 'cetrafs_lba_run_check[(]' "$K"/*.c)"
-[ "$(grep -c . <<<"$CK")" -ge 7 ] || fail "class 48: setup -- found only $(grep -c . <<<"$CK") callers of cetrafs_lba_run_check()"
+# Five direct callers since the file readers share cetrafs_extent_addr_check()
+# (kmod.h; its refusal, inode.c, is a caller here through the -EAGAIN it maps).
+[ "$(grep -c . <<<"$CK")" -ge 5 ] || fail "class 48: setup -- found only $(grep -c . <<<"$CK") callers of cetrafs_lba_run_check()"
+any_fn_body "$K/inode.c" cetrafs_extent_addr_refuse | has -- '-EAGAIN' &&
+    pass "class 48: the shared extent address check maps 'cannot tell' to a refusal that marks nothing" ||
+    fail "class 48: cetrafs_extent_addr_refuse() no longer handles -EAGAIN"
+# One check-and-mark for a file's addresses (audit 2026-11-22 N-217: six
+# open-coded copies, each with its own message). A function that calls
+# cetrafs_lba_run_check() and marks a FILE damaged is a copy grown back.
+addr_copies() { # <files...>: file:fn pairing the raw check with an inode mark
+    local c
+    for c in $(fns_with 'cetrafs_lba_run_check[(]' "$@"); do
+        if any_fn_body "$(dirname "$1")/${c%%:*}" "${c#*:}" | has 'cetrafs_sb_corrupt_inode[(]'; then echo "$c"; fi
+    done
+}
+ACP="$(mktemp -d)"
+printf 'static int cetrafs_new_extent_reader(struct inode *inode)\n{\n    int chk = cetrafs_lba_run_check(inode->i_sb, 5, 1);\n\n    if (chk)\n        cetrafs_sb_corrupt_inode(inode);\n    return chk;\n}\n' >"$ACP/planted.c"
+[ "$(addr_copies "$ACP/planted.c")" = "planted.c:cetrafs_new_extent_reader" ] &&
+    pass "class 19: control -- a planted open-coded extent address check is found" ||
+    fail "class 19: control -- the planted copy gave '$(addr_copies "$ACP/planted.c")'"
+rm -rf "$ACP"
+AC="$(addr_copies "$K"/*.c | tr '\n' ' ')"
+[ -z "$AC" ] && pass "class 19: a file's disk addresses are refused through cetrafs_extent_addr_check() alone" ||
+    fail "class 19: an open-coded address check that marks the file: $AC -- use cetrafs_extent_addr_check()"
 UH="$(unhandled_check "$K"/*.c)"
 [ -z "$UH" ] && pass "class 48: every one of $(grep -c . <<<"$CK") cetrafs_lba_run_check() callers handles 'cannot tell'" ||
     fail "class 48: a caller of cetrafs_lba_run_check() never handles -EAGAIN: $(echo $UH)"

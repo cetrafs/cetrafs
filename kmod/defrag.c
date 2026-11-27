@@ -343,7 +343,6 @@ static u64 cetrafs_defrag_rank_logical_end(const struct cetrafs_ext_list *el, u6
 
 static int cetrafs_defrag_read_extents(struct inode *inode, const cetrafs_inode_t *raw, struct cetrafs_ext_list *el)
 {
-    struct super_block *sb = inode->i_sb;
     u32 i;
     u64 expect = 0;
 
@@ -413,17 +412,11 @@ static int cetrafs_defrag_read_extents(struct inode *inode, const cetrafs_inode_
         /* Defrag copies these blocks and FREES them: an address read off
          * the device is checked before either (rule 19, as the free path
          * and the data path do). */
-        int chk = cetrafs_lba_run_check(sb, cetrafs_ee_pblk(&el->arr[i]),
-                                        cetrafs_ee_len(&el->arr[i]));
+        int chk = cetrafs_extent_addr_check(inode, cetrafs_ee_pblk(&el->arr[i]), cetrafs_ee_len(&el->arr[i]),
+                                            "defrag: extent", cetrafs_ee_lblk(&el->arr[i]));
 
-        if (chk == -EAGAIN)
-            return -EIO; /* past a layout this node cannot catch up with: not damage */
-        if (chk) {
-            pr_err_ratelimited("defrag: ino=%llu extent %u is not a data address -- refusing it (fsck)\n",
-                               (unsigned long long) inode->i_ino, i);
-            cetrafs_sb_corrupt_inode(inode);
-            return -EUCLEAN;
-        }
+        if (chk)
+            return chk;
         if (cetrafs_ee_lblk(&el->arr[i]) != expect)
             el->dense = false;
         /* The plan maps the k-th mapped block in logical order to the

@@ -3073,6 +3073,25 @@ u64 cetrafs_tree_read_fresh_count(void)
     return (u64) atomic64_read(&cetrafs_tree_reads_fresh);
 }
 
+/* cetrafs_extent_addr_check()'s refusal (kmod.h). */
+int cetrafs_extent_addr_refuse(struct inode *inode, int chk, u64 lba, u64 count, const char *what, u64 lblk)
+{
+    if (chk == -EAGAIN)
+        return -EIO; /* past a layout this node cannot catch up with: refused, not damage */
+    if (lblk != CETRAFS_ADDR_NO_LBLK)
+        pr_err_ratelimited("ino=%llu: %s block %llu+%llu (logical block %llu) is not a data address, outside the data "
+                           "area -- refusing it (fsck)\n",
+                           (unsigned long long) inode->i_ino, what, (unsigned long long) lba,
+                           (unsigned long long) count, (unsigned long long) lblk);
+    else
+        pr_err_ratelimited("ino=%llu: %s block %llu+%llu is not a data address, outside the data area -- refusing "
+                           "it (fsck)\n",
+                           (unsigned long long) inode->i_ino, what, (unsigned long long) lba,
+                           (unsigned long long) count);
+    cetrafs_sb_corrupt_inode(inode);
+    return -EUCLEAN;
+}
+
 /*
  * 'trusted': the caller's answer to "can nothing but this node have
  * changed this block since it was cached?" -- for a file, its lock
@@ -3093,15 +3112,9 @@ struct buffer_head *cetrafs_read_tree_bh_trust(struct inode *inode, u64 lba, u32
      * and write them back, so a leaf pointer aimed at the inode table
      * puts a tree update there. Checked at the one place both the leaf
      * and the interior reader funnel through. */
-    chk = cetrafs_lba_run_check(inode->i_sb, lba, 1);
-    if (chk == -EAGAIN)
-        return NULL; /* past a layout this node cannot catch up with: refused, not damage */
-    if (chk) {
-        pr_err_ratelimited("ino=%llu: %s block %llu is not a data address -- refusing it (fsck)\n",
-                           (unsigned long long) inode->i_ino, what, (unsigned long long) lba);
-        cetrafs_sb_corrupt_inode(inode);
+    chk = cetrafs_extent_addr_check(inode, lba, 1, what, CETRAFS_ADDR_NO_LBLK);
+    if (chk)
         return NULL;
-    }
 
     /* Holding the file's exclusive lock means no peer can be rewriting
      * this tree, so the cached copy is authoritative AND cannot be
