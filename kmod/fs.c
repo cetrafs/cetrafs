@@ -1981,6 +1981,15 @@ walked:
     l->bg_nsegs = nsegs;
     return 0;
 out:
+    /* A refresh refused: the groups past the published layout do not
+     * exist for this node, so a pending-discard mark this walk put on
+     * one goes too. Left, it counted in discard_pending_bgs and kept the
+     * group out of the allocator once a later grow did publish it
+     * (audit N-233). A mount's walk failing fails the mount. */
+    if (prev)
+        for (b = from; b < nbg; b++)
+            if (cetrafs_sb_bg_discard_pending(sb, b))
+                cetrafs_sb_set_bg_discard_pending(sb, b, false);
     kfree(segs);
     return rc;
 }
