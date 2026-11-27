@@ -30,6 +30,7 @@ enum cetrafs_utw_bad {
     CETRAFS_UTW_RANGE, /* the address is outside the volume (blk NULL) */
     CETRAFS_UTW_TAIL,  /* the block failed its tail checksum */
     CETRAFS_UTW_DEPTH, /* not an extent block at the level its parent implies */
+    CETRAFS_UTW_NOT_DATA, /* in the volume, but in no data region (blk NULL) */
 };
 
 struct cetrafs_utw;
@@ -55,6 +56,11 @@ struct cetrafs_utw_ops {
     /* A block this walk has already been through, named again: not read
      * or walked again. Optional. */
     void (*shared)(struct cetrafs_utw *w, uint64_t lba, int level);
+    /* Nonzero when 'lba' lies in a data region: a tree block anywhere else
+     * (the inode table, a journal) is not read as one -- the kernel's walk
+     * refuses it the same way (cetrafs_lba_run_check(), audit N-265).
+     * Optional: unset, only the volume bound is checked. */
+    int (*in_data)(struct cetrafs_utw *w, uint64_t lba);
 };
 
 /* The blocks one walk has been through: open addressing, 0 is empty (no
@@ -158,6 +164,11 @@ static int cetrafs_utw_index(struct cetrafs_utw *w, const cetrafs_extent_idx_t *
             cetrafs_utw_narrow(&ie, &clo, &chi);
         if (!lba || lba >= w->total_blocks) {
             if (!w->ops->bad(w, lba, clevel, CETRAFS_UTW_RANGE, NULL, clo, chi))
+                return -1;
+            continue;
+        }
+        if (w->ops->in_data && !w->ops->in_data(w, lba)) {
+            if (!w->ops->bad(w, lba, clevel, CETRAFS_UTW_NOT_DATA, NULL, clo, chi))
                 return -1;
             continue;
         }

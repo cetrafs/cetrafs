@@ -3544,6 +3544,12 @@ static int fsck_walk_bad(struct cetrafs_utw *w, uint64_t lba, int level, enum ce
                            : "an extent leaf failed its tail checksum, so the blocks the inode owns cannot be "
                              "distinguished from leaked ones");
         return 0;
+    case CETRAFS_UTW_NOT_DATA:
+        fprintf(stderr, "%s: inode %" PRIu64 "'s extent %s (block %" PRIu64 ") is outside every data region\n",
+                FSCK_SEV, c->ino, kind, lba);
+        repair_block("an extent tree block lies outside every data region, so the blocks the inode owns cannot be "
+                     "distinguished from leaked ones");
+        return 0;
     case CETRAFS_UTW_DEPTH:
         fprintf(stderr, "%s: inode %" PRIu64 "'s extent %s (block %" PRIu64 ") is not an extent block at depth %d\n",
                 FSCK_SEV, c->ino, kind, lba, level);
@@ -3552,6 +3558,17 @@ static int fsck_walk_bad(struct cetrafs_utw *w, uint64_t lba, int level, enum ce
         return 0;
     }
     return 0;
+}
+
+/* A tree block must lie in a data region before it is read as one (the
+ * walk's in_data hook): by the Block Group ranges the index was built
+ * from, or -- before there is one -- the volume bound alone. */
+static int fsck_tree_in_data(struct cetrafs_utw *w, uint64_t lba)
+{
+    (void) w;
+    if (!fsck_bgx.start)
+        return 1;
+    return fsck_bg_lookup(fsck_bgx.start, fsck_bgx.cnt, fsck_bgx.nbg, lba, NULL) >= 0;
 }
 
 /* The tree block itself is a data block too, and must be accounted for,
@@ -3612,6 +3629,7 @@ static const struct cetrafs_utw_ops fsck_walk_ops = {
     .empty = fsck_walk_empty,
     .leaf = fsck_walk_leaf,
     .shared = fsck_walk_shared,
+    .in_data = fsck_tree_in_data,
 };
 
 /* Extent tree blocks the walks read, for CETRAFS_FSCK_TEST_TREE_READS. */
@@ -3677,6 +3695,7 @@ static const struct cetrafs_utw_ops fsck_flat_ops = {
     .bad = fsck_flat_bad,
     .leaf = fsck_flat_leaf,
     .shared = fsck_flat_shared,
+    .in_data = fsck_tree_in_data,
 };
 
 static int fsck_ext_lblk_cmp(const void *a, const void *b)
