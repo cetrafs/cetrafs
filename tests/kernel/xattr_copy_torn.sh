@@ -12,13 +12,20 @@
 # what keeps the torn copy from being made at all -- the checksum is a
 # second line, and this suite tests the first.
 #
+# The edit itself is now made on a private copy and lands in the cached
+# block in one memcpy when it writes (audit N-127), so even an unlocked
+# copy meets no half-edited block. The control therefore turns off BOTH
+# layers: the lock (xattr_copy_unlocked) and the private edit
+# (xattr_edit_in_buffer, the edit in the cached buffer as before).
+#
 # Staged: the getxattr validates the block and is paused before its copy
 # (xattr_copy_pause_ms). While it is paused, a setxattr replacing a
 # 64-byte value 'A' with 'B' starts, and its edit is held half done for
 # three seconds (xattr_edit_stall_ms). The getxattr's copy then happens
 # inside the edit. Fix: the copy waits for the edit and is whole, so it
 # is never logged as torn (xattr_copy_probe). Control
-# (xattr_copy_unlocked): the copy is taken as it stands, is logged as
+# (xattr_copy_unlocked + xattr_edit_in_buffer): the copy is taken as it
+# stands, is logged as
 # torn, and only the retry's wait gets the reader its whole value.
 #
 # The control's torn log line is itself the setup check: a copy that
@@ -30,7 +37,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
-for k in xattr_edit_stall_ms xattr_copy_unlocked xattr_copy_pause_ms xattr_copy_probe; do
+for k in xattr_edit_stall_ms xattr_copy_unlocked xattr_copy_pause_ms xattr_copy_probe xattr_edit_in_buffer; do
     [ -w "/sys/module/cetrafs/parameters/$k" ] || { skip "$k is missing"; ct_exit; }
 done
 
@@ -55,6 +62,7 @@ sync
 round() {
     local GET SET GPID SPID MARK TORN
     ct_param_set xattr_copy_unlocked "$1"
+    ct_param_set xattr_edit_in_buffer "$1"
     ct_param_set xattr_copy_probe 1
     ct_param_set xattr_copy_pause_ms 1500
     ct_param_set xattr_edit_stall_ms 3000
@@ -83,6 +91,7 @@ open(sys.argv[2], "w").write("get=%s took=%.2f\n" % (out, time.time() - t0))
     ct_param_set xattr_edit_stall_ms 0
     ct_param_set xattr_copy_pause_ms 0
     ct_param_set xattr_copy_unlocked 0
+    ct_param_set xattr_edit_in_buffer 0
     ct_param_set xattr_copy_probe 0
     TORN="$(dmesg_since "$MARK" | grep -c 'xattr copy probe' || true)"
     ROUND_RES="torn=$TORN $(cat "$GET")"

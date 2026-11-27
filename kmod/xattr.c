@@ -359,6 +359,13 @@ static unsigned int cetrafs_xattr_edit_stall_ms;
 cetrafs_test_param(xattr_edit_stall_ms, cetrafs_xattr_edit_stall_ms, uint, 0644);
 MODULE_PARM_DESC(xattr_edit_stall_ms, "TEST ONLY: stall halfway through an in-place xattr replace");
 
+/* TEST ONLY: edit the cached buffer itself, as before N-127 -- the
+ * negative control of xattr_copy_torn.sh, whose torn copy needs the
+ * cached block half-edited. */
+static bool cetrafs_xattr_edit_in_buffer;
+cetrafs_test_param(xattr_edit_in_buffer, cetrafs_xattr_edit_in_buffer, bool, 0644);
+MODULE_PARM_DESC(xattr_edit_in_buffer, "TEST ONLY: edit an xattr block in the cached buffer, not in a copy");
+
 /* TEST ONLY: hold a setxattr between its first peer-user check and the
  * rest of the operation (audit 2026-11-11 X2). */
 static unsigned int cetrafs_xattr_set_stall_ms;
@@ -854,19 +861,27 @@ in_place:
             brelse(bh);
             return -ENOMEM;
         }
-        memcpy(img, bh->b_data, CETRAFS_BLOCK_SIZE);
+        if (READ_ONCE(cetrafs_xattr_edit_in_buffer)) { /* test-only, see the knob */
+            kfree(img);
+            img = bh->b_data;
+        } else {
+            memcpy(img, bh->b_data, CETRAFS_BLOCK_SIZE);
+        }
         ret = cetrafs_xattr_edit(img, name, value, size, flags, &any_left);
         if (ret || !any_left) {
             /* the last entry gone: the block is freed, nothing written */
-            kfree(img);
+            if (img != bh->b_data)
+                kfree(img);
             cetrafs_bh_abort_update(bh);
             brelse(bh);
             if (ret)
                 return ret;
             return cetrafs_xattr_swap_block(inode, &raw, &g, 0, now);
         }
-        memcpy(bh->b_data, img, CETRAFS_BLOCK_SIZE);
-        kfree(img);
+        if (img != bh->b_data) {
+            memcpy(bh->b_data, img, CETRAFS_BLOCK_SIZE);
+            kfree(img);
+        }
         cetrafs_blk_tail_stamp(bh, CETRAFS_XATTR_TAIL_MAGIC);
         ret = cetrafs_journal_write_block(sb, cetrafs_journal_owner_of(inode), bh, prev_crc);
     }
