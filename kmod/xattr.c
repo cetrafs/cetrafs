@@ -790,11 +790,15 @@ static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const
         brelse(bh);
         if (!img)
             return -ENOMEM;
+        bool no_copy_block = false;
+
         ret = cetrafs_xattr_edit(img, name, value, size, flags, &any_left);
         if (!ret)
             ret = cetrafs_xattr_peer_user(inode, &g, true);
-        if (!ret && any_left)
+        if (!ret && any_left) {
             ret = READ_ONCE(cetrafs_xattr_cow_nospc) ? -ENOSPC : cetrafs_xattr_write_new(sb, img, &lba);
+            no_copy_block = (ret == -ENOSPC);
+        }
         kfree(img);
         /*
          * No block for the copy -- a full volume, or no free block in
@@ -805,7 +809,11 @@ static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const
          * during it is not refused: the window N-74 closed, open again
          * for exactly this case and said when it is taken.
          */
-        if (ret == -ENOSPC && !READ_ONCE(cetrafs_xattr_cow_nospc_fails)) {
+        /* Only the copy's own block missing: an edit that found the
+         * xattr block full (-ENOSPC from the edit, all slots taken) is
+         * full in place too, and used to be logged and counted as a
+         * fallback that could only fail again (audit N-192). */
+        if (no_copy_block && !READ_ONCE(cetrafs_xattr_cow_nospc_fails)) {
             atomic64_inc(&cetrafs_xattr_inplace_fallbacks);
             pr_info_ratelimited("setxattr: ino=%llu: no free block for the copy -- editing the xattr block in "
                                 "place\n",

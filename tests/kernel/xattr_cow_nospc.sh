@@ -14,7 +14,14 @@
 #   1. removing one attribute succeeds; the other is still there;
 #   2. replacing that one succeeds and reads back; both went in place.
 #
-# DISCRIMINATION: xattr_cow_nospc_fails=1: both fail ENOSPC.
+# A different ENOSPC: the xattr block itself full, every slot taken. The
+# in-place edit is just as full, and the fallback used to be taken (and
+# counted) anyway (audit N-192):
+#   3. one attribute more than the block holds fails ENOSPC with no
+#      in-place fallback counted.
+#
+# DISCRIMINATION: xattr_cow_nospc_fails=1: both fail ENOSPC. For 3, the
+# block-full ENOSPC routed into the fallback counts one.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -76,4 +83,43 @@ log "fixed: $R"
     pass "2: the replace succeeded in place; both edits went in place; fsck clean" || fail "2: $R"
 [ "$(get rm "$C")" = ENOSPC ] && [ "$(get set "$C")" = ENOSPC ] &&
     pass "control: without the fallback both failed ENOSPC" || fail "control: $C"
+
+dev="$(ct_dev 560 xcnfull)"
+ct_mkfs_small "$dev" >/dev/null
+ct_mount "$dev" "$MNT"
+proc="$(ct_procdir "$dev")"
+: >"$MNT/full"
+F="$(python3 -I - "$MNT/full" "$proc/info" <<'PY'
+import errno, os, sys
+f, info = sys.argv[1], sys.argv[2]
+def fallbacks():
+    for line in open(info):
+        if line.startswith("xattr_inplace_fallbacks: "):
+            return int(line.split()[1])
+    return -1
+n = 0
+while n < 64:
+    try:
+        os.setxattr(f, "user.k%02d" % n, b"v")
+    except OSError as e:
+        f0 = fallbacks()
+        try:
+            os.setxattr(f, "user.k%02d" % n, b"v")
+            err = "ok"
+        except OSError as e2:
+            err = errno.errorcode.get(e2.errno, str(e2.errno))
+        print("set=%d first=%s err=%s fallbacks=%d" % (n, errno.errorcode.get(e.errno, str(e.errno)), err,
+                                                      fallbacks() - f0))
+        break
+    n += 1
+else:
+    print("set=%d first=none" % n)
+PY
+)"
+ct_umount "$MNT"
+log "full xattr block: $F"
+[ "$(get first "$F")" = ENOSPC ] || fail "setup: the block never filled ($F)"
+[ "$(get err "$F")" = ENOSPC ] && [ "$(get fallbacks "$F")" = 0 ] &&
+    pass "3: a full xattr block fails ENOSPC with no in-place fallback ($F)" ||
+    fail "3: $F -- a full block was routed into the in-place fallback"
 ct_exit
