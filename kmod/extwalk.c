@@ -262,6 +262,13 @@ static int cetrafs_tw_block(struct cetrafs_tw *w, struct cetrafs_tw_chunk *lv, s
     if (cetrafs_le16(h->eh_magic) != CETRAFS_EXT_MAGIC || cetrafs_le16(h->eh_depth) != level) {
         pr_err_ratelimited("extent %s block %llu: depth %u where %d was expected -- refusing it (fsck)\n",
                            level ? "index" : "leaf", (unsigned long long) lba, cetrafs_le16(h->eh_depth), level);
+        /* Not descended either way; a walk that skips an unreadable child
+         * skips this one the same, so an invalidation still reaches the
+         * siblings after it (audit N-220). */
+        if (w->flags & CETRAFS_TW_SKIP_UNREADABLE) {
+            w->unknown = true;
+            return 0;
+        }
         return -EIO;
     }
     w->nodes++;
