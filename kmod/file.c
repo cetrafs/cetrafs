@@ -9600,8 +9600,15 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
                 arc = READ_ONCE(cetrafs_falloc_foreign_etxtbsy) ? -ETXTBSY : -EOPNOTSUPP;
             }
         }
-        if (!arc)
+        if (!arc) {
             arc = cetrafs_do_allocate(inode, offset, len, mode & FALLOC_FL_KEEP_SIZE);
+            /* A peer that opened the file after the check above, seen by
+             * the recheck before the publish or by the planned CAS, is
+             * the same refusal and gets the same errno (audit 2026-11-22
+             * N-274). */
+            if (arc == -ETXTBSY && !READ_ONCE(cetrafs_falloc_foreign_etxtbsy))
+                arc = -EOPNOTSUPP;
+        }
         filemap_invalidate_unlock(inode->i_mapping);
         inode_unlock(inode);
         kfree(recs);
