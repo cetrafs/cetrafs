@@ -1287,6 +1287,8 @@ static bool cetrafs_nslock_set_holder_silent(struct inode **inodes, int n, unsig
     return any;
 }
 
+static void cetrafs_settle_marks_drop(void);
+
 void cetrafs_nslock_exit(void)
 {
     struct cetrafs_nswait_deadline *d, *tmp;
@@ -1298,6 +1300,7 @@ void cetrafs_nslock_exit(void)
         list_del(&d->node);
         kfree(d);
     }
+    cetrafs_settle_marks_drop();
 }
 
 static bool cetrafs_nslock_can_restart(void)
@@ -1470,6 +1473,23 @@ static bool cetrafs_settle_marked(void)
     list_for_each_entry_safe(m, tmp, &dead, node)
         kfree(m);
     return found;
+}
+
+/* Module unload: a mark whose call never came back (the task was killed
+ * before its restart, or never made another call here) is consumed by
+ * nobody, and used to be leaked (audit N-143). */
+static void cetrafs_settle_marks_drop(void)
+{
+    struct cetrafs_settle_mark *m, *tmp;
+    unsigned int n = 0;
+
+    list_for_each_entry_safe(m, tmp, &cetrafs_settle_marks, node) {
+        list_del(&m->node);
+        kfree(m);
+        n++;
+    }
+    if (n)
+        pr_info("nslock: dropped %u unconsumed settle mark(s) at unload\n", n);
 }
 
 struct cetrafs_settle_work {
