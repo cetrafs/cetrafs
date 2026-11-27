@@ -254,8 +254,20 @@ static int cetrafs_xattr_read_block(struct inode *inode, void **out)
                                          CETRAFS_XATTR_TAIL_MAGIC, "xattr",
                                          READ_ONCE(cetrafs_xattr_read_judges) ? NULL : &bad, cetrafs_xattr_take_copy,
                                          &c);
-        if (ret == -EAGAIN)
-            break; /* every read whole, no copy of it: the block keeps changing */
+        if (ret == -EAGAIN) {
+            /* Reads that came back whole and no whole copy of them: the
+             * block is being rewritten under the read. A record that
+             * moved meanwhile is followed, as a tear always was; one
+             * that still names this block has kept changing. */
+            cetrafs_invalidate_raw_inode(sb, inode->i_ino);
+            ret = cetrafs_read_raw_inode(sb, inode->i_ino, &raw);
+            if (ret)
+                goto out;
+            if (cetrafs_le64(raw.generation) == cetrafs_inode_get_generation(inode) &&
+                cetrafs_le64(raw.xattr_block) == lba && cetrafs_le64(raw.xattr_seq) == seq)
+                break;
+            continue;
+        }
         if (ret && bad) {
             /* Not this block's kind: damage only if the record still
              * names it for this file at the same stamp (N-51). */
