@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "cetrafs.h"
+#include "devutil.h"
 
 enum cetrafs_utw_bad {
     CETRAFS_UTW_RANGE, /* the address is outside the volume (blk NULL) */
@@ -82,7 +83,8 @@ struct cetrafs_utw {
 /* TEST ONLY: every name walked, as before N-9 (CETRAFS_FSCK_TEST_WALK_NO_DEDUP). */
 static inline int cetrafs_utw_no_dedup(void)
 {
-    const char *v = getenv("CETRAFS_FSCK_TEST_WALK_NO_DEDUP");
+    /* Announced like every other tool test knob. */
+    const char *v = cetrafs_test_env("CETRAFS_FSCK_TEST_WALK_NO_DEDUP");
 
     return v && *v && *v != '0';
 }

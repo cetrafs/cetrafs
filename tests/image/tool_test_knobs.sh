@@ -82,5 +82,22 @@ for k in NO_SB_COPY DIRTY_BG_BITMAPS DIRTY_INODE_BITMAP ZERO_INODE_RECORDS KEEP_
         fail "5: growfs $k on /dev/zero: exit $rc: $(tail -1 <<<"$OUT")"
 done
 
+log "6: mkfs's test knobs are announced, and the one that skips the live-cluster probe is refused off a test device"
+OUT="$(CETRAFS_TEST_MKFS_KEEP_GPT=1 "$ROOT/userspace/mkfs.cetra" "$DEV" -z 1 -b 512 -J 0 -N 1024 -f 2>&1 >/dev/null)" || true
+grep -q "TEST KNOB CETRAFS_TEST_MKFS_KEEP_GPT=1 is set" <<<"$OUT" && pass "6: KEEP_GPT announced" ||
+    fail "6: KEEP_GPT not announced: $(tail -1 <<<"$OUT")"
+# A device that is neither an image nor a loop: a dm "zero" target (reads
+# zeros, so block 0 holds no superblock -- the path the knob is on).
+ZDM="ct-knobs-zero-$$"
+if dmsetup create "$ZDM" --table "0 2097152 zero" 2>/dev/null; then
+    ct_track cmd "dmsetup remove $ZDM 2>/dev/null; true"
+    udevadm settle 2>/dev/null || true
+    rc=0; OUT="$(CETRAFS_TEST_MKFS_NO_SB_COPY_PROBE=1 timeout 20 "$ROOT/userspace/mkfs.cetra" "/dev/mapper/$ZDM" -f 2>&1)" || rc=$?
+    [ "$rc" = 2 ] && grep -q "$DMG" <<<"$OUT" && pass "6: NO_SB_COPY_PROBE refused on a non-test device" ||
+        fail "6: NO_SB_COPY_PROBE on a dm zero device: exit $rc: $(tail -1 <<<"$OUT")"
+    dmsetup remove "$ZDM" 2>/dev/null || true
+else
+    skip "6: no device-mapper zero target to stand in for a non-test device"
+fi
 losetup -d "$DEV"
 ct_exit

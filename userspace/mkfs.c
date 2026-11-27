@@ -462,7 +462,7 @@ static void mkfs_wipe_backup_gpt(int fd, const char *dev)
     unsigned char sec[512], zero[MKFS_GPT_TAIL_SECTORS * 512];
     struct stat st;
 
-    if (getenv("CETRAFS_TEST_MKFS_KEEP_GPT")) /* TEST ONLY: the control of mkfs_backup_gpt.sh */
+    if (cetrafs_test_env("CETRAFS_TEST_MKFS_KEEP_GPT")) /* TEST ONLY: the control of mkfs_backup_gpt.sh */
         return;
     if (ioctl(fd, BLKGETSIZE64, &dev_bytes) < 0) {
         if (fstat(fd, &st) != 0)
@@ -508,7 +508,9 @@ static void mkfs_retire_old_superblock(int fd, const char *dev)
          * block 0. With neither, no node can be mounting it (a mount
          * needs block 0, and the copy was written before any block 0).
          */
-        if (getenv("CETRAFS_TEST_MKFS_NO_SB_COPY_PROBE") || /* TEST ONLY: the control of mkfs_block0_wiped_live.sh */
+        /* TEST ONLY: the control of mkfs_block0_wiped_live.sh. It skips the
+         * probe for a live cluster, so it is honoured on a test device only. */
+        if (cetrafs_test_env_damaging("CETRAFS_TEST_MKFS_NO_SB_COPY_PROBE", fd) ||
             !mkfs_read_sb_copy(fd, &sb) || !cetrafs_node_table_placed_ok(fd, &sb)) {
             if (pwrite(fd, zero, sizeof(zero), 0) != (ssize_t) sizeof(zero) || fsync(fd) != 0)
                 die_dev("%s: cannot clear the old superblock: %s", dev, strerror(errno));
