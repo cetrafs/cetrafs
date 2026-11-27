@@ -1152,7 +1152,7 @@ static enum cetrafs_stamp_kind cetrafs_cas_stamp_kind(struct super_block *sb, u6
         return CETRAFS_SK_SB;
     if (CETRAFS_IN(le64_to_cpu(r->zg_table_start), le32_to_cpu(r->zone_group_count)))
         return CETRAFS_SK_ZG;
-    if (CETRAFS_IN(le64_to_cpu(r->bg_table_start), le64_to_cpu(r->bg_table_first_count)))
+    if (CETRAFS_IN(le64_to_cpu(r->bg_table_start), cetrafs_raw_bg_first_count(r)))
         return CETRAFS_SK_BG;
     if (cetrafs_lba_in_ibmap(sb, lba))
         return CETRAFS_SK_IBMAP;

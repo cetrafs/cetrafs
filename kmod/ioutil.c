@@ -1245,7 +1245,7 @@ const char *cetrafs_block_role(struct super_block *sb, u64 lba)
         return "the superblock";
     if (CETRAFS_IN(le64_to_cpu(r->zg_table_start), le32_to_cpu(r->zone_group_count)))
         return "a Zone Group record";
-    if (CETRAFS_IN(le64_to_cpu(r->bg_table_start), le64_to_cpu(r->bg_table_first_count)))
+    if (CETRAFS_IN(le64_to_cpu(r->bg_table_start), cetrafs_raw_bg_first_count(r)))
         return "a Block Group descriptor";
     if (cetrafs_lba_in_ibmap(sb, lba))
         return "the inode bitmap";
