@@ -12,7 +12,8 @@
 # nofilelock punch has the same one.
 #
 # Now the publish carries the file_seq its plan was read at, and refuses
-# (ETXTBSY) when another node has stamped the file sector since.
+# (ETXTBSY; fallocate EOPNOTSUPP) when another node has stamped the file
+# sector since.
 #
 # The peer's session is the record it would leave behind -- a larger
 # size and a file_seq stamped with its node id -- poked on the device
@@ -92,8 +93,12 @@ PY
             fail "setup: even with rebuild_plan_unchecked=1 the $op did not publish over the peer (rc=$RC size $SIZE) -- this suite proves nothing"
         return
     fi
-    [ "$RC" != 0 ] && [ "$ERR" = 26 ] &&
-        pass "$name: the $op refused (ETXTBSY): a peer stamped the file since it was planned" ||
+    # fallocate answers every peer refusal with EOPNOTSUPP, the errno its
+    # early open check gives (fallocate_peer_opens_late.sh); the others ETXTBSY.
+    local want=26
+    [ "$op" = fallocate ] && want=95
+    [ "$RC" != 0 ] && [ "$ERR" = "$want" ] &&
+        pass "$name: the $op refused (errno $want): a peer stamped the file since it was planned" ||
         fail "$name: the $op returned rc=$RC errno=$ERR over a peer's session it never saw"
     [ "$SIZE" = "$PEER_SIZE" ] &&
         pass "$name: the record still carries the peer's size ($SIZE)" ||
