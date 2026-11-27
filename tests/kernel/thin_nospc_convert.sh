@@ -31,6 +31,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# A round whose mount stops leaves its registry row looking live, and fsck
+# then watches it for the whole stale window. That watch is not what this
+# suite is about: two beats.
+export CETRAFS_PEER_PROBE_SECS=1
 for k in new_block_nospc resv_provision_off; do
     [ -w "/sys/module/cetrafs/parameters/$k" ] || { skip "$k is missing"; ct_exit; }
 done
