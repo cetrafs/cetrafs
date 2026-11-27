@@ -1793,19 +1793,29 @@ static void cetrafs_repair_stop(int sig)
  * needs it: everything a handler can reach must be async-signal-safe,
  * and the arming half below is not (it reads the environment and may
  * announce a test knob on stderr). setitimer() and sigaction() are. */
+/* What each signal did before the timer was armed, put back on disarm. A
+ * signal the caller IGNORED stays ignored throughout: `nohup fsck -r`
+ * means the hangup is not a stop, and the arm used to install the stop
+ * handler over the SIG_IGN, then SIG_DFL on disarm -- a hangup mid-repair
+ * ended the run (audit N-43). */
+#define CETRAFS_REPAIR_NSTOP (sizeof(cetrafs_repair_stop_sigs) / sizeof(cetrafs_repair_stop_sigs[0]))
+static struct sigaction cetrafs_repair_old_stop[CETRAFS_REPAIR_NSTOP];
+static struct sigaction cetrafs_repair_old_alrm;
+static volatile sig_atomic_t cetrafs_repair_armed;
+
 static inline void cetrafs_repair_disarm(void)
 {
     struct itimerval it;
-    struct sigaction sa;
     unsigned i;
 
     memset(&it, 0, sizeof(it));
-    memset(&sa, 0, sizeof(sa));
     setitimer(ITIMER_REAL, &it, NULL);
-    sa.sa_handler = SIG_DFL;
-    sigaction(SIGALRM, &sa, NULL);
-    for (i = 0; i < sizeof(cetrafs_repair_stop_sigs) / sizeof(cetrafs_repair_stop_sigs[0]); i++)
-        sigaction(cetrafs_repair_stop_sigs[i], &sa, NULL);
+    if (cetrafs_repair_armed) {
+        sigaction(SIGALRM, &cetrafs_repair_old_alrm, NULL);
+        for (i = 0; i < CETRAFS_REPAIR_NSTOP; i++)
+            sigaction(cetrafs_repair_stop_sigs[i], &cetrafs_repair_old_stop[i], NULL);
+        cetrafs_repair_armed = 0;
+    }
     cetrafs_renew_fd = -1;
 }
 
@@ -1834,6 +1844,12 @@ static inline void cetrafs_repair_timer(int fd, const cetrafs_superblock_t *sb, 
     cetrafs_renew_no_lease = cetrafs_test_env("CETRAFS_TEST_REPAIR_NO_LEASE") != NULL;
     cetrafs_renew_ok_at = cetrafs_mono_secs(); /* the claim itself landed just now */
     cetrafs_renew_fd = fd;
+    if (!cetrafs_repair_armed) {
+        sigaction(SIGALRM, NULL, &cetrafs_repair_old_alrm);
+        for (i = 0; i < CETRAFS_REPAIR_NSTOP; i++)
+            sigaction(cetrafs_repair_stop_sigs[i], NULL, &cetrafs_repair_old_stop[i]);
+        cetrafs_repair_armed = 1;
+    }
     sa.sa_handler = cetrafs_repair_tick;
     sa.sa_flags = SA_RESTART;
     sigemptyset(&sa.sa_mask);
@@ -1841,8 +1857,9 @@ static inline void cetrafs_repair_timer(int fd, const cetrafs_superblock_t *sb, 
     sa.sa_handler = cetrafs_repair_stop;
     sa.sa_flags = 0;
     sigfillset(&sa.sa_mask); /* not interleaved with a renewal */
-    for (i = 0; i < sizeof(cetrafs_repair_stop_sigs) / sizeof(cetrafs_repair_stop_sigs[0]); i++)
-        sigaction(cetrafs_repair_stop_sigs[i], &sa, NULL);
+    for (i = 0; i < CETRAFS_REPAIR_NSTOP; i++)
+        if (cetrafs_repair_old_stop[i].sa_handler != SIG_IGN) /* an ignored signal is not a stop */
+            sigaction(cetrafs_repair_stop_sigs[i], &sa, NULL);
     it.it_interval.tv_sec = CETRAFS_REPAIR_RENEW_SECS;
     it.it_value.tv_sec = CETRAFS_REPAIR_RENEW_SECS;
     setitimer(ITIMER_REAL, &it, NULL);
