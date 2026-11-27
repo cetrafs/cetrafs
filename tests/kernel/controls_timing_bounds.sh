@@ -80,6 +80,19 @@ setv stale_secs 30 && [ "$(cur stale_secs)" = "30" ] &&
 setv hb_interval_secs 15 && fail "hb_interval_secs=15 accepted while stale=30 (30 < 3x15)" ||
     pass "hb_interval_secs=15 refused: would leave stale below 3 beats"
 
+log "a writer without CAP_SYS_ADMIN changes nothing (N-234)"
+if command -v setpriv >/dev/null; then
+    B4="$(cur stale_secs)"
+    setpriv --bounding-set -sys_admin --inh-caps -sys_admin sh -c "echo stale_secs=90 >'$CTL'" 2>/dev/null &&
+        fail "a writer without CAP_SYS_ADMIN set stale_secs" || pass "stale_secs from a writer without CAP_SYS_ADMIN refused"
+    [ "$(cur stale_secs)" = "$B4" ] || fail "the refused write changed stale_secs: $B4 -> $(cur stale_secs)"
+    setpriv --bounding-set -sys_admin --inh-caps -sys_admin sh -c "echo shutdown=now >'$CTL'" 2>/dev/null &&
+        fail "a writer without CAP_SYS_ADMIN shut the mount down" || pass "shutdown from a writer without CAP_SYS_ADMIN refused"
+    [ "$(cur shutdown)" = no ] || fail "the refused shutdown fenced the mount"
+else
+    skip "setpriv not installed: the CAP_SYS_ADMIN refusal is not exercised"
+fi
+
 ct_umount "$MNT"
 ct_fsck "$DEV" >/dev/null 2>&1 && pass "fsck clean" || fail "fsck failed"
 ct_exit

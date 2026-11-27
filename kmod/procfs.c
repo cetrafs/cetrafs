@@ -849,6 +849,14 @@ static ssize_t cetrafs_proc_controls_write(struct file *file, const char __user 
     char *key, *val;
     bool on;
 
+    /* Every setting here changes how this node behaves in the cluster --
+     * a shutdown fences it, the timing pair moves its lease -- so every
+     * write needs CAP_SYS_ADMIN, not only write access to the file: a
+     * root process with its capabilities dropped (a container) got
+     * shutdown= and the timing through the file mode alone (N-234). */
+    if (!capable(CAP_SYS_ADMIN))
+        return -EPERM;
+
     /* An unparseable write changes NOTHING: the value is decoded and the
      * key recognised before anything is set, so a typo cannot leave half
      * a setting applied. */
@@ -941,16 +949,13 @@ timing_out:
     }
 
     /* dead=<row>:<incarnation>: a cluster agent that has power-fenced a
-     * host declares its row dead (cetrafs_node_declare_dead()). Needs
-     * CAP_SYS_ADMIN, not just write access to this file: it lets every
-     * node take the host's claims at once. */
+     * host declares its row dead (cetrafs_node_declare_dead()). It lets
+     * every node take the host's claims at once. */
     if (!strcmp(key, "dead")) {
         unsigned int row, inc;
         char tail;
         int dret;
 
-        if (!capable(CAP_SYS_ADMIN))
-            return -EPERM;
         if (sscanf(val, "%u:%u%c", &row, &inc, &tail) != 2)
             return -EINVAL;
         dret = cetrafs_node_declare_dead(sb, row, inc);
@@ -964,14 +969,12 @@ timing_out:
 
     /* retire_journal=<row>:<incarnation>: give up a dead node's journal
      * entries that will not settle -- a decommissioned host's
-     * (cetrafs_journal_retire_node()). CAP_SYS_ADMIN, like dead=. */
+     * (cetrafs_journal_retire_node()). */
     if (!strcmp(key, "retire_journal")) {
         unsigned int row, inc, n = 0;
         char tail;
         int rret;
 
-        if (!capable(CAP_SYS_ADMIN))
-            return -EPERM;
         if (sscanf(val, "%u:%u%c", &row, &inc, &tail) != 2)
             return -EINVAL;
         rret = cetrafs_journal_retire_node(sb, row, inc, &n);
@@ -987,13 +990,11 @@ timing_out:
     /* release_discards=now: the operator's word that no hand-back UNMAP
      * sent before now can still land; groups held only for one are
      * released by the next hand-back pass (BM-48,
-     * cetrafs_sb_waive_pending_discards()). CAP_SYS_ADMIN: wrong, it
-     * lets an UNMAP land on the next owner's data. */
+     * cetrafs_sb_waive_pending_discards()). Wrong, it lets an UNMAP
+     * land on the next owner's data. */
     if (!strcmp(key, "release_discards")) {
         unsigned int n;
 
-        if (!capable(CAP_SYS_ADMIN))
-            return -EPERM;
         if (strcmp(val, "now"))
             return -EINVAL;
         n = cetrafs_sb_waive_pending_discards(sb);
