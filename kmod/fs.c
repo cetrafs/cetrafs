@@ -699,6 +699,11 @@ struct cetrafs_sb_info {
     struct mutex witness_mutex;
     struct work_struct lease_work;
     bool lease_work_ready;
+    /* Orders the lapse's schedule_work() against unmount's disarm: a
+     * reader that saw lease_active before the disarm queues under this
+     * lock or not at all, so the cancel_work_sync() after the disarm is
+     * the drain of every queue (N-87, rule 20). */
+    spinlock_t lease_queue_lock;
 
     /* Atomic COMPARE AND WRITE capability of the backing device,
      * discovered ONCE at mount (the SCSI path issues a VPD INQUIRY, so
@@ -4935,10 +4940,16 @@ departed:
     /* The lease stays armed through the final flushes above -- the
      * heartbeat stopped first, so they are exactly the writes it must
      * bound. Disarm it only now, then wait out a fence it may have
-     * queued: nothing can queue another once lease_active is false. */
+     * queued. The disarm is taken under lease_queue_lock, which every
+     * queue holds while it re-checks lease_active: a reader past its
+     * first look either queued before this point -- and the cancel below
+     * drains it -- or finds the lease disarmed and queues nothing. */
     if (sbi->lease_work_ready) {
+        unsigned long qf;
+
+        spin_lock_irqsave(&sbi->lease_queue_lock, qf);
         WRITE_ONCE(sbi->lease_active, false);
-        smp_mb();
+        spin_unlock_irqrestore(&sbi->lease_queue_lock, qf);
         /* A lapse found by a write gate queues the work that says so; on
          * a loaded system it can still be queued here, and cancelling it
          * took the only record of why this unmount left no clean
@@ -6961,6 +6972,7 @@ void cetrafs_sb_lease_renewed(struct super_block *sb, u64 t0, unsigned int lease
         if (!sbi->lease_work_ready) {
             sbi->sb = sb;
             INIT_WORK(&sbi->lease_work, cetrafs_sb_lease_work);
+            spin_lock_init(&sbi->lease_queue_lock);
             sbi->lease_work_ready = true;
         }
     }
@@ -7224,8 +7236,16 @@ bool cetrafs_sb_is_fenced(struct super_block *sb)
         if (cetrafs_lease_clock() > READ_ONCE(sbi->lease_until)) {
             /* One-way: a renewal that lands later must not reopen
              * what a peer may already have reclaimed. */
-            if (!test_and_set_bit(0, &sbi->lease_lost))
-                schedule_work(&sbi->lease_work);
+            if (!test_and_set_bit(0, &sbi->lease_lost)) {
+                unsigned long qf;
+
+                /* Re-checked under the lock unmount disarms with: the
+                 * first look above may predate the disarm. */
+                spin_lock_irqsave(&sbi->lease_queue_lock, qf);
+                if (READ_ONCE(sbi->lease_active))
+                    schedule_work(&sbi->lease_work);
+                spin_unlock_irqrestore(&sbi->lease_queue_lock, qf);
+            }
             return true;
         }
     }
