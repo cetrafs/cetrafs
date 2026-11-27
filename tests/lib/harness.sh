@@ -890,7 +890,15 @@ require_root() {
 #     row beating once a second (ct_beat_row). A suite whose subject is
 #     the watch calls ct_real_watch. CT_ROW_WATCH_SECS=0 runs everything
 #     with the real window.
-CT_INSMOD_TEST_ARGS="cas_selftest=1 handback_grace_off=1 row_watch_secs=${CT_ROW_WATCH_SECS:-5}"
+#   convert_unit_blocks=1: a first write into preallocated space marks one
+#     block written, not a 16-block unit. The unit is widened only where
+#     the device zeroes in place (REQ_OP_WRITE_ZEROES), and a loop device
+#     does or does not depending on the box: where it does, a suite that
+#     builds an extent leaf or a deep tree by writing into a fallocated
+#     file got two inline extents and no leaf, and failed its setup on
+#     one box while passing on another. Every box now builds the same
+#     tree. The suites about the unit set 16 themselves.
+CT_INSMOD_TEST_ARGS="cas_selftest=1 handback_grace_off=1 row_watch_secs=${CT_ROW_WATCH_SECS:-5} convert_unit_blocks=1"
 
 # ct_real_watch: this suite's subject is the re-attach watch itself, so it
 # runs with the real window (row_watch_secs=0), restored at ct_exit.
