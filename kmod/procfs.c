@@ -120,7 +120,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     struct super_block *sb = m->private;
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
     u64 free_inodes = 0, total_data_blocks = 0, free_data_blocks = 0, free_owned = 0, free_unowned = 0;
-    u32 zg_count, bg_count, my_node_id, z;
+    u32 zg_count, bg_count, my_node_id, z, *members;
     int ret, stats_err = 0;
 
     if (!raw_sb)
@@ -560,6 +560,21 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "lock_yield_asks: %llu\n", cetrafs_lock_yield_ask_count());
     seq_printf(m, "defrag_max_step_blocks: %llu\n", cetrafs_defrag_max_step_blocks());
 
+    /* Each Block Group's owner, counted in one pass rather than one per
+     * Zone Group: 64 x 2047 lookups a read, a whole-table walk per line
+     * (audit N-228). Without the memory, the per-line count below. */
+    members = kvcalloc(zg_count ? zg_count : 1, sizeof(*members), GFP_KERNEL);
+    if (members) {
+        u32 b, nbg = le32_to_cpu(raw_sb->block_group_count);
+
+        for (b = 0; b < nbg; b++) {
+            u32 owner = cetrafs_sb_bg_owner(sb, b);
+
+            if (owner < zg_count)
+                members[owner]++;
+        }
+    }
+
     seq_puts(m, "\nzone_groups:\n");
     for (z = 0; z < zg_count; z++) {
         struct cetrafs_zg_info info;
@@ -591,18 +606,54 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
          * it is the number an operator actually wants now that the
          * count changes over the volume's life. */
         {
-            u32 b, members = 0, nbg = le32_to_cpu(raw_sb->block_group_count);
+            u32 b, n = 0, nbg = le32_to_cpu(raw_sb->block_group_count);
 
-            for (b = 0; b < nbg; b++)
-                if (cetrafs_sb_bg_owner(sb, b) == z)
-                    members++;
-            seq_printf(m, " block_groups=%u free_data_blocks=%llu\n", members,
-                       (unsigned long long) info.free_data_blocks);
+            if (members)
+                n = members[z];
+            else
+                for (b = 0; b < nbg; b++)
+                    if (cetrafs_sb_bg_owner(sb, b) == z)
+                        n++;
+            seq_printf(m, " block_groups=%u free_data_blocks=%llu\n", n, (unsigned long long) info.free_data_blocks);
         }
     }
 
+    kvfree(members);
     return 0;
 }
+
+/*
+ * The buffer sized for the whole file up front: seq_file runs ->show
+ * again with a doubled buffer each time it overflows, and info is ~9 KiB
+ * on a 64-Zone-Group volume -- three runs of every counter, ZG record
+ * read and descriptor sweep for each read of the file, measured at
+ * ~90 ms a read on a SAN LUN, ~30 ms of it per run. ~140 bytes a Zone
+ * Group line, the fixed part well under 16 KiB; a guess too small only
+ * costs the old retry.
+ */
+/* TEST ONLY: open info with seq_file's default buffer, as before -- the
+ * control of tests/kernel/procfs_info_one_run.sh. */
+static bool cetrafs_proc_info_unsized;
+cetrafs_test_param(proc_info_unsized, cetrafs_proc_info_unsized, bool, 0644);
+MODULE_PARM_DESC(proc_info_unsized, "TEST ONLY: info is opened with the default seq_file buffer (re-run on overflow)");
+
+static int cetrafs_proc_info_open(struct inode *inode, struct file *file)
+{
+    struct super_block *sb = pde_data(inode);
+    const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
+    size_t zgs = raw_sb ? le32_to_cpu(raw_sb->zone_group_count) : 0;
+
+    if (READ_ONCE(cetrafs_proc_info_unsized))
+        return single_open(file, cetrafs_proc_info_show, sb);
+    return single_open_size(file, cetrafs_proc_info_show, sb, 16384 + zgs * 140);
+}
+
+static const struct proc_ops cetrafs_proc_info_ops = {
+    .proc_open = cetrafs_proc_info_open,
+    .proc_read = seq_read,
+    .proc_lseek = seq_lseek,
+    .proc_release = single_release,
+};
 
 static int cetrafs_proc_properties_show(struct seq_file *m, void *v)
 {
@@ -1085,7 +1136,7 @@ int cetrafs_proc_mount_init(struct super_block *sb, struct cetrafs_proc_mount **
     /* info and cluster read the device uncached on every read: root
      * only, or an unprivileged loop generates steady SAN I/O (audit
      * 2026-11-14 L6). properties is computed in memory. */
-    if (!proc_create_single_data("info", 0400, pm->dir, cetrafs_proc_info_show, sb) ||
+    if (!proc_create_data("info", 0400, pm->dir, &cetrafs_proc_info_ops, sb) ||
         !proc_create_single_data("properties", 0444, pm->dir, cetrafs_proc_properties_show, sb) ||
         !proc_create_single_data("cluster", 0400, pm->dir, cetrafs_proc_cluster_show, sb) ||
         !proc_create_data("controls", 0644, pm->dir, &cetrafs_proc_controls_ops, sb)) {
