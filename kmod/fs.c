@@ -5350,18 +5350,30 @@ static int cetrafs_sb_recount_free_inodes(struct super_block *sb, u64 *out)
 int cetrafs_sb_get_free_inodes(struct super_block *sb, u64 *out)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
+    unsigned long due;
+    s64 v;
 
     if (!sbi)
         return -EINVAL;
-    if (time_after_eq(jiffies, READ_ONCE(sbi->free_inodes_next))) {
+    due = READ_ONCE(sbi->free_inodes_next);
+    /* Single flight (audit N-84): the caller that moves the deadline on
+     * recounts; every other statfs arriving meanwhile -- pvestatd and its
+     * like, on every node -- reports the cached value instead of reading
+     * the whole bitmap again. A failed recount puts the deadline back,
+     * so the next call tries again. */
+    if (time_after_eq(jiffies, due) &&
+        cmpxchg(&sbi->free_inodes_next, due, jiffies + CETRAFS_FREE_INODES_RECOUNT_JIFFIES) == due) {
         u64 n = 0;
 
-        if (!cetrafs_sb_recount_free_inodes(sb, &n)) {
+        if (!cetrafs_sb_recount_free_inodes(sb, &n))
             atomic64_set(&sbi->free_inodes, (s64) n);
-            WRITE_ONCE(sbi->free_inodes_next, jiffies + CETRAFS_FREE_INODES_RECOUNT_JIFFIES);
-        }
+        else
+            WRITE_ONCE(sbi->free_inodes_next, jiffies);
     }
-    *out = (u64) atomic64_read(&sbi->free_inodes);
+    /* A count, never negative: an adjustment racing a recount can take
+     * it below zero for a moment, which printed as 2^64 - 1 free. */
+    v = atomic64_read(&sbi->free_inodes);
+    *out = v < 0 ? 0 : (u64) v;
     return 0;
 }
 
