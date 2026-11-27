@@ -51,6 +51,14 @@ static u32 cetrafs_node_crc(const cetrafs_node_entry_t *ne)
     return ~crc32c(~0U, &tmp, sizeof(tmp));
 }
 
+/* Does the row verify? The whole 64-bit field: every writer stores the
+ * 32-bit CRC zero-extended, so a row whose high half is not zero was not
+ * written by one -- comparing only the low half let it pass (audit N-200). */
+static bool cetrafs_node_crc_ok(const cetrafs_node_entry_t *ne)
+{
+    return cetrafs_le64(ne->checksum) == (u64) cetrafs_node_crc(ne);
+}
+
 /* The row's CRC over a CAS image of its block (caw.c's G-6 stamp). */
 u32 cetrafs_node_image_crc(const void *img)
 {
@@ -119,7 +127,7 @@ static int cetrafs_sr_node_row(struct buffer_head *bh, void *ctx)
     if (!cetrafs_record_tear_injected("node row") &&
         ((cetrafs_le32(out->state) == CETRAFS_NODE_STATE_FREE &&
           (cetrafs_node_entry_blank(out) || READ_ONCE(cetrafs_node_free_any))) ||
-         cetrafs_node_crc(out) == (u32) cetrafs_le64(out->checksum)))
+         cetrafs_node_crc_ok(out)))
         return 0;
     return CETRAFS_SR_TORN;
 }
@@ -270,7 +278,7 @@ MODULE_PARM_DESC(node_cas_skip_crc, "TEST ONLY: the node row mutators do not ref
 
 static bool cetrafs_node_image_ok(const cetrafs_node_entry_t *ne)
 {
-    if (cetrafs_node_crc(ne) == (u32) cetrafs_le64(ne->checksum) || READ_ONCE(cetrafs_node_cas_skip_crc))
+    if (cetrafs_node_crc_ok(ne) || READ_ONCE(cetrafs_node_cas_skip_crc))
         return true;
     pr_warn_ratelimited("node registry: a row on the device fails its checksum -- refusing to stamp a fresh one\n");
     return false;
@@ -286,7 +294,7 @@ static int cetrafs_node_claim_mutate(void *image, unsigned int len, void *priv)
     /* A row reading FREE that is not blank is a damaged live row, not a
      * free one (BM-36): never claimed. */
     if (cetrafs_le32(ne.state) == CETRAFS_NODE_STATE_FREE && !cetrafs_node_entry_blank(&ne) &&
-        !READ_ONCE(cetrafs_node_free_any) && cetrafs_node_crc(&ne) != (u32) cetrafs_le64(ne.checksum))
+        !READ_ONCE(cetrafs_node_free_any) && !cetrafs_node_crc_ok(&ne))
         return -EEXIST;
     /* Only FREE rows are claimable. mkfs leaves the whole table
      * zero-filled and never stamps a FREE row's checksum, so a blank
@@ -537,7 +545,7 @@ static int cetrafs_node_fence_mutate(void *image, unsigned int len, void *priv)
      * "nothing to fence" then let the caller take a live node's claims
      * (BM-36). */
     if (cetrafs_le32(ne.state) == CETRAFS_NODE_STATE_FREE && !cetrafs_node_entry_blank(&ne) &&
-        !READ_ONCE(cetrafs_node_free_any) && cetrafs_node_crc(&ne) != (u32) cetrafs_le64(ne.checksum)) {
+        !READ_ONCE(cetrafs_node_free_any) && !cetrafs_node_crc_ok(&ne)) {
         pr_err_ratelimited("fence: the row reads FREE but is not blank and fails its checksum -- damaged, not "
                            "free; refusing\n");
         return -EUCLEAN;
@@ -2057,7 +2065,7 @@ static int cetrafs_node_reap_mutate(void *image, unsigned int len, void *priv)
     memcpy(&ctx->saved, (u8 *) image + CETRAFS_REPAIR_SAVED_OFF, sizeof(ctx->saved));
     memset(image, 0, len);
     if (cetrafs_le32(ctx->saved.state) == CETRAFS_NODE_STATE_REGISTERED &&
-        cetrafs_node_crc(&ctx->saved) == (u32) cetrafs_le64(ctx->saved.checksum)) {
+        cetrafs_node_crc_ok(&ctx->saved)) {
         memcpy(image, &ctx->saved, sizeof(ctx->saved)); /* its own checksum, verified just now */
         ctx->restored = true;
     }

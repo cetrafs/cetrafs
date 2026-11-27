@@ -358,10 +358,11 @@ static inline int cetrafs_open_excl(const char *dev, int flags)
 static inline int cetrafs_node_row_crc_ok(const cetrafs_node_entry_t *ne)
 {
     cetrafs_node_entry_t c = *ne;
-    uint32_t want = (uint32_t) cetrafs_le64(c.checksum);
+    uint64_t want = cetrafs_le64(c.checksum); /* all 64 bits: written zero-extended (audit N-200) */
 
     c.checksum = cetrafs_cpu_to_le64(0);
-    return crc32c_struct(&c, sizeof(c), offsetof(cetrafs_node_entry_t, checksum), sizeof(c.checksum)) == want;
+    return (uint64_t) crc32c_struct(&c, sizeof(c), offsetof(cetrafs_node_entry_t, checksum), sizeof(c.checksum)) ==
+           want;
 }
 
 /*

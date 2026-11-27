@@ -202,8 +202,11 @@ int main(int argc, char **argv)
         printf("node_poke: row %u state -> FREE, checksum left\n", row);
         return 0;
     }
-    if (argc == 4 && strcmp(argv[3], "--badsum") == 0) {
-        ne.checksum = cetrafs_cpu_to_le64(cetrafs_le64(ne.checksum) ^ 0xFFFFFFFFu);
+    /* --highsum: the same, in the high half only -- the low 32 bits still
+     * match the CRC, which is all a verifier that truncates compares. */
+    if (argc == 4 && (strcmp(argv[3], "--badsum") == 0 || strcmp(argv[3], "--highsum") == 0)) {
+        ne.checksum = cetrafs_cpu_to_le64(cetrafs_le64(ne.checksum) ^
+                                          (strcmp(argv[3], "--highsum") == 0 ? 0xFFFF00000000ULL : 0xFFFFFFFFULL));
         pwrite_all(fd, &ne, sizeof(ne), row_off);
         close(fd);
         printf("node_poke: row %u checksum invalidated\n", row);

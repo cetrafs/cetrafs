@@ -56,5 +56,14 @@ MARK="$(dmesg_mark)"
 try_mount 2 "a REPAIR row rewritten bad while the mount watches"
 kill "$W" 2>/dev/null || true; wait "$W" 2>/dev/null || true
 
+# 3. The checksum's HIGH half wrong, its low 32 bits still the CRC (audit
+# N-200): every writer stores the CRC zero-extended, so no writer made
+# this row. A verifier comparing the low half took it.
+"$NPOKE" "$IMG" $ROW 2 aa "$(date +%s)" >/dev/null
+"$NPOKE" "$IMG" $ROW --highsum >/dev/null
+blockdev --flushbufs "$DEV"
+MARK="$(dmesg_mark)"
+try_mount 3 "a REPAIR row whose checksum is wrong only in its high half"
+
 "$NPOKE" "$IMG" $ROW 0 00 0 >/dev/null
 ct_exit
