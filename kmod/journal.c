@@ -4269,6 +4269,13 @@ static int cetrafs_journal_retire_row_ok(struct super_block *sb, u32 node_id, u3
     return stale ? 0 : -EBUSY;
 }
 
+/* TEST ONLY: one-shot stall inside a retire, holding the replay claim,
+ * before the entries are given up -- the window a heartbeat's retry of a
+ * pending release meets it in (tests/kernel/journal_retire_pending_release.sh). */
+static unsigned int cetrafs_journal_retire_stall_ms;
+cetrafs_test_param(journal_retire_stall_ms, cetrafs_journal_retire_stall_ms, uint, 0644);
+MODULE_PARM_DESC(journal_retire_stall_ms, "TEST ONLY: one-shot stall in a journal retire, under its replay claim");
+
 /*
  * Retire a dead node's journal area: an operator's release for an area
  * that will not settle by itself -- the node decommissioned and never
@@ -4288,6 +4295,7 @@ static int cetrafs_journal_retire_row_ok(struct super_block *sb, u32 node_id, u3
  */
 int cetrafs_journal_retire_node(struct super_block *sb, u32 node_id, u32 incarnation, u32 *out)
 {
+    struct cetrafs_journal *j = cetrafs_sb_get_journal(sb);
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
     u64 area_start, slots, sl, park_seq = 0;
     bool dirty = false;
@@ -4316,9 +4324,32 @@ int cetrafs_journal_retire_node(struct super_block *sb, u32 node_id, u32 incarna
     ret = cetrafs_journal_read_flag(sb, area_start, &dirty);
     if (ret || !dirty)
         return ret;
+    /* Held as a replay holds it, from the claim to its release: the
+     * heartbeat's retry of a release queued for this area skips an area
+     * being replayed, and released the claim out from under a retire
+     * that took it outside the count -- leaving the area dirty behind a
+     * retire that reported it parked (audit N-113,
+     * journal_retire_pending_release.sh). After the replay above, which
+     * takes the same mutex. */
+    if (j && node_id < 64) {
+        if (mutex_lock_killable(&j->replay_mutex[node_id]))
+            return -EINTR;
+        mutex_lock(&j->rel_mutex);
+        atomic_inc(&j->replaying[node_id]);
+        mutex_unlock(&j->rel_mutex);
+    }
     ret = cetrafs_journal_claim_replay(sb, area_start, me);
-    if (ret)
-        return ret == -EEXIST ? -EBUSY : ret;
+    if (ret) {
+        if (ret == -EEXIST)
+            ret = -EBUSY;
+        goto unguard;
+    }
+    if (READ_ONCE(cetrafs_journal_retire_stall_ms)) {
+        unsigned int ms = xchg(&cetrafs_journal_retire_stall_ms, 0);
+
+        pr_info("TEST journal_retire_stall: node %u, stalling %u ms under the replay claim\n", node_id, ms);
+        msleep(ms);
+    }
     /* Under the claim: the decision again, right before the act. */
     ret = cetrafs_journal_retire_row_ok(sb, node_id, incarnation);
     if (!ret)
@@ -4356,10 +4387,16 @@ int cetrafs_journal_retire_node(struct super_block *sb, u32 node_id, u32 incarna
     *out = n;
     pr_warn("journal: node %u's area retired: %u entr%s given up, parked clean\n", node_id, n, n == 1 ? "y" : "ies");
     cetrafs_journal_release_replay(sb, node_id, area_start, me, /*set_clean=*/true);
-    return 0;
+    ret = 0;
+    goto unguard;
 
 release:
     cetrafs_journal_release_replay(sb, node_id, area_start, me, /*set_clean=*/false);
+unguard:
+    if (j && node_id < 64) {
+        atomic_dec(&j->replaying[node_id]);
+        mutex_unlock(&j->replay_mutex[node_id]);
+    }
     return ret;
 }
 
