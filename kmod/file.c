@@ -9270,6 +9270,17 @@ static bool cetrafs_peer_zero_possible(struct super_block *sb)
  * Also a punch's answer while a peer has the file open
  * (cetrafs_fallocate()).
  */
+/* TEST ONLY: the device zeroing of the next in-place ZERO_RANGE fails
+ * after its first extent; _drop_first drops the dirty folios without
+ * writing them back, as before audit 2026-11-22 N-75 -- the control of
+ * tests/kernel/zero_inplace_fail_keeps_data.sh. */
+static bool cetrafs_zero_inplace_fail_after_one;
+cetrafs_test_param(zero_inplace_fail_after_one, cetrafs_zero_inplace_fail_after_one, bool, 0644);
+MODULE_PARM_DESC(zero_inplace_fail_after_one, "TEST ONLY: the next in-place zeroing fails after its first extent");
+static bool cetrafs_zero_inplace_drop_first;
+cetrafs_test_param(zero_inplace_drop_first, cetrafs_zero_inplace_drop_first, bool, 0644);
+MODULE_PARM_DESC(zero_inplace_drop_first, "TEST ONLY: in-place zeroing drops dirty folios without writing them back");
+
 static long cetrafs_zero_inplace_held(struct inode *inode, loff_t offset, loff_t len, cetrafs_inode_t *raw,
                                       bool *out_mapped)
 {
@@ -9294,12 +9305,23 @@ static long cetrafs_zero_inplace_held(struct inode *inode, loff_t offset, loff_t
     end_block = (u64) end / CETRAFS_BLOCK_SIZE;
 
     if (start_block < end_block) {
-        /* Unmaps and drops the folios of the whole blocks, dirty ones
-         * included -- their data is about to be zeros, so writing it back
-         * first would only be undone -- and waits out any writeback
-         * already in flight on them, which would otherwise land after
-         * the zeroing. A store through a mapping now faults, and the
-         * fault waits on invalidate_lock. */
+        bool fail_after_one = xchg(&cetrafs_zero_inplace_fail_after_one, false);
+
+        /* Written back first, as a punch is: the folios are dropped
+         * below, and a zeroing that fails partway would otherwise leave
+         * the rest of the range reading its older on-disk contents --
+         * neither the caller's data nor zeros (audit 2026-11-22 N-75).
+         * Free when the range is clean. */
+        if (!READ_ONCE(cetrafs_zero_inplace_drop_first)) {
+            ret = filemap_write_and_wait_range(inode->i_mapping, (loff_t) start_block * CETRAFS_BLOCK_SIZE,
+                                               (loff_t) end_block * CETRAFS_BLOCK_SIZE - 1);
+            if (ret)
+                return ret;
+        }
+        /* Unmaps and drops the folios of the whole blocks, and waits out
+         * any writeback already in flight on them, which would otherwise
+         * land after the zeroing. A store through a mapping now faults,
+         * and the fault waits on invalidate_lock. */
         truncate_pagecache_range(inode, (loff_t) start_block * CETRAFS_BLOCK_SIZE,
                                  (loff_t) end_block * CETRAFS_BLOCK_SIZE - 1);
         /* And, as punch does, the blocks leave the pending set: a buffered
@@ -9342,6 +9364,11 @@ static long cetrafs_zero_inplace_held(struct inode *inode, loff_t offset, loff_t
                     cetrafs_sb_corrupt_inode(inode);
                     ret = -EUCLEAN;
                 }
+                break;
+            }
+            if (fail_after_one && zeroed) {
+                pr_info("TEST zero_inplace_fail_after_one: ino=%llu\n", (unsigned long long) inode->i_ino);
+                ret = -EIO; /* test-only; see the parameter */
                 break;
             }
             ret = cetrafs_zeroout_issue(sb, plba, hi - lo, unmap);
