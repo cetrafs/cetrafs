@@ -39,10 +39,24 @@ P=/sys/module/cetrafs/parameters
 DELAY=5
 BLOCKS=512
 
+# set_delay <dm device> <ms>: every request is answered after <ms> from now on.
+set_delay() {
+    local name t
+    name="$(basename "$1")"
+    t="$(dmsetup table "$name" | awk -v ms="$2" '{ $NF = ms; print }')"
+    dmsetup suspend "$name"
+    dmsetup load "$name" --table "$t"
+    dmsetup resume "$name"
+    [ "$(dmsetup table "$name" | awk '{ print $NF }')" = "$2" ] || { fail "setup: the device delay is not ${2} ms"; ct_exit; }
+}
+
 # <serial 0|1> -> "<defrag ms> <extents before> <extents after> <data ok|bad> <fsck ok|bad>"
 probe() {
     local dev t0 t1 eb ea sum ok fk
-    dev="$(ct_delay_dev 800 "$DELAY" dar$1)"
+    # Built undelayed: the setup is 1024 fsyncs, which at the device delay
+    # were most of the suite's six minutes. Only the defrag is timed, and
+    # it runs at the delay.
+    dev="$(ct_delay_dev 800 0 dar$1)"
     [ -n "$dev" ] || { skip "could not create a delayed device"; ct_exit; }
     ct_mkfs_small "$dev" >/dev/null
     ct_mount "$dev" "$MNT"
@@ -61,6 +75,7 @@ PY
     sync
     echo 3 >/proc/sys/vm/drop_caches
     eb="$(filefrag -v "$MNT/f" 2>/dev/null | awk '/^ *[0-9]+:/ {n++} END {print n + 0}')"
+    set_delay "$dev" "$DELAY"
     echo "$1" >$P/defrag_copy_serial
     t0="$(date +%s%N)"
     "$DEFRAG" "$MNT/f" >/dev/null 2>&1 || true
