@@ -4472,6 +4472,24 @@ static bool cetrafs_pf_apply_still_ours(struct super_block *sb, u32 bg_id, u32 e
     return false;
 }
 
+/* Bits a drain's apply found already clear: a re-applied entry after a
+ * crash, or a double free (procfs pf_apply_already_free, audit
+ * 2026-11-22 N-203). Not damage by itself -- a replayed entry is
+ * legitimate -- but no longer invisible. */
+static atomic64_t cetrafs_pf_apply_already_free = ATOMIC64_INIT(0);
+
+u64 cetrafs_pf_apply_already_free_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_pf_apply_already_free);
+}
+
+/* TEST ONLY: the apply neither counts an entry naming no data region as
+ * damage nor counts already-clear bits, as before audit 2026-11-22
+ * N-202/N-203 -- the control of tests/kernel/pf_apply_bad_entries.sh. */
+static bool cetrafs_pf_apply_uncounted;
+cetrafs_test_param(pf_apply_uncounted, cetrafs_pf_apply_uncounted, bool, 0644);
+MODULE_PARM_DESC(pf_apply_uncounted, "TEST ONLY: pending-free applies count neither bad entries nor already-free bits");
+
 int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 expect_zg, u64 stamp)
 {
     struct cetrafs_bg_geom bg;
@@ -4485,6 +4503,15 @@ int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 e
         return -EIO; /* self-fenced */
 
     ret = cetrafs_bg_id_for_lba(sb, lba, &bg_id);
+    if (ret == -EINVAL && !READ_ONCE(cetrafs_pf_apply_uncounted)) {
+        /* In no data region of a layout known to be current: no free
+         * ever queued this, so the entry is damage, counted as the
+         * entries naming the wrong group or crossing out of one below
+         * are (audit 2026-11-22 N-202). Consumed, freeing nothing. */
+        pr_err("pending free [%llu +%u) from ZG %u's queue names no data region -- skipping\n",
+               (unsigned long long) lba, count, expect_zg);
+        cetrafs_sb_corrupt(sb, 0);
+    }
     if (ret)
         return ret;
 
@@ -4622,8 +4649,11 @@ int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 e
             if (ret)
                 break;
             atomic64_inc(&cetrafs_pf_apply_bmap_lookups);
-            if (!set)
+            if (!set) {
+                if (!READ_ONCE(cetrafs_pf_apply_uncounted))
+                    atomic64_inc(&cetrafs_pf_apply_already_free);
                 continue; /* already free: re-applied entry, or double-queued -- skip the count too */
+            }
             ret = cetrafs_bitmap_free_bit(sb, bg.start_block + bg.off_data_bmap,
                                           bg.off_data_region - bg.off_data_bmap, bit + b, /*sync=*/false);
             if (ret)
@@ -4642,8 +4672,11 @@ int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 e
                                        &cetrafs_pf_apply_bmap_lookups);
             if (ret)
                 break;
-            if (!cetrafs_bmap_hold_flip(&fh, off, false))
+            if (!cetrafs_bmap_hold_flip(&fh, off, false)) {
+                if (!READ_ONCE(cetrafs_pf_apply_uncounted))
+                    atomic64_inc(&cetrafs_pf_apply_already_free);
                 continue; /* already free: re-applied entry, or double-queued -- skip the count too */
+            }
         }
         cetrafs_shadow_clear(sb, lba + b, 1, "free_data_extent");
         freed++;
