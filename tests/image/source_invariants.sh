@@ -3033,7 +3033,9 @@ UH="$(unhandled_check "$K"/*.c)"
     fail "class 48: a caller of cetrafs_lba_run_check() never handles -EAGAIN: $(echo $UH)"
 # The boolean form folds "cannot tell" into "not data": only for callers
 # whose refusal decides nothing. A new one is a decision to review.
-BOOL_OK='extwalk.c:cetrafs_scrub_tree_bread file.c:cetrafs_inval_child'
+# dir.c's only sends a run that is not data to the checked reader, which
+# decides with cetrafs_lba_run_check() (audit N-250).
+BOOL_OK='dir.c:cetrafs_dirent_run_is_data extwalk.c:cetrafs_scrub_tree_bread file.c:cetrafs_inval_child'
 BC="$(fns_with 'cetrafs_lba_run_is_data[(]' "$K"/*.c | tr '\n' ' ' | sed 's/ $//')"
 [ "$BC" = "$BOOL_OK" ] && pass "class 48: the boolean address check is used only where 'not data' decides nothing" ||
     fail "class 48: cetrafs_lba_run_is_data() callers changed: '$BC' (reviewed: '$BOOL_OK') -- a caller that marks, drops or zeroes on 'not data' must use cetrafs_lba_run_check()"

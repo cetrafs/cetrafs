@@ -288,6 +288,17 @@ static bool cetrafs_dirent_read_addr_unchecked;
 cetrafs_test_param(dirent_read_addr_unchecked, cetrafs_dirent_read_addr_unchecked, bool, 0644);
 MODULE_PARM_DESC(dirent_read_addr_unchecked, "TEST ONLY: the dirent reader does not check its block's address");
 
+/* May dirent blocks [lba, lba+n) be served without the checked reader?
+ * Every path that reads or serves a dirent block asks this first -- the
+ * cached lookup, the whole-directory refresh and the batch reads bypass
+ * __cetrafs_dirent_bread_why() for a block that verifies, so the address
+ * check there alone missed them. A run that is not data goes to that
+ * reader, which refuses it and says so. */
+static bool cetrafs_dirent_run_is_data(struct super_block *sb, u64 lba, u64 n)
+{
+    return READ_ONCE(cetrafs_dirent_read_addr_unchecked) || cetrafs_lba_run_is_data(sb, lba, n);
+}
+
 static struct buffer_head *__cetrafs_dirent_bread_why(struct super_block *sb, u64 ino, u64 generation, u64 lba,
                                                       int *why)
 {
@@ -588,7 +599,7 @@ static struct buffer_head *cetrafs_dirent_read(struct inode *dir, u64 lba, bool 
 
     /* Cached only: a miss is a load from the device, and every load
      * goes through cetrafs_dirent_bread(), which counts it (BL-51). */
-    bh = sb_find_get_block(dir->i_sb, lba);
+    bh = cetrafs_dirent_run_is_data(dir->i_sb, lba, 1) ? sb_find_get_block(dir->i_sb, lba) : NULL;
     if (bh) {
         if (buffer_uptodate(bh) && cetrafs_dirent_block_valid(bh))
             return bh;
@@ -980,6 +991,8 @@ static noinline_for_stack int cetrafs_dir_refresh_whole(struct inode *dir, const
             if (cetrafs_dir_killed())
                 return -EINTR; /* RT-3: the count is the disk's */
             n = min_t(u32, len - b, ARRAY_SIZE(bhs));
+            if (!cetrafs_dirent_run_is_data(dir->i_sb, phys + b, n))
+                continue; /* the per-block reader refuses it */
             cetrafs_dirent_load_begin(); /* BL-51 */
             rr = cetrafs_bread_uncached_batch(dir->i_sb, phys + b, n, bhs);
             cetrafs_dirent_load_end();
@@ -2855,7 +2868,8 @@ static int cetrafs_dirent_batch_read(struct super_block *sb, const cetrafs_inode
     bool batched;
 
     cetrafs_dirent_load_begin(); /* BL-51: the batch; its per-block fallback brackets itself */
-    batched = !READ_ONCE(cetrafs_ns_count_serial) && !cetrafs_bread_uncached_batch(sb, lba, n, dr->bh);
+    batched = !READ_ONCE(cetrafs_ns_count_serial) && cetrafs_dirent_run_is_data(sb, lba, n) &&
+              !cetrafs_bread_uncached_batch(sb, lba, n, dr->bh);
     cetrafs_dirent_load_end();
     int why = -EIO;
     u32 k;
