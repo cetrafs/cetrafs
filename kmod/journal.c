@@ -857,16 +857,18 @@ int cetrafs_journal_attach_node(struct super_block *sb, u32 node_id)
      * still pending, the mount fails rather than run like that.
      */
     if (node_id < 64 && !READ_ONCE(cetrafs_journal_attach_release_async)) {
-        u32 my_node_id;
         int tries;
 
-        if (cetrafs_sb_get_node_id(sb, &my_node_id))
-            my_node_id = node_id;
+        /* The area is our own, so its claimant is node_id itself: the
+         * mount passes sbi->node_id, the id cetrafs_sb_get_node_id()
+         * would return. That lookup and its fallback (to the same
+         * value) are gone, so nothing here can name another claimant
+         * (audit 2026-11-22 N-263). */
         for (tries = 0; test_bit(node_id, j->rel_pending) && tries < 5; tries++) {
             msleep(200);
             mutex_lock(&j->rel_mutex);
             if (test_bit(node_id, j->rel_pending))
-                cetrafs_journal_release_replay(sb, node_id, j->area_start, my_node_id,
+                cetrafs_journal_release_replay(sb, node_id, j->area_start, node_id,
                                                test_bit(node_id, j->rel_clean));
             mutex_unlock(&j->rel_mutex);
         }
