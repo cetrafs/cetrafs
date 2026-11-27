@@ -129,10 +129,11 @@ for f in "$K"/*.c; do
         # so writeback cannot publish the target before the entry is
         # durable.
         # cetrafs_tree_hold_back() likewise: it ends the update itself,
-        # held back for the boundary or journaled now (file.c).
+        # held back for the boundary or journaled now (file.c) -- reached
+        # through cetrafs_tree_edit_end(), which stamps the tail first.
         # cetrafs_bmap_end_update() (alloc.c) ends it on both of its
         # branches: end_update, or end_update_held.
-        inreg && /cetrafs_bh_end_update(_held|_dirty)?\(|cetrafs_bmap_end_update\(|cetrafs_bmap_hold_end\(|cetrafs_bh_abort_update\(|cetrafs_journal_write_(new_)?block\(|cetrafs_tree_hold_back\(/ { inreg=0; next }
+        inreg && /cetrafs_bh_end_update(_held|_dirty)?\(|cetrafs_bmap_end_update\(|cetrafs_bmap_hold_end\(|cetrafs_bh_abort_update\(|cetrafs_journal_write_(new_)?block\(|cetrafs_tree_(hold_back|edit_end)\(/ { inreg=0; next }
         # The NULL check belonging to the claim is not a leak: there is no
         # buffer to release yet. Only the few lines right after the claim.
         inreg && NR <= start + 6 && /^[[:space:]]*(return|goto) / { next }
@@ -259,6 +260,30 @@ RC="$(root_cmps "$K"/*.c | tr '\n' ' ' | sed 's/ $//')"
 [ "$RC" = "inode.c|cetrafs_tree_root_eq" ] &&
     pass "class 61: an unknown publish is judged by cetrafs_publish_verdict() alone" ||
     fail "class 61: extent roots compared outside cetrafs_tree_root_eq(): '$RC' -- judge an unknown publish with cetrafs_publish_verdict()"
+
+# An edited extent-tree block leaves its update through
+# cetrafs_tree_edit_end() alone, which stamps its tail for its level and
+# then holds it back: ten open-coded stamp-then-hold pairs, where one
+# missing stamp held back the pre-edit CRC (audit 2026-11-22 N-186).
+hold_sites() { # <files...>: file|fn calling cetrafs_tree_hold_back()
+    local f
+    for f in "$@"; do
+        awk -v F="$(basename "$f")" '
+            /^[a-z].*\(/ && !/;$/ { match($0, /[a-z_0-9]+\(/); fname = substr($0, RSTART, RLENGTH - 1) }
+            /^[[:space:]]*\*/ || /^[[:space:]]*\/\*/ { next }
+            /cetrafs_tree_hold_back\(/ && fname != "cetrafs_tree_hold_back" { print F "|" fname }' "$f"
+    done | sort -u
+}
+HSP="$(mktemp -d)"
+printf 'static int planted_edit(struct inode *inode, struct buffer_head *bh)\n{\n    return cetrafs_tree_hold_back(inode, bh, 0, false);\n}\n' >"$HSP/planted.c"
+[ "$(hold_sites "$HSP/planted.c")" = "planted.c|planted_edit" ] &&
+    pass "tree edits: control -- a planted hold-back outside the edit helper is found" ||
+    fail "tree edits: control -- the planted hold-back gave '$(hold_sites "$HSP/planted.c")'"
+rm -rf "$HSP"
+HS="$(hold_sites "$K"/*.c | tr '\n' ' ' | sed 's/ $//')"
+[ "$HS" = "file.c|cetrafs_tree_edit_end" ] &&
+    pass "tree edits: every edited tree block is stamped and held back by cetrafs_tree_edit_end()" ||
+    fail "tree edits: cetrafs_tree_hold_back() called outside cetrafs_tree_edit_end(): '$HS'"
 
 log "checking no forced-fresh read turns a racing NULL into a hard error"
 # CLAUDE.md: a NULL from a forced-fresh read is usually another thread's

@@ -5394,6 +5394,19 @@ static int cetrafs_tree_hold_back(struct inode *inode, struct buffer_head *bh, u
 }
 
 /*
+ * End an in-place edit of an extent-tree block at 'level', begun with
+ * cetrafs_bh_begin_update_crc() (which returned 'prev'): its tail stamped
+ * for that level, then held back (cetrafs_tree_hold_back()). The one way
+ * an edited tree block leaves its update, so none can be held back with
+ * the CRC of its image before the edit (audit 2026-11-22 N-186).
+ */
+static int cetrafs_tree_edit_end(struct inode *inode, struct buffer_head *bh, u32 prev, int level, bool outer)
+{
+    cetrafs_blk_tail_stamp(bh, cetrafs_tree_level_magic(level));
+    return cetrafs_tree_hold_back(inode, bh, prev, outer);
+}
+
+/*
  * A split that hands part of an extent to ANOTHER leaf (the converted
  * block, the preallocated tail) shrank this leaf first. The destination
  * reaching the device without this one leaves the device's tree naming
@@ -5665,8 +5678,7 @@ static int cetrafs_tpath_cover(struct inode *inode, struct cetrafs_tpath *p, u64
         return 0;
     prev = cetrafs_bh_begin_update_crc(ibh);
     cetrafs_ei_set_range(e, cetrafs_ei_lo(e), 0);
-    cetrafs_blk_tail_stamp(ibh, CETRAFS_INDEX_TAIL_MAGIC);
-    return cetrafs_tree_hold_back(inode, ibh, prev, false);
+    return cetrafs_tree_edit_end(inode, ibh, prev, 1, false);
 }
 
 /*
@@ -5731,8 +5743,7 @@ static int cetrafs_tpath_link(struct inode *inode, cetrafs_inode_t *raw, struct 
                 cetrafs_ei_set_range(&arr[n - 1], prev_lo, prev_end);
             arr[n] = e;
             h->eh_entries = cetrafs_cpu_to_le16(n + 1);
-            cetrafs_blk_tail_stamp(bh, CETRAFS_INDEX_TAIL_MAGIC);
-            ret = cetrafs_tree_hold_back(inode, bh, prev, false);
+            ret = cetrafs_tree_edit_end(inode, bh, prev, level, false);
             if (ret)
                 return ret; /* named in core now: the new nodes stay (a leak, never a share) */
             goto linked;
@@ -5900,8 +5911,7 @@ static int cetrafs_tpath_narrow(struct inode *inode, struct cetrafs_tpath *p)
         return 0;
     prev = cetrafs_bh_begin_update_crc(ibh);
     cetrafs_ei_set_range(e, lo, hi);
-    cetrafs_blk_tail_stamp(ibh, CETRAFS_INDEX_TAIL_MAGIC);
-    return cetrafs_tree_hold_back(inode, ibh, prev, false);
+    return cetrafs_tree_edit_end(inode, ibh, prev, 1, false);
 }
 
 /* hit() for a node with a free entry, other than the block at *except
@@ -5931,8 +5941,7 @@ static int cetrafs_idx_insert_keep_last(struct inode *inode, struct buffer_head 
     a[ient] = a[ient - 1];
     cetrafs_idx_set(&a[ient - 1], lo, hi, nleaf);
     h->eh_entries = cetrafs_cpu_to_le16(ient + 1);
-    cetrafs_blk_tail_stamp(dbh, CETRAFS_INDEX_TAIL_MAGIC);
-    return cetrafs_tree_hold_back(inode, dbh, prev, false);
+    return cetrafs_tree_edit_end(inode, dbh, prev, 1, false);
 }
 
 /*
@@ -6086,8 +6095,7 @@ static int cetrafs_tree_split_leaf(struct inode *inode,
             cetrafs_ei_set_range(&iarr[lpos], ulo, uhi);
         }
         ihdr->eh_entries = cetrafs_cpu_to_le16(ient + 1);
-        cetrafs_blk_tail_stamp(ibh, CETRAFS_INDEX_TAIL_MAGIC);
-        ret = cetrafs_tree_hold_back(inode, ibh, iprev, false);
+        ret = cetrafs_tree_edit_end(inode, ibh, iprev, 1, false);
     } else {
         ret = cetrafs_idx_insert_keep_last(inode, dbh, blo, bhi, nleaf);
         /* 1b. Then the old leaf's range in its own interior. */
@@ -6099,8 +6107,7 @@ static int cetrafs_tree_split_leaf(struct inode *inode,
                 const u32 iprev = cetrafs_bh_begin_update_crc(ibh);
 
                 cetrafs_ei_set_range(&iarr[li], ulo, uhi);
-                cetrafs_blk_tail_stamp(ibh, CETRAFS_INDEX_TAIL_MAGIC);
-                ret = cetrafs_tree_hold_back(inode, ibh, iprev, false);
+                ret = cetrafs_tree_edit_end(inode, ibh, iprev, 1, false);
             }
             /* The new leaf is named in the other interior, and the old
              * leaf still holds the entries it took over: as in step 2's
@@ -6130,8 +6137,7 @@ static int cetrafs_tree_split_leaf(struct inode *inode,
                 larr[k++] = larr[i];
         memset(&larr[k], 0, (size_t) (n - k) * sizeof(*larr));
         lhdr->eh_entries = cetrafs_cpu_to_le16(k);
-        cetrafs_blk_tail_stamp(lbh, CETRAFS_LEAF_TAIL_MAGIC);
-        ret = cetrafs_tree_hold_back(inode, lbh, lprev, false);
+        ret = cetrafs_tree_edit_end(inode, lbh, lprev, 0, false);
     }
     if (ret) {
         /* Step 1 named the new leaf; the old one still holds the moved
@@ -6355,8 +6361,7 @@ again:
          * directory has no boundary and is journaled now
          * (cetrafs_tree_hold_back()).
          */
-        cetrafs_blk_tail_stamp(lbh, CETRAFS_LEAF_TAIL_MAGIC);
-        wret = cetrafs_tree_hold_back(inode, lbh, prev_crc, true);
+        wret = cetrafs_tree_edit_end(inode, lbh, prev_crc, 0, true);
         if (!wret && ret == CETRAFS_CONVERT_APPEND) {
             wret = cetrafs_convert_source_durable(inode, lbh);
             if (!wret)
@@ -6483,8 +6488,7 @@ static int cetrafs_tree_insert_any_leaf(struct inode *inode,
         } else {
             *merged = cetrafs_le16(lhdr->eh_entries) == before;
             *leaf_count = cetrafs_le16(lhdr->eh_entries);
-            cetrafs_blk_tail_stamp(lbh, CETRAFS_LEAF_TAIL_MAGIC);
-            ret = cetrafs_tree_hold_back(inode, lbh, lprev, true);
+            ret = cetrafs_tree_edit_end(inode, lbh, lprev, 0, true);
             if (!ret)
                 atomic64_inc(&cetrafs_tree_any_leaf_inserts);
         }
@@ -6613,13 +6617,12 @@ static int cetrafs_tree_append_inner(struct inode *inode,
             }
             *merged = cetrafs_le16(lhdr->eh_entries) == before;
             *leaf_count = cetrafs_le16(lhdr->eh_entries);
-            cetrafs_blk_tail_stamp(lbh, CETRAFS_LEAF_TAIL_MAGIC);
             /* A regular file's leaf is republished at the next durability
              * boundary (close, fsync, writeback): 256 merges/MiB make this
              * the growing-file hot path, and a journal entry per insert
              * was 1996 of them per 2000 splitting writes. A directory's is
              * journaled now (cetrafs_tree_hold_back()). */
-            ret = cetrafs_tree_hold_back(inode, lbh, prev_crc, true);
+            ret = cetrafs_tree_edit_end(inode, lbh, prev_crc, 0, true);
             cetrafs_tpath_put(&p);
             return ret;
         }
