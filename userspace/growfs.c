@@ -603,6 +603,11 @@ int main(int argc, char **argv)
     (void) cetrafs_test_env_damaging("CETRAFS_GROWFS_TEST_BG_OFFSET", fd);
     (void) cetrafs_test_env_damaging("CETRAFS_GROWFS_TEST_DESC_SHIFT", fd);
     (void) cetrafs_test_env_damaging("CETRAFS_GROWFS_TEST_KEEP_DEAD_CREDIT", fd);
+    (void) cetrafs_test_env_damaging("CETRAFS_GROWFS_TEST_NO_SB_COPY", fd);
+    (void) cetrafs_test_env_damaging("CETRAFS_GROWFS_TEST_DIRTY_BG_BITMAPS", fd);
+    (void) cetrafs_test_env_damaging("CETRAFS_GROWFS_TEST_DIRTY_INODE_BITMAP", fd);
+    (void) cetrafs_test_env_damaging("CETRAFS_GROWFS_TEST_ZERO_INODE_RECORDS", fd);
+    (void) cetrafs_test_env_damaging("CETRAFS_GROWFS_TEST_KEEP_STALE_ILINK", fd);
 
     unsigned long long dev_bytes = 0ULL;
 

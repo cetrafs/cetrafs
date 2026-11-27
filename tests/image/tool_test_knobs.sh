@@ -74,5 +74,13 @@ rc=0; OUT="$(CETRAFS_GROWFS_TEST_CLOBBER_JOURNAL=1 timeout 20 "$GROW" /dev/zero 
 OUT="$(CETRAFS_GROWFS_TEST_NO_AGGREGATE=1 timeout 60 "$GROW" "$DEV" 2>&1)" || true
 ! grep -q "$DMG" <<<"$OUT" && grep -q "TEST KNOB CETRAFS_GROWFS_TEST_NO_AGGREGATE=1 is set" <<<"$OUT" &&
     pass "5: honoured, and announced, on a loop device" || fail "5: on the loop device: $(tail -2 <<<"$OUT")"
+# Every growfs knob that writes a damaged structure is on that list, not
+# only the first seven (audit N-166).
+for k in NO_SB_COPY DIRTY_BG_BITMAPS DIRTY_INODE_BITMAP ZERO_INODE_RECORDS KEEP_STALE_ILINK; do
+    rc=0; OUT="$(env "CETRAFS_GROWFS_TEST_$k=1" timeout 20 "$GROW" /dev/zero 2>&1)" || rc=$?
+    [ "$rc" = 2 ] && grep -q "$DMG" <<<"$OUT" && pass "5: growfs $k refused on a non-test device" ||
+        fail "5: growfs $k on /dev/zero: exit $rc: $(tail -1 <<<"$OUT")"
+done
+
 losetup -d "$DEV"
 ct_exit
