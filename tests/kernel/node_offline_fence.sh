@@ -23,7 +23,8 @@
 # microseconds wide, which is why the blind write survived review.
 #
 # Discrimination: restore the blind write and the epoch below comes back
-# at its pre-bump value.
+# at its pre-bump value. Compare the epoch after the departure check in
+# cetrafs_node_depart_mutate() and the DEAD round reports a departure.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -75,5 +76,31 @@ DEPARTED="$("$NPOKE" "$IMG" 0 2>&1 | sed -n 's/.* departure=\([0-9]*\).*/\1/p' |
 [ "$DEPARTED" = "0" ] &&
     pass "and did not announce a clean departure over the fence (departure=0)" ||
     fail "a fenced node announced its departure: departure='$DEPARTED'"
+
+# A reclaiming peer's fence also stamps the DEAD verdict (departure=2)
+# in the same write. mark-offline gave up on any recorded departure
+# before comparing the epoch, so it took the peer's DEAD for its own
+# record and reported a clean "recorded as departed" over a fence
+# (audit N-140): the row kept DEAD, but this node said the opposite.
+ct_mount "$DEV" "$MNT"
+require_cetrafs_mount "$MNT"
+ct_param_set node_offline_delay_ms 2500
+mark="$(dmesg_mark)"
+( umount "$MNT" ) &
+UPID=$!
+sleep 0.8
+"$NPOKE" "$IMG" 0 --bump-fence 1 >/dev/null 2>&1 && "$NPOKE" "$IMG" 0 --depart 2 >/dev/null 2>&1 ||
+    fail "setup: could not fence the row and stamp it DEAD"
+wait "$UPID" 2>/dev/null || true
+ct_param_set node_offline_delay_ms 0
+blockdev --flushbufs "$DEV" 2>/dev/null || true
+log2="$(dmesg_since "$mark")"
+DEPARTED="$("$NPOKE" "$IMG" 0 2>&1 | sed -n 's/.* departure=\([0-9]*\).*/\1/p' | head -1)"
+[ "$DEPARTED" = "2" ] || fail "setup: the row does not carry the DEAD verdict (departure='$DEPARTED')"
+if grep -q 'was fenced by a peer' <<<"$log2" && ! grep -q 'recorded as departed' <<<"$log2"; then
+    pass "fenced and stamped DEAD: the unmount reported the fence, not a departure"
+else
+    fail "fenced and stamped DEAD: the unmount read the peer's verdict as its own departure"
+fi
 
 ct_exit

@@ -670,17 +670,21 @@ static int cetrafs_node_depart_mutate(void *image, unsigned int len, void *priv)
     if (memcmp(ne.node_uuid, ctx->my_uuid, CETRAFS_NODE_UUID_LEN) != 0 ||
         cetrafs_le32(ne.incarnation) != ctx->my_incarnation)
         return 1;
-    if (cetrafs_le32(ne.departure) != CETRAFS_NODE_DEPART_NONE)
-        return 1; /* already recorded: ours, or a peer's verdict that stands */
     /* A peer fenced us after our last renewal. The heartbeat may not have
      * noticed yet (it looks once a tick), so the in-core flag cannot be
      * trusted here: the row is the judge. A fenced node has no clean
      * departure to announce -- its claims are not released, and the row
-     * must go stale and be reclaimed as a crashed node's (audit C8). */
+     * must go stale and be reclaimed as a crashed node's (audit C8).
+     * Before the departure check: a reclaiming peer's fence stamps DEAD
+     * in the same write, and returning on "already recorded" first took
+     * that verdict for our own departure (audit N-140,
+     * node_offline_fence.sh). */
     if (cetrafs_le64(ne.fence_epoch) != ctx->expect_epoch) {
         ctx->fenced = true;
         return 1;
     }
+    if (cetrafs_le32(ne.departure) != CETRAFS_NODE_DEPART_NONE)
+        return 1; /* already recorded, by us: nothing to do */
     if (!cetrafs_node_image_ok(&ne))
         return -EUCLEAN;
 
