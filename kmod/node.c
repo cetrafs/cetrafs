@@ -482,7 +482,9 @@ static void cetrafs_node_who(struct super_block *sb, u32 idx, char *out, size_t 
         snprintf(out, sz, "%u (label unreadable)", idx);
         return;
     }
-    snprintf(out, sz, "%u (label %.*s)", idx, (int) sizeof(ne.label), ne.label);
+    /* Escaped like procfs: a label is whatever the registering node (or
+     * a damaged row) wrote, and printed raw it could forge log lines. */
+    snprintf(out, sz, "%u (label %*pE)", idx, (int) strnlen(ne.label, sizeof(ne.label)), ne.label);
 }
 
 /* The fencer's log. The first sentence is the one suites grep for; the
@@ -493,9 +495,10 @@ static void cetrafs_node_log_fence(struct super_block *sb, u32 victim, const cha
     char who[96];
 
     cetrafs_node_who(sb, fencer, who, sizeof(who));
-    pr_info("fence: revoked stale node %u's lease (epoch %llu) while reclaiming %s -- victim row %u (label %.*s), "
+    pr_info("fence: revoked stale node %u's lease (epoch %llu) while reclaiming %s -- victim row %u (label %*pE), "
             "fenced by row %s, reason %s\n",
-            victim, (unsigned long long) epoch, what, victim, (int) CETRAFS_NODE_LABEL_LEN, victim_label, who,
+            victim, (unsigned long long) epoch, what, victim, (int) strnlen(victim_label, CETRAFS_NODE_LABEL_LEN),
+            victim_label, who,
             cetrafs_fence_reason_name(reason));
 }
 
@@ -997,7 +1000,7 @@ int cetrafs_node_self_fence_check(struct super_block *sb, u32 my_node_id, bool *
  * later phases), the row is REGISTERED with a bumped heartbeat, and
  * out_uuid carries this node's parsed 16-byte UUID (so callers like
  * fs.c don't need to re-parse get_stable_machine_uuid() themselves --
- * e.g. to derive a PR key for zonegroup.c's ZG claiming).
+ * the mount's peer checks and the heartbeat's renewal compare it).
  */
 /* TEST ONLY: just before the re-attach swap, bump this node's OWN
  * fence_epoch the way a concurrently-reclaiming peer would -- i.e. inject

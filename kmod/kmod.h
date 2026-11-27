@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#ifndef CETRAFS_KMOD_H
+#define CETRAFS_KMOD_H
 
 #include <linux/mm.h>
 #include <linux/workqueue.h>
@@ -1350,7 +1352,6 @@ void cetrafs_nslock_release_set(struct inode **inodes, int n);
 
 // file.c
 int cetrafs_inode_map_block(struct inode *inode, u64 iblock, bool create, u64 *out_lba);
-void cetrafs_free_inline_extents(struct inode *dir, const cetrafs_inode_t *raw);
 
 /* file.c: an inode's extent list, resolved at any depth. Evict holds one
  * ACROSS the inode-number arbitration: the list has to be proven
@@ -2317,3 +2318,5 @@ int cetrafs_proc_module_init(void);
 void cetrafs_proc_module_exit(void);
 int cetrafs_proc_mount_init(struct super_block *sb, struct cetrafs_proc_mount **out_pm);
 void cetrafs_proc_mount_exit(struct cetrafs_proc_mount *pm);
+
+#endif /* CETRAFS_KMOD_H */

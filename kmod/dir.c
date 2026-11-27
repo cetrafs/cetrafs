@@ -36,17 +36,19 @@ static int cetrafs_readdir(struct file *file, struct dir_context *dctx);
  * The dirent blocks themselves are ALREADY durable by the time any
  * namespace operation returns: cetrafs_journal_write_block() syncs the
  * target block under the namespace lock, because a peer must never be
- * able to see a directory this node has published but not written. What
- * is left is the directory's own inode record -- size, mtime and the
- * dirent_seq every peer's cache coherency depends on -- which ordinary
- * paths leave to write-back, plus a device cache flush so the whole lot
- * is on stable storage rather than merely handed to the device.
+ * able to see a directory this node has published but not written. The
+ * directory's own inode record -- size, mtime and the dirent_seq every
+ * peer's cache coherency depends on -- is ALSO already written: every
+ * mutation of a directory persists its record synchronously, and
+ * cetrafs_write_inode() drops a directory's dirt instead of writing it
+ * (a blind write there could re-publish a record a peer has since
+ * changed). What is left is a device cache flush, so the whole lot is on
+ * stable storage rather than merely handed to the device.
  *
- * sync_inode_metadata() rather than cetrafs_write_vfs_inode(): only the
- * VFS path clears the inode's dirty state, and a dirty inode is one
- * cetrafs_apply_raw_to_vfs_inode() refuses to refresh, so writing
- * the record directly here would quietly stop this directory accepting
- * cross-node refreshes. This avoids repeating a previous mistake.
+ * sync_inode_metadata() still runs, and writes nothing for a directory:
+ * it is what clears the VFS dirty state, and a dirty inode is one
+ * cetrafs_apply_raw_to_vfs_inode() refuses to refresh -- left dirty,
+ * this directory would quietly stop accepting cross-node refreshes.
  */
 static int cetrafs_dir_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
@@ -2405,8 +2407,7 @@ static int cetrafs_readdir(struct file *file, struct dir_context *dctx)
 
 /*
  * Create a regular file: allocate an inode, write its initial (empty)
- * record, add a dirent for it in 'dir'. rmdir lands in a later, dedicated
- * change.
+ * record, add a dirent for it in 'dir'.
  */
 /*
  * Owner and mode for a newly created inode, computed the way the VFS's
@@ -3441,7 +3442,7 @@ static int cetrafs_create(struct mnt_idmap *idmap, struct inode *dir, struct den
  * Create a subdirectory: allocate an inode and a single data block holding
  * '.'/'..', write the inode record with one inline extent pointing at that
  * block, then add a dirent for it in 'dir' (which also bumps dir's nlink,
- * via cetrafs_dir_add_entry()). rmdir lands in a later, dedicated change.
+ * via cetrafs_dir_add_entry()).
  */
 static struct dentry *cetrafs_mkdir_locked(struct mnt_idmap *idmap,
                                            struct inode *dir,
@@ -3619,10 +3620,10 @@ static struct dentry *cetrafs_mkdir(struct mnt_idmap *idmap, struct inode *dir, 
 }
 
 /*
- * Unlink a regular file: remove its dirent from 'dir', drop its link count,
- * and -- since there is no hardlink support yet, nlink
- * always hits 0 here -- free its data blocks and inode bit immediately.
- * rmdir lands in a later, dedicated change.
+ * Unlink a regular file: remove its dirent from 'dir' and drop its link
+ * count. Other names may remain (cetrafs_link()); when the count reaches
+ * 0, the data blocks and the inode number are freed at eviction
+ * (cetrafs_evict_inode()), once the last local reference goes.
  */
 /*
  * before this unlink can actually destroy data (nlink

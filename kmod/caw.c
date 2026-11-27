@@ -2301,15 +2301,15 @@ int cetrafs_cas_record_fd_seeded(struct super_block *sb,
  * mount right after node registration.
  *
  * Target: the padding tail of THIS node's own Node Registry row block --
- * a block this node exclusively owns, at a byte offset (256) well past
- * the 128-byte record, so the bytes touched are outside every checksum
+ * a block this node exclusively owns, at a byte offset (256) past the
+ * 144-byte record, so the bytes touched are outside every checksum
  * and carry no meaning whatsoever. Runs before the heartbeat starts, so
  * nothing else rewrites the block underneath it.
  *
  * Checks three things: a successful swap, a MISCOMPARE correctly
  * surfacing as -EBUSY (fed a deliberately wrong compare image), and a
- * clean restore. On a device without CAW this exercises the PR-mutex
- * fallback path instead -- which is exactly what runs on the loop-device
+ * clean restore. On a device without CAW this exercises the node-local
+ * mutex fallback path instead -- which is exactly what runs on the loop-device
  * test harness.
  */
 /* Through cetrafs_test_param(): it writes this node's row block at every

@@ -16,7 +16,7 @@
  *    ZGs do not have their own journals.
  *  - Dense bitmaps (global inode bitmap; per-BG data bitmaps).
  *  - Fixed-size dirents.
- *  - ext4-style extent tree (header + leaves/index, depth 0-2).
+ *  - ext4-style extent tree (header + leaves/index, depth 0-3).
  *  - Cross-node mutual exclusion is atomic COMPARE AND WRITE (caw.c); a
  *    device without it can only be mounted single-node (the mount gate
  *    enforces that). The earlier SCSI PR backend was removed.
@@ -794,15 +794,16 @@ typedef struct {
  * A slot is two consecutive blocks: this header, then one payload block
  * holding the post-image of target_lba. The payload is written and
  * synced FIRST and the header last, so a valid, correctly checksummed
- * header is itself the commit marker. Redo is a blind copy of the
- * payload onto target_lba: whether or not the real write landed, the
- * result is byte-identical, so there is no undo path.
+ * header is itself the commit marker. Redo copies the payload onto
+ * target_lba; there is no undo path.
  *
  * An entry is CONSUMED (header zeroed, synced) by its writer once the
- * target write is synced, so a surviving entry means its writer crashed
- * mid-operation.
+ * target write is synced. A surviving entry does NOT mean its writer
+ * crashed mid-operation: a held-back tree batch's entries stay live after
+ * the batch completed, until the next batch's first flush retires them
+ * (leafdefer.c, journal.c).
  *
- * That alone does NOT make redo safe. The old argument -- the writer
+ * Nor would a crash make redo safe. The old argument -- the writer
  * still held that operation's lock, so nobody else can have touched the
  * target -- is false under `nofilelock`, where extent leaves have no
  * cross-node lock at all. A dead node's entry replayed over a peer's
@@ -1071,8 +1072,9 @@ typedef struct {
  * When every path to a node fails, dm-multipath QUEUES the I/O rather
  * than failing it, and keeps queueing for no_path_retry x
  * polling_interval seconds before it gives up and returns -EIO. The
- * stock multipath-tools entry for an HPE 3PAR, as one concrete
- * example, is no_path_retry 18 at a 5 s poll -- 90 s. A node in
+ * stock multipath-tools entry for one widely deployed enterprise
+ * array, as a concrete example, is no_path_retry 18 at a 5 s poll --
+ * 90 s. A node in
  * that state cannot heartbeat either, because its heartbeat write is
  * queued behind the same dead paths.
  *
@@ -2380,13 +2382,6 @@ static inline int cetrafs_data_align_ok(u64 align_blocks, u64 bg_size_blocks)
     cetrafs_calc_bg_layout(bg_size_blocks, align_blocks, 0, 0, &cnt);
     return cnt > 0;
 }
-
-/* Convenience: absolute LBA of first BG region */
-static inline u64 cetrafs_first_bg_region_lba(const cetrafs_superblock_t *sb)
-{ return sb->bg_regions_start; }
-
-static inline u64 cetrafs_bg_region_lba(const cetrafs_block_group_t *bg)
-{ return bg->start_block; }
 
 /* ---- Extent helpers (ext4-compatible layout semantics) ---- */
 /* A file's logical blocks are addressed by cetrafs_extent_t.ee_block,

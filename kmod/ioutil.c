@@ -118,7 +118,9 @@ struct buffer_head *cetrafs_bread_retry(struct super_block *sb, sector_t block)
         usleep_range(50, 200);
     }
 
-    pr_err("block %llu unreadable after %d attempts\n", (unsigned long long) block, CETRAFS_BREAD_RETRIES);
+    /* Ratelimited: a dead path makes every reader land here at once. */
+    pr_err_ratelimited("block %llu unreadable after %d attempts\n", (unsigned long long) block,
+                       CETRAFS_BREAD_RETRIES);
     return NULL;
 }
 

@@ -2636,8 +2636,6 @@ printf 'int cetrafs_scrub_thing(struct super_block *sb)\n{\n    return cetrafs_i
 log "checking every data-block free names what keeps its verdict true at the act (class 14)"
 C14D_REG='__cetrafs_free_data_extent prim:the-bitmap-clear-for-a-free
 cetrafs_free_fetched_extents prim:evict-s
-cetrafs_free_inline_extents prim:evict-s
-cetrafs_free_leaf_array prim:of-free_inline_extents
 cetrafs_leaf_array_punch prim:fallocate-s-punch
 cetrafs_leaf_array_trim prim:truncate-s
 cetrafs_tree_free_meta prim:its-callers-are-listed
@@ -2672,7 +2670,7 @@ cetrafs_defrag_inode held:the-defrag-pin-on-the-whole-file-lock
 cetrafs_defrag_commit held:inside-cetrafs_defrag_inode-s-pin
 cetrafs_apply_pending_free queued:the-owner-applying-a-published-free
 cetrafs_zg_drain_one queued:drains-the-owner-s-queue'
-C14D_PRIMS='cetrafs_free_data_block cetrafs_free_data_extent cetrafs_free_data_extent_batched cetrafs_free_data_extent_unless_reserved cetrafs_apply_pending_free cetrafs_bitmap_free_bit cetrafs_bitmap_flip_range cetrafs_free_fetched_extents cetrafs_free_inline_extents cetrafs_free_leaf_array cetrafs_tree_free_meta cetrafs_tree_free_meta_except cetrafs_leaf_array_punch cetrafs_leaf_array_trim'
+C14D_PRIMS='cetrafs_free_data_block cetrafs_free_data_extent cetrafs_free_data_extent_batched cetrafs_free_data_extent_unless_reserved cetrafs_apply_pending_free cetrafs_bitmap_free_bit cetrafs_bitmap_flip_range cetrafs_free_fetched_extents cetrafs_tree_free_meta cetrafs_tree_free_meta_except cetrafs_leaf_array_punch cetrafs_leaf_array_trim'
 c14d_freers() { # <files...>: every function calling a free primitive (any name, not just cetrafs_*)
     local p
     for p in $C14D_PRIMS; do
@@ -2784,8 +2782,6 @@ alloc.c:cetrafs_foreign_free_leak_count:a forward declaration, not a call
 zonegroup.c:cetrafs_zg_drain_one:the pending-free drain, into cetrafs_apply_pending_free
 file.c:cetrafs_leaf_array_trim:only its do_free pass frees; see the do_free callers
 file.c:cetrafs_leaf_array_punch:only its do_free pass frees; see the do_free callers
-file.c:cetrafs_free_leaf_array:inside cetrafs_free_inline_extents
-file.c:cetrafs_free_inline_extents:no caller
 file.c:cetrafs_free_fetched_extents:evict, after the claim on a record already dead on the device (cetrafs_free_inode_begin())
 defrag.c:cetrafs_defrag_inode:the never-committed tail of its destination run
 lock.c:cetrafs_inode_drop_reservation:a reservation remainder, never written or referenced
@@ -2894,8 +2890,6 @@ alloc.c:cetrafs_free_data_extent:the primitive
 alloc.c:cetrafs_free_data_extent_batched:the primitive (batched) -- every batch is flushed by the function that filled it, inside its frees_begin bracket
 alloc.c:cetrafs_free_data_extent_unless_reserved:the primitive (the scrub'"'"'s)
 file.c:cetrafs_free_fetched_extents:primitive -- evict'"'"'s, whose record names the blocks until forget_tree
-file.c:cetrafs_free_inline_extents:primitive
-file.c:cetrafs_free_leaf_array:primitive
 file.c:cetrafs_leaf_array_punch:primitive -- its do_free callers are checked
 file.c:cetrafs_leaf_array_trim:primitive -- its do_free callers are checked
 file.c:cetrafs_tree_free_meta:primitive -- its callers are checked
@@ -2924,7 +2918,7 @@ free_callers() {
     for f in "$@"; do
         awk -v F="$(basename "$f")" '
             /^[a-z_][a-z0-9_ *]*\(/ && !/;$/ { if (fn != "" && hit && !beg) print F ":" fn; fn = $0; sub(/\(.*/, "", fn); n = split(fn, a, " "); fn = a[n]; sub(/^\*+/, "", fn); hit = 0; beg = 0 }
-            /(cetrafs_free_data_block|cetrafs_free_data_extent|cetrafs_free_data_extent_batched|cetrafs_free_data_extent_unless_reserved|cetrafs_tree_free_meta|cetrafs_tree_free_meta_except|cetrafs_free_fetched_extents|cetrafs_free_leaf_array|cetrafs_free_inline_extents|cetrafs_leaf_array_trim|cetrafs_leaf_array_punch)\(/ && !/^[a-z_]/ && !/^[[:space:]]*\*/ && !/^[[:space:]]*\/\*/ { hit = 1 }
+            /(cetrafs_free_data_block|cetrafs_free_data_extent|cetrafs_free_data_extent_batched|cetrafs_free_data_extent_unless_reserved|cetrafs_tree_free_meta|cetrafs_tree_free_meta_except|cetrafs_free_fetched_extents|cetrafs_leaf_array_trim|cetrafs_leaf_array_punch)\(/ && !/^[a-z_]/ && !/^[[:space:]]*\*/ && !/^[[:space:]]*\/\*/ { hit = 1 }
             /cetrafs_frees_begin\(/ && !/^[a-z_]/ { beg = 1 }
             END { if (fn != "" && hit && !beg) print F ":" fn }' "$f"
     done | sort -u
@@ -2944,7 +2938,7 @@ post_publish_frees() {
             /^[[:space:]]*\*/ || /^[[:space:]]*\/\*/ { next }
             /cetrafs_frees_begin\(/ && !/^[a-z_]/ { beg = 1 }
             /cetrafs_write_raw_inode[a-z_]*\(|cetrafs_write_vfs_inode\(/ && !/^[a-z_]/ { pub = 1 }
-            /(cetrafs_free_data_block|cetrafs_free_data_extent|cetrafs_free_data_extent_batched|cetrafs_tree_free_meta|cetrafs_tree_free_meta_except|cetrafs_free_leaf_array|cetrafs_free_inline_extents|cetrafs_leaf_array_trim|cetrafs_leaf_array_punch)\(/ && !/^[a-z_]/ && pub && !beg { print F ":" fn ":" FNR }' "$f"
+            /(cetrafs_free_data_block|cetrafs_free_data_extent|cetrafs_free_data_extent_batched|cetrafs_tree_free_meta|cetrafs_tree_free_meta_except|cetrafs_leaf_array_trim|cetrafs_leaf_array_punch)\(/ && !/^[a-z_]/ && pub && !beg { print F ":" fn ":" FNR }' "$f"
     done
 }
 # function:count:what covers them -- the count pins the sites, so a new
@@ -3124,7 +3118,6 @@ cetrafs_do_allocate writes:fallocate-plans-and-publishes-extents
 cetrafs_evict_inode frees:every-block-it-names
 cetrafs_fallocate writes:punch-and-collapse-rebuild-the-tree
 cetrafs_falloc_map_build writes:the-plan-the-publish-is-built-over
-cetrafs_free_inline_extents frees:a-directorys-blocks
 cetrafs_read_index_bh wraps:cetrafs_read_tree_bh
 cetrafs_read_leaf_bh wraps:cetrafs_read_tree_bh
 cetrafs_tree_append_inner writes:the-tree

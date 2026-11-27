@@ -44,8 +44,9 @@ cetrafs_test_param(flatten_prefetch_off, cetrafs_flatten_prefetch_off, bool, 064
 MODULE_PARM_DESC(flatten_prefetch_off, "TEST ONLY: a tree walk reads its extent blocks one at a time");
 
 /*
- * P12: the blocks a walk needs are read as ONE batch, whichever way the
- * walk reads them. A walk used to read each extent leaf in turn, one device
+ * P12: the blocks a walk needs are read as ONE batch, for every read
+ * policy but the scrub's: CETRAFS_TW_SCRUB and _SCRUB_FRESH still read
+ * each child in turn (cetrafs_tw_read() below). A walk used to read each extent leaf in turn, one device
  * round trip apiece, and only a TRUSTED walk at depth 2 had any read-ahead
  * (sb_breadahead, one index block at a time). An UNTRUSTED walk -- an evict
  * of a closed file, a scrub, a reporter whose file a peer has open -- had

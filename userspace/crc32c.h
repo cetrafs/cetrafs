@@ -2,6 +2,15 @@
 #ifndef CETRAFS_CRC32C_H
 #define CETRAFS_CRC32C_H
 
+/* Self-contained: everything used below, so the include order of the
+ * file that pulls this in does not matter. */
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "cetrafs.h"
+
 
 /* ---------- CRC32C (Castagnoli) ---------- */
 static const uint32_t crc32c_tab[256] = {

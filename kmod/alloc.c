@@ -4,16 +4,18 @@
  * inode bitmap, and per-BG data bitmaps. Replaces the old bitmap.h, which
  * referenced an sb_info design that no longer exists in this tree.
  *
- * No locking yet: callers must serialize their own calls (e.g. with the
- * parent directory's inode lock) until proper per-BG locking exists. Fine
- * for today's single-threaded self-test; revisit before anything in
- * a later change calls these concurrently.
+ * Concurrency: a per-BG data bitmap is written only by the node that owns
+ * the BG's Zone Group, and on that node allocators hold the node-local
+ * alloc mutex; the global inode bitmap is a contested record, claimed
+ * with a compare-and-write (the "global inode bitmap" section below).
+ * Within a node the buffer lock serialises every change to one bitmap
+ * block.
  *
  * The BG descriptor's cached cetrafs_block_group_t.free_data_blocks is kept
  * in sync here (see cetrafs_bg_adjust_free_blocks() below); the in-memory
  * free-inode count in cetrafs_sb_info is kept in sync via
  * cetrafs_sb_adjust_free_inodes() in fs.c. The owning ZG's own aggregate
- * (cetrafs_zone_group_t.free_data_blocks) is also kept in sync as of
+ * (cetrafs_zone_group_t.free_data_blocks) is also kept in sync,
  * via zonegroup.c's cetrafs_zg_adjust_free_blocks() --
  * cetrafs_bg_adjust_free_blocks() below rolls every BG-level delta up
  * into the owning ZG using the BG descriptor's own owner_zg field.
@@ -53,14 +55,6 @@ bool cetrafs_pf_force_foreign;
 cetrafs_test_param(pf_force_foreign, cetrafs_pf_force_foreign, bool, 0644);
 MODULE_PARM_DESC(pf_force_foreign, "test-only: route every block free through the foreign pending-free queue");
 
-/*
- * Scan a dense, byte-wise LSB-first bitmap (the same convention mkfs.c
- * writes) spanning 'nblocks' consecutive blocks starting at absolute LBA
- * 'bmap_lba', for the first clear bit among the first 'nbits' bits. On
- * success, sets that bit and writes the modified block back to disk.
- * Returns the bit index (>= 0), or a negative errno (-ENOSPC if none free,
- * -EIO on a read failure).
- */
 /* TEST ONLY: the old behaviour on both sides of audit 2026-11-14 A-3 --
  * a free that clears no bit still dirties its bitmap block, and a
  * hand-back leaves a dirty bitmap block in the cache
@@ -334,21 +328,16 @@ static int cetrafs_bitmap_find_run(struct super_block *sb, u64 bmap_lba, u64 nbl
 }
 
 /*
- * 'sync' matters: the global inode bitmap is shared cross-node (the
- * cluster mutex is the only thing closing that race, see
- * cetrafs_inode_bitmap_lock()'s own comment) -- the claim must be
- * physically durable on the real device *before* that mutex releases,
- * or the next claimant's own forced-fresh read could still see the old,
- * unclaimed bit. A per-BG data bitmap has no such requirement: only the
- * owning node ever touches it, so there is no peer whose read ordering
- * depends on this write's durability -- see cetrafs_alloc_data_block()'s
- * caller passing sync=false. Found via real two-node testing,
- * this was unconditionally sync_dirty_buffer()'d regardless
- * of caller, so a multi-block write paid for one *synchronous* real
- * device round trip per block just for bitmap bookkeeping that no other
- * node could ever race against -- directly reported as "still too
- * slow" even after fixing cetrafs_alloc_pick_bg()'s separate O(blocks x
- * zone_groups) bug.
+ * 'sync': write the changed bitmap block through to the device before
+ * returning. No caller passes true today. These helpers serve the per-BG
+ * DATA bitmaps, which only the owning node ever touches, so no peer's
+ * read ordering depends on the write's durability (see
+ * cetrafs_alloc_data_block()'s caller passing sync=false); a durability
+ * boundary flushes them in one batch (cetrafs_alloc_flush_bitmaps()).
+ * The global inode bitmap, the one a peer races for, does not come
+ * through here: it is claimed by compare-and-write (below). This used
+ * to sync every change, which cost a synchronous device round trip per
+ * allocated block for bookkeeping no other node could race against.
  */
 struct cetrafs_alloc_bit_ctx {
     struct super_block *sb;
@@ -378,6 +367,15 @@ static int cetrafs_alloc_bit_blk(u64 blk, struct buffer_head *bh, u64 off, u64 n
     return CETRAFS_BW_STOP;
 }
 
+/*
+ * Scan a dense, byte-wise LSB-first bitmap (the same convention mkfs.c
+ * writes) spanning 'nblocks' consecutive blocks starting at absolute LBA
+ * 'bmap_lba', for the first clear bit among the first 'nbits' bits. On
+ * success, sets that bit in the cached bitmap block (written back later
+ * unless 'sync').
+ * Returns the bit index (>= 0), or a negative errno (-ENOSPC if none free,
+ * -EIO on a read failure).
+ */
 static long cetrafs_bitmap_alloc_bit(struct super_block *sb, u64 bmap_lba, u64 nblocks, u64 nbits, bool sync)
 {
     struct cetrafs_alloc_bit_ctx c = {.sb = sb, .nbits = nbits, .sync = sync, .idx = -ENOSPC};
@@ -4848,7 +4846,11 @@ static int cetrafs_reconcile_locked(struct super_block *sb, u32 bg_id, s64 *out_
  * (a claim, a steal, the mount's re-attach): nothing allocates from it,
  * frees into it go to its queue, the drain and the scrub skip it -- all
  * of them ask cetrafs_sb_zg_owned_cached() -- so nothing accrues a delta
- * for it, and alloc_mutex, which every other recount holds against
+ * for it. That holds on a device with CAW only: without one (a volume
+ * only one node mounts) a free goes straight to the bitmap whatever
+ * the cache says (__cetrafs_free_data_extent()'s guard), and can accrue
+ * a delta for a group recounted here. alloc_mutex, which every other
+ * recount holds against
  * exactly those, would only stall this node's allocating writes for the
  * CAW's round trip (audit 2026-11-14 P3). Refused, as a programming
  * error, if the Zone Group IS cached.

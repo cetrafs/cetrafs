@@ -1601,10 +1601,10 @@ unsigned int *cetrafs_inode_tree_move_seq(struct inode *inode)
     return &CETRAFS_I(inode)->tree_move_seq;
 }
 
-/* Overlay AND claim: the caller is about to rebuild/publish the file
- * domain itself (truncate, fallocate, defrag), so the shadow's content
- * is folded into 'raw' and the pending flag cleared -- from here the
- * caller's own publish carries it. An error path that bails without
+/* Overlay AND claim: the caller is done with the shadow -- today only
+ * evict (cetrafs_evict_inode()), whose frees must see the extents the
+ * shadow holds -- so the shadow's content is folded into 'raw' and the
+ * pending flag cleared; from here the caller's own copy carries it. An error path that bails without
  * publishing leaves the folded extents unpublished: blocks allocated and
  * referenced by nothing durable, which is the leak-safe direction (the
  * scrub reclaims), never a double reference. */
@@ -3044,7 +3044,7 @@ MODULE_PARM_DESC(lock_open_no_promote, "TEST ONLY: a write-open under our own mo
 /* Clear the on-disk lock this node holds -- defined far below, next to
  * defrag_end which also uses it, but forward-declared here for the
  * explicit-lock close cleanup in cetrafs_lock_release(). */
-static int cetrafs_lock_clear_on_disk(struct inode *inode, bool stamp_stat);
+static int cetrafs_lock_clear_on_disk(struct inode *inode);
 /* Withdraw this node from read_open_nodes -- defined with the suspension
  * code below, used by the close path above it. */
 static void cetrafs_lock_presence_put(struct inode *inode);
@@ -3739,7 +3739,7 @@ reread:
             pr_warn(
                 "lock: ino=%llu read-only mount: reading past node %u's stale lock "
                 "WITHOUT replaying its journal -- its metadata may be unrepaired\n",
-                (unsigned long long) inode->i_ino, raw.lock_owner_node);
+                (unsigned long long) inode->i_ino, cetrafs_le32(raw.lock_owner_node));
         } else if (!(replayed_nodes & (1ULL << (cetrafs_le32(raw.lock_owner_node) % CETRAFS_MAX_READER_NODES))) ||
                    cetrafs_node_reattached_since_fence(sb, cetrafs_le32(raw.lock_owner_node))) {
             u32 owner = cetrafs_le32(raw.lock_owner_node);
@@ -3769,7 +3769,7 @@ reread:
         }
 
         pr_warn("lock: ino=%llu reclaiming a stale lock from node %u\n", (unsigned long long) inode->i_ino,
-                raw.lock_owner_node);
+                cetrafs_le32(raw.lock_owner_node));
         /* Record the verdict for the CAS below: the swap must be told
          * exactly whose claim it may displace. The local copy is edited
          * so this open sees the lock as free. A read-only open never
@@ -4169,7 +4169,7 @@ out_give_back:
      * it, and hand a clear that did not land to the heartbeat
      * (cetrafs_lock_retry_deferred()), as close does. lock_mutex has
      * been held since the claim, so no local opener relies on it. */
-    if (claimed && cetrafs_lock_clear_on_disk(inode, /*stamp_stat=*/false))
+    if (claimed && cetrafs_lock_clear_on_disk(inode))
         cetrafs_sb_flock_defer(sb, inode->i_ino, cetrafs_inode_get_generation(inode));
 
 out_pr_unlock:
@@ -4435,7 +4435,7 @@ static int cetrafs_lock_publish_and_clear(struct inode *inode, cetrafs_inode_t *
             return ret;
         } else if (cetrafs_le32(raw->lock_owner_node) != my_node_id) {
             pr_err("lock release: ino=%llu held by node %u, not us (%u) -- leaving as-is\n",
-                   (unsigned long long) inode->i_ino, raw->lock_owner_node, my_node_id);
+                   (unsigned long long) inode->i_ino, cetrafs_le32(raw->lock_owner_node), my_node_id);
         } else {
             /* Clear our lock -- the file sector was published above.
              * It only lands on a record still showing OUR claim, so
@@ -4499,7 +4499,7 @@ static void __cetrafs_lock_release(struct inode *inode, const struct cetrafs_clo
         /* The fd is going, so the holder goes with it; a clear that did
          * not land is the heartbeat's to finish
          * (cetrafs_lock_retry_deferred()), never dropped. */
-        if (cetrafs_lock_clear_on_disk(inode, /*stamp_stat=*/false))
+        if (cetrafs_lock_clear_on_disk(inode))
             cetrafs_sb_flock_defer(sb, inode->i_ino, cetrafs_inode_get_generation(inode));
         ci->explicit_lock_file = NULL;
     }
@@ -4722,7 +4722,7 @@ static void __cetrafs_lock_release(struct inode *inode, const struct cetrafs_clo
              * publish failed) or did not land is the heartbeat's: it
              * publishes first and clears after. */
             ci->explicit_lock_file = NULL;
-            if (retry || cetrafs_lock_clear_on_disk(inode, /*stamp_stat=*/false))
+            if (retry || cetrafs_lock_clear_on_disk(inode))
                 retry = retry ? retry : -EAGAIN;
         }
         if (!retry)
@@ -5054,7 +5054,7 @@ void cetrafs_lock_retry_deferred(struct super_block *sb)
                         ret = cetrafs_lock_publish_and_clear(inode, raw, false, &cleared);
                 }
                 if (!ret)
-                    ret = cetrafs_lock_clear_on_disk(inode, /*stamp_stat=*/false);
+                    ret = cetrafs_lock_clear_on_disk(inode);
                 if (!ret && published)
                     cetrafs_lock_settle_close(inode, true); /* the close's bit, after its publish */
                 if (ret)
@@ -5075,7 +5075,7 @@ void cetrafs_lock_retry_deferred(struct super_block *sb)
              * a suspended writer's close does not clear either. Clear
              * only: nothing was written under that claim. lock_mutex
              * keeps a resume out meanwhile. */
-            ret = cetrafs_lock_clear_on_disk(inode, /*stamp_stat=*/false);
+            ret = cetrafs_lock_clear_on_disk(inode);
             mutex_unlock(&ci->lock_mutex);
             if (ret)
                 cetrafs_sb_flock_defer(sb, pend[i].ino, pend[i].generation);
@@ -6125,7 +6125,8 @@ bool cetrafs_lock_identity_cache_trusted(struct inode *inode)
  * file in that case, so there's nothing left to protect.
  */
 /* Clear the on-disk lock we hold -- shared by the ordinary last-writer
- * close and defrag_end below. One atomic compare-and-swap: it only
+ * close and defrag_end below. Stats are not stamped here: they publish
+ * through the file-sector CAS (v0x0005). One atomic compare-and-swap: it only
  * clears a record that still shows OUR exclusive claim, so a lock that
  * was meanwhile reclaimed from us (stale-peer steal) is left alone
  * instead of being blindly stomped. Caller holds ci->lock_mutex. */
@@ -6135,12 +6136,10 @@ static bool cetrafs_flock_clear_fail_once;
 cetrafs_test_param(flock_clear_fail_once, cetrafs_flock_clear_fail_once, bool, 0644);
 MODULE_PARM_DESC(flock_clear_fail_once, "TEST ONLY: fail the next on-disk lock clear with -EIO");
 
-static int cetrafs_lock_clear_on_disk(struct inode *inode, bool stamp_stat)
+static int cetrafs_lock_clear_on_disk(struct inode *inode)
 {
     struct super_block *sb = inode->i_sb;
     struct cetrafs_lock_cas_ctx ctx = {.claim = false};
-
-    (void) stamp_stat; /* v0x0005: stats publish via the file-sector CAS, not this swap */
     cetrafs_inode_t raw;
     int ret;
 
@@ -6154,8 +6153,6 @@ static int cetrafs_lock_clear_on_disk(struct inode *inode, bool stamp_stat)
     if (!ret) {
         ctx.generation = cetrafs_inode_get_generation(inode);
         ret = cetrafs_lock_cas(inode, &ctx, &raw);
-        if (!ret && stamp_stat)
-            cetrafs_inode_stat_baseline_from_incore(inode);
     }
     if (ret < 0)
         pr_err("lock clear: ino=%llu failed: %d\n", (unsigned long long) inode->i_ino, ret);
@@ -7125,7 +7122,7 @@ static int cetrafs_lock_suspend(struct inode *inode, struct file *file)
         }
     }
 
-    ret = cetrafs_lock_clear_on_disk(inode, /*stamp_stat=*/false);
+    ret = cetrafs_lock_clear_on_disk(inode);
     if (ret) {
         /* Still locked, so nothing was handed over: undo the publish and
          * report, rather than leaving the record saying EXCLUSIVE while
@@ -7196,7 +7193,7 @@ static void cetrafs_lock_give_back(struct inode *inode, int (*give)(struct inode
 static int cetrafs_give_back_clear(struct inode *inode, void *arg)
 {
     (void) arg;
-    return cetrafs_lock_clear_on_disk(inode, /*stamp_stat=*/false);
+    return cetrafs_lock_clear_on_disk(inode);
 }
 
 /* TEST ONLY: the next resume's re-read of the record fails, as a device
@@ -7829,7 +7826,7 @@ static int cetrafs_lock_explicit_release(struct inode *inode, struct file *file)
          * this node's own LOCK_EX answered -ETXTBSY to itself for ever.
          * Failing, this fd still holds it: the orchestrator sees the
          * error, a LOCK_UN retries, and the close retries too. */
-        ret = cetrafs_lock_clear_on_disk(inode, /*stamp_stat=*/false);
+        ret = cetrafs_lock_clear_on_disk(inode);
         if (!ret)
             ci->explicit_lock_file = NULL;
     }
@@ -8247,7 +8244,7 @@ void cetrafs_lock_defrag_end(struct inode *inode)
             cetrafs_defrag_clear_fail_once = false; /* test-only */
             ret = -EIO;
         } else {
-            ret = cetrafs_lock_clear_on_disk(inode, /*stamp_stat=*/false);
+            ret = cetrafs_lock_clear_on_disk(inode);
         }
         if (ret) {
             pr_err("lock: ino=%llu defrag could not give the lock back (%d) -- queued for retry\n",

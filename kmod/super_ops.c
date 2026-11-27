@@ -595,6 +595,7 @@ static void cetrafs_evict_inode(struct inode *inode)
         cetrafs_inode_t raw;
         u64 verdict_file_seq;
         u32 my_node_id = CETRAFS_NODE_ID_NONE;
+        bool check_failed = false; /* logged where it happened, not as a read failure */
         int ret;
 
         /* The read that decides which blocks to hand back must not come
@@ -714,6 +715,7 @@ static void cetrafs_evict_inode(struct inode *inode)
                        "its inode number and data blocks allocated\n",
                        (unsigned long long) inode->i_ino, crc);
                 ret = crc;
+                check_failed = true;
             } else if (blocked || reader) {
                 pr_err(
                     "evict_inode: ino=%llu is still open on another node -- leaving its inode number and data "
@@ -887,22 +889,23 @@ static void cetrafs_evict_inode(struct inode *inode)
                 pr_warn("evict_inode: ino=%llu changed under the verdict -- freeing nothing\n",
                         (unsigned long long) inode->i_ino);
 skip_free:;
-        } else if (ret != -ETXTBSY && ret != -ESTALE && ret != -EBUSY && ret != -EUCLEAN && ret != -EROFS) {
-            /* -ETXTBSY/-ESTALE/-EBUSY/-EUCLEAN/-EROFS: refusals above that
-             * each log their own
-             * reason. Only a genuine read failure belongs here. */
+        } else if (!check_failed && ret != -ETXTBSY && ret != -ESTALE && ret != -EBUSY && ret != -EUCLEAN &&
+                   ret != -EROFS) {
+            /* -ETXTBSY/-ESTALE/-EBUSY/-EUCLEAN/-EROFS, and a foreign-user
+             * check that could not be asked: refusals above that each log
+             * their own reason. Only a genuine read failure belongs here. */
             pr_err(
                 "evict_inode: ino=%llu raw-inode read failed (%d), leaving its inode number and data blocks "
                 "allocated rather than leaking them untraceably\n",
                 (unsigned long long) inode->i_ino, ret);
         }
 
-        /* cetrafs_free_inline_extents()/cetrafs_free_data_block() above
+        /* cetrafs_free_fetched_extents()/cetrafs_free_data_block() above
          * only mark the freed block(s)' BG (and, via alloc.c's
          * owner_zg rollup, ZG) free_data_blocks dirty in memory
          * (batching, to avoid a sync per block) -- the other three
-         * places that can dirty these this way (dir.c's
-         * nslock.c's cetrafs_nslock_release(), lock.c's close-time flush, fs.c's
+         * places that can dirty these this way (nslock.c's
+         * cetrafs_nslock_release(), lock.c's close-time flush, fs.c's
          * unmount catch-all) each flush them themselves right after.
          * Eviction needs the same treatment: it runs *after*
          * the namespace lock's own release flush already returned (VFS

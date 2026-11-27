@@ -269,8 +269,10 @@ struct cetrafs_ext_list {
     u64 *rl;
 };
 
-/* Cap on how fragmented a file this collapser will take on: every file
- * the tree can hold (4 x 254 x 254). It was 65,536, declining the most
+/* Cap on how fragmented a file this collapser will take on: 4 x 254 x
+ * 254 = 258,064 extents, what a depth-2 tree holds. The tree itself goes
+ * to depth 3 (~65.5M extents), so a file more fragmented than this cap
+ * is declined and never defragmented here. It was 65,536, declining the most
  * fragmented files -- the ones that need it most (audit 2026-11-15
  * A-14) -- because each step rebuilt the whole tree; a step now patches
  * only what it touches (cetrafs_tree_patch()), and what is left per step

@@ -964,17 +964,17 @@ loff_t cetrafs_max_file_size_for(u64 data_blocks)
  * per-NODE now, so there is no per-ZG journal to replay at claim time
  * anymore. What remains is the ordering obligation on the stale-steal
  * branch: before claiming a ZG away from a stale node, that node's own
- * per-node journal is replayed (cetrafs_journal_replay_node(), under
- * this same cluster mutex) -- a surviving entry means it crashed
+ * per-node journal is replayed (cetrafs_journal_replay_node()) before
+ * the claim -- a surviving entry means it crashed
  * mid-operation, possibly mid-write of a metadata block in this very
  * ZG's data region, and that must be repaired before anyone builds on
  * those blocks. One-shot in practice: the dead node's journal flag goes
  * clean after the first successful replay, so stealing several of its
  * ZGs in a row pays for the scan once.
  *
- * Race safety of the claim itself: write-then-verify-readback under the
- * brief PR mutex, same as node.c's row claim -- only the node whose id
- * is confirmed present after the write ever sets *out_claimed.
+ * Race safety of the claim itself: one compare-and-write of the ZG
+ * record, as node.c's row claim -- only a swap that lands sets
+ * *out_claimed.
  */
 /*
  * Reconcile a Zone Group's free-space accounting against the bitmaps

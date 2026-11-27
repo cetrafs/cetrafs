@@ -35,12 +35,10 @@
 
 static unsigned int cetrafs_sb_releases_queued(struct super_block *sb);
 
-/* Forward decls for exported symbols to silence -Wmissing-prototypes */
-int cetrafs_init_fs_context(struct fs_context *fc);
+/* Used before their definitions further down (the resweep knob is a
+ * tentative definition; its value is set where it is defined). */
 static void cetrafs_sb_resweep_work(struct work_struct *w);
 static unsigned int cetrafs_own_claim_resweep_secs;
-void cetrafs_kill_sb(struct super_block *sb);
-bool cetrafs_free_sb_info(struct super_block *sb);
 /* TEST ONLY: the free-inode count runs before the layout walk, over a
  * first segment the size of the whole table, as before audit 2026-11-22
  * N-6 -- the control of tests/kernel/grow_inodes_mount_clean.sh. */
@@ -470,11 +468,9 @@ struct cetrafs_sb_info {
      * departure over it (audit 2026-11-14 B-6). */
     bool own_area_unsettled;
 
-    /* This node's own parsed UUID, cached alongside node_id -- needed
-     * again by heartbeat.c's periodic tick to derive
-     * a PR key when re-running zonegroup.c's claim pass, the same way
-     * fs.c's own one-time mount-path call already does with the local
-     * variable cetrafs_node_register() filled in. */
+    /* This node's own parsed UUID, cached alongside node_id: the
+     * mount's peer checks skip rows carrying it, and the heartbeat's
+     * renewal and fence check compare our row against it. */
     u8 node_uuid[CETRAFS_NODE_UUID_LEN];
 
     /* Periodic heartbeat renewal + stale ZG reclaim.
@@ -4683,7 +4679,7 @@ bool cetrafs_free_sb_info(struct super_block *sb)
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
     int flush_err = 0, r;
     u32 unreleased;
-    bool stopped = false, left_stopped;
+    bool stopped = false, left_stopped, unsettled_only = false;
 
     if (!sbi)
         return false;
@@ -4879,6 +4875,7 @@ departed:
     if (sbi->own_area_unsettled && !flush_err) {
         pr_err("%s: own journal area or claims left unsettled -- not announcing a clean departure\n", sb->s_id);
         flush_err = -EIO;
+        unsettled_only = true; /* already said why: not a flush failure */
     }
     unreleased = cetrafs_sb_releases_queued(sb);
     if (sbi->node_registered && !READ_ONCE(sbi->fenced) && !flush_err && unreleased) {
@@ -4892,9 +4889,12 @@ departed:
          * that miss our allocations. Left un-announced, the row goes
          * stale and peers reclaim it as a crashed node's -- fenced,
          * journal replayed -- which is what it is. */
-        pr_err("unmount: final flush failed (%d) -- not announcing a clean departure; row %u will go stale and "
-               "be reclaimed as a crashed node's\n",
-               flush_err, sbi->node_id);
+        if (unsettled_only)
+            pr_err("unmount: row %u will go stale and be reclaimed as a crashed node's\n", sbi->node_id);
+        else
+            pr_err("unmount: final flush failed (%d) -- not announcing a clean departure; row %u will go stale "
+                   "and be reclaimed as a crashed node's\n",
+                   flush_err, sbi->node_id);
     } else if (sbi->node_registered && !READ_ONCE(sbi->fenced)) {
         /* A fenced node writes NOTHING, its own row included -- peers
          * already treat it as dead, and the row is already stale from
@@ -5405,10 +5405,9 @@ int cetrafs_sb_get_node_id(struct super_block *sb, u32 *out)
     return 0;
 }
 
-/* This node's own parsed UUID, cached alongside node_id -- needed by
- * heartbeat.c's periodic tick to derive a PR key
- * when re-running zonegroup.c's claim pass outside the one-time
- * mount path, which already has it as a local variable. */
+/* This node's own parsed UUID, cached alongside node_id, for the paths
+ * outside the mount that compare a registry row against it (the
+ * heartbeat's renewal, the fence check). */
 int cetrafs_sb_get_node_uuid(struct super_block *sb, u8 out[CETRAFS_NODE_UUID_LEN])
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;

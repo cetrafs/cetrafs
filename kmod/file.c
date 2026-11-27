@@ -2966,38 +2966,8 @@ const struct address_space_operations cetrafs_aops = {
     .dirty_folio = block_dirty_folio,
 };
 
-/* Free every physical block listed in one leaf array (inline or external),
- * shared by cetrafs_free_inline_extents() below and by truncate's shrink
- * path's "drop the whole thing" case. */
-static void cetrafs_free_leaf_array(struct super_block *sb, const cetrafs_extent_t *arr, u16 entries)
-{
-    struct cetrafs_free_batch fb;
-    u16 i;
-
-    /* Whole-extent frees, not per-block: besides fewer bitmap RMWs, a
-     * free aimed at another node's ZG becomes ONE pending-free queue
-     * entry per extent instead of one per block, and the batch packs
-     * those entries into as few queue swaps as the queue takes -- see
-     * cetrafs_free_data_extent_batched(). */
-    cetrafs_free_batch_init(&fb);
-    for (i = 0; i < entries; i++) {
-        u64 phys = cetrafs_ee_pblk(&arr[i]);
-        u32 len = cetrafs_ee_len(&arr[i]);
-
-        cetrafs_free_data_extent_batched(sb, phys, len, &fb);
-    }
-    cetrafs_free_batch_flush(sb, &fb);
-}
-
 void cetrafs_tree_free_meta(struct inode *inode, const cetrafs_inode_t *raw);
 
-/*
- * Free every data block owned by a file's extent list -- inline (depth-0),
- * or spilled into one external leaf block (depth-1, freed too) -- shared by
- * unlink (nlink reaches 0) and rmdir. Despite the 'dir' parameter name
- * (kept for its two existing callers), this works on any inode's raw
- * record: only dir->i_sb is used.
- */
 /*
  * Free the data extents of an ALREADY-FETCHED list, then the tree's
  * own meta blocks.
@@ -3054,44 +3024,6 @@ void cetrafs_free_fetched_extents(struct inode *dir, const cetrafs_inode_t *raw,
     cetrafs_free_batch_flush(sb, &fb);
     if (cetrafs_le16(raw->eh.eh_depth) != 0)
         cetrafs_tree_free_meta(dir, raw);
-}
-
-void cetrafs_free_inline_extents(struct inode *dir, const cetrafs_inode_t *raw)
-{
-    struct super_block *sb = dir->i_sb;
-
-    if (cetrafs_le16(raw->eh.eh_depth) == 0) {
-        cetrafs_free_leaf_array(sb, raw->et.leaf,
-                                min_t(u16, cetrafs_le16(raw->eh.eh_entries), ARRAY_SIZE(raw->et.leaf)));
-        return;
-    }
-
-    /* An external tree: free every DATA extent, then every META block
-     * (leaves + interiors). A read error here leaks rather than corrupts
-     * (the best-effort posture the rest of evict_inode takes), logged. */
-    {
-        struct cetrafs_inode_extents ex;
-        int ret = cetrafs_inode_extents_get(dir, raw, &ex);
-
-        if (ret == 0) {
-            struct cetrafs_free_batch fb;
-            u32 i;
-
-            cetrafs_free_batch_init(&fb);
-            for (i = 0; i < ex.entries; i++) {
-                cetrafs_map_yield(i);
-                cetrafs_free_data_extent_batched(sb,
-                                                 cetrafs_ee_pblk(&ex.arr[i]),
-                                                 cetrafs_ee_len(&ex.arr[i]), &fb);
-            }
-            cetrafs_free_batch_flush(sb, &fb);
-            cetrafs_inode_extents_put(&ex);
-        } else {
-            pr_err("ino=%llu: could not read extent tree to free it (%d) -- data blocks leaked\n",
-                   (unsigned long long) dir->i_ino, ret);
-        }
-        cetrafs_tree_free_meta(dir, raw);
-    }
 }
 
 /*
@@ -4051,14 +3983,6 @@ static void cetrafs_idx_set(cetrafs_extent_idx_t *e, u64 block, u64 end, u64 lba
  * most four root entries, so an exact range there saves four reads
  * against a per-leaf win of dozens. Not worth the exposure: roots are
  * always UNKNOWN. */
-/* The end of [iblock, iblock + count) for a range bound. 48-bit blocks
- * plus a 31-bit length cannot wrap a u64; a range too wide for a span is
- * written unknown by cetrafs_ei_set_range(). */
-static u64 cetrafs_idx_end(u64 iblock, u32 count)
-{
-    return iblock + count;
-}
-
 /* Does this child possibly hold 'iblock'? Unknown range => yes. */
 /* Test-only: ignore the range bound, restoring the pre-0x0007 walk that
  * read every child until it hit. The negative control for the
@@ -5733,8 +5657,9 @@ static int cetrafs_tpath_cover(struct inode *inode, struct cetrafs_tpath *p, u64
     if (!ibh)
         return 0;
     e = (cetrafs_extent_idx_t *) (ibh->b_data + sizeof(cetrafs_extent_hdr_t)) + p->slot[0];
-    if (cetrafs_idx_may_hold(e, iblock) && cetrafs_idx_may_hold(e, iblock + count - 1) &&
-        cetrafs_idx_end(iblock, count))
+    /* Both ends inside the entry's range (or the range unknown): it
+     * already covers the new extent. */
+    if (cetrafs_idx_may_hold(e, iblock) && cetrafs_idx_may_hold(e, iblock + count - 1))
         return 0;
     prev = cetrafs_bh_begin_update_crc(ibh);
     cetrafs_ei_set_range(e, cetrafs_ei_lo(e), 0);
@@ -8254,7 +8179,8 @@ static int __cetrafs_truncate_shrink(struct inode *inode, loff_t new_size)
      * (one more entry). Sized exactly old_n, cetrafs_leaf_array_punch()'s
      * dry run would see count+1 > max and refuse with -ENOSPC, freeing
      * NOTHING -- the punched blocks then leak (bitmap set, no extent).
-     * The split write also needs the room. (new_flat gets the same +2.) */
+     * The split write also needs the room. new_flat needs no slack here:
+     * trimming to the kept set never splits an extent. */
     old_flat = kvmalloc_array(old_n + 2, sizeof(*old_flat), GFP_NOFS);
     if (!old_flat) {
         cetrafs_inode_extents_put(&ex);
@@ -9503,7 +9429,12 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
         return -ENOMEM;
 
     /* Punch frees extents and ALLOCATE creates preallocated ones; both
-     * rewrite the map under whatever a walk last resolved. */
+     * rewrite the map under whatever a walk last resolved. This drop is
+     * taken before the locks below, so a walk in between can fill the
+     * cache again: it is a hint only. What keeps a stale entry from being
+     * used is the cache's key -- file_seq, depth, entry and block counts
+     * (cetrafs_ext_key_matches()); tests/kernel/ext_cache_punch_refill.sh
+     * runs a punch with drops disabled to check the key alone catches it. */
     cetrafs_inode_ext_cache_drop(inode);
 
     if (offset < 0 || len <= 0) {
