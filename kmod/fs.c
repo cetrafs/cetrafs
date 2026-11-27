@@ -3305,8 +3305,16 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
     /* The ON-DISK record size, not sizeof(): the in-core struct omits
      * the file sector's zero tail (cetrafs.h), so sizeof() is smaller
      * than what a record occupies on the device. */
-    if (le32_to_cpu(ondisk->inode_size) < CETRAFS_INODE_ONDISK_SIZE) {
-        pr_err("inode_size %u < expected %u\n", le32_to_cpu(ondisk->inode_size), CETRAFS_INODE_ONDISK_SIZE);
+    /* Exactly: records are one per block at a fixed layout, and fsck
+     * refuses any other value -- a volume fsck rejects must not mount. */
+    if (le32_to_cpu(ondisk->inode_size) != CETRAFS_INODE_ONDISK_SIZE) {
+        pr_err("inode_size %u != expected %u\n", le32_to_cpu(ondisk->inode_size), CETRAFS_INODE_ONDISK_SIZE);
+        brelse(bh);
+        return -EINVAL;
+    }
+    if (le64_to_cpu(ondisk->root_ino) != CETRAFS_ROOT_INO) {
+        pr_err("root_ino %llu: the root directory is inode %llu in this format\n",
+               (unsigned long long) le64_to_cpu(ondisk->root_ino), (unsigned long long) CETRAFS_ROOT_INO);
         brelse(bh);
         return -EINVAL;
     }

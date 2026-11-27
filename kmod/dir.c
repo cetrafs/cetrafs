@@ -3309,7 +3309,7 @@ int cetrafs_ns_reconcile_counted(struct super_block *sb, u64 ino, u64 generation
      * fsck -r to put in lost+found. The names are counted across the
      * volume, which only an empty directory taken over from a stopped
      * holder pays. */
-    if (tally.slots == 2 && !tally.subdirs && ino != 1 /* the root */ && !READ_ONCE(cetrafs_born_unlocked)) {
+    if (tally.slots == 2 && !tally.subdirs && ino != CETRAFS_ROOT_INO && !READ_ONCE(cetrafs_born_unlocked)) {
         u32 names = 0;
 
         ret = cetrafs_ns_count_names(sb, &ino, 1, &names);

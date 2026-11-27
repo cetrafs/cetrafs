@@ -96,5 +96,7 @@ log "the fields a reader trusts blindly"
 expect_caught "wrong sb_bytes"                   "sb_bytes"                                 sb_bytes 123
 expect_caught "wrong inode_size"                 "inode_size|layout"                        inode_size 99
 expect_caught "root_ino out of range"            "root_ino|inode|range"                     root_ino 999999
+expect_caught "root_ino not the format's root"     "root_ino"                                 root_ino 2
+expect_caught "no per-sector CAS stamps"         "CAS stamps"                               features_incompat 11
 
 ct_exit

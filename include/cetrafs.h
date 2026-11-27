@@ -467,6 +467,11 @@ typedef struct {
     u8  reserved[80];
 } CETRA_PACKED cetrafs_superblock_t;
 
+/* The root directory is inode 1: mkfs puts it there, and the kernel
+ * and fsck rely on it in more than one place. root_ino must say 1 --
+ * mount and fsck refuse anything else rather than half-honour it. */
+#define CETRAFS_ROOT_INO 1ULL
+
 /*
  * The superblock's whole structure, checksum included, must stay inside
  * ONE sector. That is what lets a grow publish its new table offsets

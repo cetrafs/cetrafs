@@ -640,6 +640,17 @@ int main(int argc, char **argv)
             ", incompat 0x%" PRIx64 ") -- use the growfs.cetra of the build that set them",
             dev, (uint64_t) cetrafs_le64(sb.features_compat), (uint64_t) cetrafs_le64(sb.features_ro_compat),
             (uint64_t) cetrafs_le64(sb.features_incompat));
+    /* What the mount refuses, a grow does not build on (audit N-209). */
+    if (!(cetrafs_le64(sb.features_incompat) & CETRAFS_FEAT_INCOMPAT_CAS_STAMP))
+        die("%s: made without per-sector CAS stamps (INCOMPAT 0x%llx) -- it will not mount; reformat it", dev,
+            (unsigned long long) CETRAFS_FEAT_INCOMPAT_CAS_STAMP);
+    if (!cetrafs_le32(sb.block_group_count) || cetrafs_le32(sb.block_group_count) > CETRAFS_MAX_BLOCK_GROUPS)
+        die("%s: block_group_count %u (1..%u) -- it will not mount", dev, cetrafs_le32(sb.block_group_count),
+            CETRAFS_MAX_BLOCK_GROUPS);
+    if (cetrafs_le32(sb.inode_size) != CETRAFS_INODE_ONDISK_SIZE || cetrafs_le64(sb.root_ino) != CETRAFS_ROOT_INO)
+        die("%s: inode_size %u / root_ino %" PRIu64 " are not this format's (%u / %llu) -- it will not mount", dev,
+            cetrafs_le32(sb.inode_size), (uint64_t) cetrafs_le64(sb.root_ino), (unsigned) CETRAFS_INODE_ONDISK_SIZE,
+            (unsigned long long) CETRAFS_ROOT_INO);
     /* Room this build does not follow (A-13): a grow would lay its
      * new groups out over the Zone Groups it cannot see. */
     if (cetrafs_sb_zg_chained(&sb))

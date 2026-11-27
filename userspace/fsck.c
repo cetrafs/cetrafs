@@ -23,7 +23,6 @@
 #include "devutil.h"
 #include "extwalk.h"
 
-#define CETRAFS_ROOT_INO 1ULL
 
 /*
  * Exit codes, because these are what a deployment script branches on:
@@ -4021,6 +4020,14 @@ int main(int argc, char **argv)
                 (uint64_t) (cetrafs_le64(sb.features_incompat) & ~CETRAFS_KNOWN_INCOMPAT));
         return 1;
     }
+    /* The mount refuses a volume made without per-sector CAS stamps
+     * (cetrafs.h, CETRAFS_FEAT_INCOMPAT_CAS_STAMP); so does fsck. */
+    if (!(cetrafs_le64(sb.features_incompat) & CETRAFS_FEAT_INCOMPAT_CAS_STAMP)) {
+        fprintf(stderr, "ERR: this volume was made without per-sector CAS stamps (INCOMPAT 0x%llx) -- it will not "
+                        "mount; reformat it with this release's mkfs.cetra\n",
+                (unsigned long long) CETRAFS_FEAT_INCOMPAT_CAS_STAMP);
+        return 1;
+    }
     if (cetrafs_le64(sb.features_ro_compat) & ~CETRAFS_KNOWN_RO_COMPAT)
         fprintf(stderr,
                 "WARN: unsupported RO_COMPAT feature bits 0x%" PRIx64 " -- this volume mounts read-only only\n",
@@ -4057,8 +4064,9 @@ int main(int argc, char **argv)
                     CETRAFS_MAX_ZONE_GROUPS);
             return 1;
         }
-        if (!bgs) {
-            fprintf(stderr, "ERR: block_group_count 0 -- it will not mount\n");
+        if (!bgs || bgs > CETRAFS_MAX_BLOCK_GROUPS) {
+            fprintf(stderr, "ERR: block_group_count %" PRIu64 " (1..%u) -- it will not mount\n", bgs,
+                    CETRAFS_MAX_BLOCK_GROUPS);
             return 1;
         }
         if (bgsz < 64 || bgsz > CETRAFS_MAX_BG_SIZE_BLOCKS) {
@@ -4279,9 +4287,9 @@ int main(int argc, char **argv)
                     (size_t) CETRAFS_INODE_ONDISK_SIZE);
             return 1;
         }
-        if (cetrafs_le64(sb.root_ino) == 0 || cetrafs_le64(sb.root_ino) > cetrafs_le32(sb.inodes_count)) {
-            fprintf(stderr, "ERR: layout: root_ino %" PRIu64 " is outside the inode table (1..%u)\n",
-                    (uint64_t) cetrafs_le64(sb.root_ino), cetrafs_le32(sb.inodes_count));
+        if (cetrafs_le64(sb.root_ino) != CETRAFS_ROOT_INO) {
+            fprintf(stderr, "ERR: layout: root_ino %" PRIu64 " -- the root directory is inode %llu in this format\n",
+                    (uint64_t) cetrafs_le64(sb.root_ino), (unsigned long long) CETRAFS_ROOT_INO);
             return 1;
         }
         const uint64_t ibmap_bits = cetrafs_le64(sb.inode_bmap_blocks) * CETRAFS_BMAP_BLOCK_BITS;

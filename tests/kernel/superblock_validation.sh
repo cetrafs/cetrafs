@@ -150,11 +150,15 @@ check_why() {
 }
 check_why pending_free_blocks_per_zg 513 "mkfs writes at most 512"
 check_why inode_bmap_blocks 2 "inodes need exactly 1"
+# Exactly what mkfs writes, as fsck requires (audit N-209, N-106): a
+# larger inode_size and any root other than inode 1 used to mount.
+check_why inode_size 4096 "inode_size 4096 != expected"
+check_why root_ino 2 "the root directory is inode 1"
 if mount -t cetrafs "$DEV" "$MNT" 2>/dev/null; then
     umount "$MNT"
-    pass "control: both restored, the volume mounts"
+    pass "control: all restored, the volume mounts"
 else
-    fail "control: the volume does not mount with both fields restored"
+    fail "control: the volume does not mount with the fields restored"
 fi
 
 # A journal under 8 slots: an inode's held-back tree blocks are written at

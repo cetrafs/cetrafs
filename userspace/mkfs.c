@@ -32,7 +32,6 @@
 #include "crc32c.h"
 #include "devutil.h"
 
-#define CETRAFS_ROOT_INO 1ULL
 
 /* ---------- compile-time guards ---------- */
 #define STATIC_ASSERT(COND, MSG) _Static_assert(COND, MSG)
