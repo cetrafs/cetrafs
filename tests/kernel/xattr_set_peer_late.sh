@@ -22,6 +22,10 @@
 #     publish (xattr_pre_publish_stall_ms): new block, replace, and
 #     removal of the last attribute are each refused, nothing changed.
 #
+#  4. a swap refused inside (3's replace) writes nothing: no record
+#     write is counted for it (audit N-129: the refusal used to write the
+#     unchanged image back).
+#
 # DISCRIMINATION (2026-11-11, the second check removed): 1 succeeds.
 # xattr_swap_unguarded=1 (no ask inside the swap, the block edited in
 # place): every case of 3 goes ahead.
@@ -49,9 +53,11 @@ rx() { python3 -c 'import os, sys; os.removexattr(sys.argv[1], "user.k")' "$1"; 
 # removexattr) held past its first check -- or, with
 # xattr_pre_publish_stall_ms, past its second; with peer=1 a live node 1
 # opens the file meanwhile. Sets RC.
+rw() { sed -n 's/^record_writes: //p' "$(ct_procdir "$DEV")/info"; }
 held() {
-    local ino p knob="${4:-xattr_set_stall_ms}"
+    local ino p knob="${4:-xattr_set_stall_ms}" rw0
     ino="$(stat -c %i "$1")"
+    rw0="$(rw)"
     ct_param_set "$knob" 1500
     if [ "$2" = - ]; then rx "$1" 2>/dev/null & else sx "$1" "$2" 2>/dev/null & fi
     p=$!
@@ -62,6 +68,7 @@ held() {
     fi
     RC=0
     wait "$p" || RC=$?
+    RWD=$(($(rw) - rw0))
     LEFT="$(cat "/sys/module/cetrafs/parameters/$knob")"
     ct_param_set "$knob" 0
     if [ "$3" = 1 ]; then
@@ -100,6 +107,7 @@ late() {
     held "$MNT/${t}r" new 1 xattr_pre_publish_stall_ms
     [ "$LEFT" = 0 ] || { fail "setup: the pre-publish stall was not reached ($t replace)"; ct_exit; }
     R3="$R3 replace=$RC/$(gx "$MNT/${t}r")"
+    RW3="$RWD"
     : >"$MNT/${t}d"
     sx "$MNT/${t}d" old
     held "$MNT/${t}d" - 1 xattr_pre_publish_stall_ms
@@ -113,7 +121,9 @@ if [ -w /sys/module/cetrafs/parameters/xattr_pre_publish_stall_ms ]; then
     C3="$R3"
     log "3 control (no ask inside the swap): $C3"
     late f
-    log "3: $R3"
+    log "3: $R3 (record writes during the refused replace: $RW3)"
+    [ "$RW3" = 0 ] && pass "4: the refused swap wrote no record" ||
+        fail "4: the refused replace counted $RW3 record write(s) -- the refusal still wrote the record"
     case "$R3" in
     "new=0/"* | *" replace=0/"* | *" remove=0/"*) fail "3: a publish went ahead under a peer's open ($R3)" ;;
     *)

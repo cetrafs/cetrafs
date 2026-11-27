@@ -1978,6 +1978,8 @@ int cetrafs_inode_ns_cas(struct super_block *sb,
                          const cetrafs_inode_t *seed,
                          void (*apply)(cetrafs_inode_t *rec, void *arg),
                          void *arg);
+int cetrafs_inode_ns_cas_or_skip(struct super_block *sb, u64 ino, u64 generation, const cetrafs_inode_t *seed,
+                                 int (*apply)(cetrafs_inode_t *rec, void *arg), void *arg);
 /* *landed (may be NULL) is set when the swap reached the device or may
  * have (a refused flush after it, a swap whose outcome is unknown): with
  * an error, the caller must then free nothing the new record names

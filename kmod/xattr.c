@@ -486,20 +486,19 @@ struct cetrafs_xattr_ns_publish {
     int refused; /* 0, -ETXTBSY or -ESTALE: per attempt */
 };
 
-static void cetrafs_ns_apply_xattr_guarded(cetrafs_inode_t *rec, void *arg)
+static int cetrafs_ns_apply_xattr_guarded(cetrafs_inode_t *rec, void *arg)
 {
     struct cetrafs_xattr_ns_publish *p = arg;
 
     p->refused = 0;
-    if (cetrafs_xattr_guard_refuses(p->g, rec)) {
+    if (cetrafs_xattr_guard_refuses(p->g, rec))
         p->refused = -ETXTBSY;
-        return;
-    }
-    if (rec->xattr_block != p->expect_block) {
+    else if (rec->xattr_block != p->expect_block)
         p->refused = -ESTALE;
-        return;
-    }
+    if (p->refused)
+        return p->refused; /* refused: the swap writes nothing (audit N-129) */
     cetrafs_ns_apply_xattr(rec, &p->u);
+    return 0;
 }
 
 /* Publish xattr_block = 'lba' (0: none) over 'expect', guarded. */
@@ -515,8 +514,8 @@ static int cetrafs_xattr_publish(struct inode *inode, cetrafs_inode_t *raw, stru
     };
     int ret;
 
-    ret = cetrafs_inode_ns_cas(sb, inode->i_ino, cetrafs_le64(raw->generation), raw, cetrafs_ns_apply_xattr_guarded,
-                               &p);
+    ret = cetrafs_inode_ns_cas_or_skip(sb, inode->i_ino, cetrafs_le64(raw->generation), raw,
+                                       cetrafs_ns_apply_xattr_guarded, &p);
     if (!ret && p.refused) {
         if (p.refused == -ETXTBSY)
             pr_info_ratelimited("setxattr: ino=%llu: a peer opened the file during the change -- refused, "

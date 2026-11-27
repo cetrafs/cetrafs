@@ -708,7 +708,11 @@ void cetrafs_invalidate_raw_inode(struct super_block *sb, u64 ino)
 struct cetrafs_ns_cas_ctx {
     u64 generation;
     void (*apply)(cetrafs_inode_t *rec, void *arg);
+    /* Or one that may decline: nonzero writes nothing (the swap answers
+     * 0 with nothing landed, and no record write is counted). */
+    int (*apply_or_skip)(cetrafs_inode_t *rec, void *arg);
     void *arg;
+    bool skipped; /* out: the last pass declined */
 };
 
 /*
@@ -753,7 +757,15 @@ static int cetrafs_ns_cas_mutate(void *image, unsigned int len, void *priv)
     if (cetrafs_le64(rec.generation) != ctx->generation)
         return -ESTALE; /* the number was reused for a different file */
 
-    ctx->apply(&rec, ctx->arg);
+    ctx->skipped = false;
+    if (ctx->apply_or_skip) {
+        if (ctx->apply_or_skip(&rec, ctx->arg)) {
+            ctx->skipped = true;
+            return 1; /* declined: nothing to write */
+        }
+    } else {
+        ctx->apply(&rec, ctx->arg);
+    }
 
     cetrafs_inode_stamp_crc_ns(&rec);
     memcpy(image, &rec, CETRAFS_INODE_NS_BYTES);
@@ -767,6 +779,9 @@ static int cetrafs_ns_cas_mutate(void *image, unsigned int len, void *priv)
  * current image -- "nlink = nlink - 1", never "nlink = my precomputed
  * value". 'seed' is the caller's own fresh read (or NULL to read inside).
  */
+static int __cetrafs_inode_ns_cas(struct super_block *sb, u64 ino, const cetrafs_inode_t *seed,
+                                  struct cetrafs_ns_cas_ctx *pctx);
+
 int cetrafs_inode_ns_cas(struct super_block *sb,
                          u64 ino,
                          u64 generation,
@@ -775,6 +790,30 @@ int cetrafs_inode_ns_cas(struct super_block *sb,
                          void *arg)
 {
     struct cetrafs_ns_cas_ctx ctx = {.generation = generation, .apply = apply, .arg = arg};
+
+    return __cetrafs_inode_ns_cas(sb, ino, seed, &ctx);
+}
+
+/* The same, for an update the live image can refuse: 'apply' returning
+ * nonzero leaves the sector as it is and no write is sent. A refusal used
+ * to be an identical image written back with a fresh checksum -- a full
+ * swap for nothing (audit N-129). */
+int cetrafs_inode_ns_cas_or_skip(struct super_block *sb,
+                                 u64 ino,
+                                 u64 generation,
+                                 const cetrafs_inode_t *seed,
+                                 int (*apply)(cetrafs_inode_t *rec, void *arg),
+                                 void *arg)
+{
+    struct cetrafs_ns_cas_ctx ctx = {.generation = generation, .apply_or_skip = apply, .arg = arg};
+
+    return __cetrafs_inode_ns_cas(sb, ino, seed, &ctx);
+}
+
+static int __cetrafs_inode_ns_cas(struct super_block *sb, u64 ino, const cetrafs_inode_t *seed,
+                                  struct cetrafs_ns_cas_ctx *pctx)
+{
+    struct cetrafs_ns_cas_ctx ctx = *pctx;
     u64 lba = cetrafs_inode_lba(sb, ino);
 
     if (!lba)
@@ -801,7 +840,7 @@ int cetrafs_inode_ns_cas(struct super_block *sb,
         int ret =
             cetrafs_cas_record_seeded(sb, lba, seed, seed ? CETRAFS_INODE_NS_BYTES : 0, cetrafs_ns_cas_mutate, &ctx);
 
-        if (ret == 0)
+        if (ret == 0 && !ctx.skipped)
             cetrafs_record_write_counted();
         return ret;
     }
