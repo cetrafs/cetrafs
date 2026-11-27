@@ -1266,8 +1266,14 @@ static void scrub_reclaim_orphan_inodes(struct cetrafs_scrub *s)
              */
             if (from == my_node_id || cetrafs_node_is_stale(sb, from, &stale) || !stale)
                 continue;
+            /* Not waiting for a replay claim another node holds, nor for
+             * a local replay of the same area: either can run for several
+             * stale windows, and the scrub held the unmount's drain for
+             * all of it (audit N-148). -EEXIST skips this number for the
+             * cycle, as any other refusal does; the next cycle asks
+             * again. */
             if (cetrafs_node_fence_peer(sb, from, "an unfinished inode free") ||
-                cetrafs_journal_replay_node(sb, from, /*wait_for_claim=*/true))
+                cetrafs_journal_replay_node(sb, from, /*wait_for_claim=*/false))
                 continue;
             cetrafs_invalidate_raw_inode(sb, ino);
             if (cetrafs_read_raw_inode(sb, ino, &raw) != 0 || cetrafs_le32(raw.nlink) != 0 ||
