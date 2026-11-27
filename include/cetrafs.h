@@ -1986,13 +1986,18 @@ static inline int cetrafs_blk_struct_ok(const void *blk, u32 magic)
 
             if (len > CETRAFS_FILENAME_MAX)
                 return 0;
+#ifdef __KERNEL__
             /* A live entry's name is what a directory operation wrote:
              * one byte at least, and no '/' or NUL -- the VFS refuses
              * either in readdir with -EIO, every time, so one such
-             * entry made the whole directory unlistable. */
+             * entry made the whole directory unlistable. Kernel only:
+             * fsck checks each name itself and reports (and repairs)
+             * the one entry, where refusing the block here would lose
+             * every good name beside it (fsck_dir_names.sh). */
             if (cetrafs_le64(de[i].inode) &&
                 (!len || memchr(de[i].name, '/', len) || memchr(de[i].name, '\0', len)))
                 return 0;
+#endif
         }
         return 1;
     }

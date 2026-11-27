@@ -19,7 +19,8 @@
 # DISCRIMINATION (measured on the old fsck): A, B and C are called clean.
 # D and E: with the header checks dropped from cetrafs_blk_struct_ok(),
 # fsck calls both clean and the kernel reads the file. F and G: with the
-# name checks dropped, fsck calls both clean and the block reaches the VFS.
+# kernel's name check dropped, the block reaches the VFS (fsck's own
+# per-entry name check is fsck_dir_names.sh's, with its own control).
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -106,7 +107,8 @@ kread "E (leaf eh_depth 1)"
 
 # F, G: a live dirent with an empty name, or a '/' in it (audit N-107).
 # The VFS refuses either in readdir with -EIO on every call; the block
-# is now refused where it is read, and fsck says why.
+# is now refused where the kernel reads it; fsck names the one entry
+# (fsck_dir_names.sh).
 kls() { # <label>: listing d must be refused at the read, not by the VFS
     local mark
     mark="$(dmesg_mark)"
@@ -118,11 +120,11 @@ kls() { # <label>: listing d must be refused at the read, not by the VFS
 }
 build
 "$CORRUPT" "$IMG" namelen "$DINO" victim 0 >/dev/null || { fail "setup: could not poison the dirent"; ct_exit; }
-check "F (empty name)" "impossible name length"
+check "F (empty name)" "with an empty name"
 kls "F (empty name)"
 
 build
 "$CORRUPT" "$IMG" namebyte "$DINO" victim 47 >/dev/null || { fail "setup: could not poison the dirent"; ct_exit; }
-check "G ('/' in a name)" "impossible name length"
+check "G ('/' in a name)" "with a name containing '/'"
 kls "G ('/' in a name)"
 ct_exit
