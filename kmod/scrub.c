@@ -93,6 +93,16 @@
 #include <linux/workqueue.h>
 #include "kmod.h"
 
+/* TEST ONLY: the scrub's next N frees fail -EIO; _error_continues goes on
+ * to the next run, as before audit 2026-11-22 N-247 --
+ * tests/kernel/scrub_free_error_stops.sh. */
+static unsigned int cetrafs_scrub_free_fail;
+cetrafs_test_param(scrub_free_fail, cetrafs_scrub_free_fail, uint, 0644);
+MODULE_PARM_DESC(scrub_free_fail, "TEST ONLY: the scrub's next N frees fail -EIO");
+static bool cetrafs_scrub_free_error_continues;
+cetrafs_test_param(scrub_free_error_continues, cetrafs_scrub_free_error_continues, bool, 0644);
+MODULE_PARM_DESC(scrub_free_error_continues, "TEST ONLY: a scrub free that fails goes on to the next run");
+
 static bool cetrafs_scrub_enabled = true;
 module_param_named(scrub, cetrafs_scrub_enabled, bool, 0644);
 MODULE_PARM_DESC(scrub, "automatic background reclaim of leaked data blocks (default on)");
@@ -905,9 +915,14 @@ static int scrub_free_confirmed(struct cetrafs_scrub *s, struct scrub_bg *b, u64
                     WRITE_ONCE(cetrafs_pf_force_foreign, true); /* TEST ONLY */
                 if (late == 3 && !cetrafs_sb_drain_bg(sb, b->bg_id))
                     late = 0; /* TEST ONLY: a trim holds a run; not staged */
-                ret = cetrafs_free_data_extent_unless_reserved(sb, b->data_start + bit, got_run, b->resv_seq,
-                                                               cetrafs_scrub_ignore_alloc_seq ? NULL : &b->alloc_seq,
-                                                               &got);
+                if (READ_ONCE(cetrafs_scrub_free_fail)) {
+                    WRITE_ONCE(cetrafs_scrub_free_fail, cetrafs_scrub_free_fail - 1);
+                    ret = -EIO; /* test-only; see the parameter */
+                } else {
+                    ret = cetrafs_free_data_extent_unless_reserved(sb, b->data_start + bit, got_run, b->resv_seq,
+                                                                   cetrafs_scrub_ignore_alloc_seq ? NULL : &b->alloc_seq,
+                                                                   &got);
+                }
                 if (late == 2)
                     WRITE_ONCE(cetrafs_pf_force_foreign, false);
                 if (late == 3)
@@ -919,6 +934,17 @@ static int scrub_free_confirmed(struct cetrafs_scrub *s, struct scrub_bg *b, u64
                  * data now, and the evidence predates it. Same answer as
                  * a moved allocation count -- abandon, retry next cycle. */
                 pr_debug("scrub: a reservation was released since the verdict -- abandoning BG %u\n", b->bg_id);
+                break;
+            }
+            if (ret < 0 && !READ_ONCE(cetrafs_scrub_free_error_continues)) {
+                /* A free the device or the free path refused (a write
+                 * error, a fence, damage): the next one in this group
+                 * meets the same, and each logged and retried for every
+                 * remaining run (audit 2026-11-22 N-247). Stop here this
+                 * cycle; what is left stays allocated, as a leak, for the
+                 * next. */
+                pr_warn_ratelimited("scrub: BG %u: freeing [%llu +%u) failed (%d) -- stopping there this cycle\n",
+                                    b->bg_id, (unsigned long long) (b->data_start + bit), got_run, ret);
                 break;
             }
             if (ret == 0) {
