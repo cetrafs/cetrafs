@@ -13,11 +13,13 @@
 #  B. an extent leaf claiming 9999 entries, block restamped;
 #  C. a record claiming 7 inline index entries, record restamped;
 #  D. a leaf whose eh_max is not a leaf's capacity, restamped;
-#  E. a leaf whose eh_depth says interior, restamped.
+#  E. a leaf whose eh_depth says interior, restamped;
+#  F, G. a live dirent with an empty name / a '/' in it, restamped.
 #
 # DISCRIMINATION (measured on the old fsck): A, B and C are called clean.
 # D and E: with the header checks dropped from cetrafs_blk_struct_ok(),
-# fsck calls both clean and the kernel reads the file.
+# fsck calls both clean and the kernel reads the file. F and G: with the
+# name checks dropped, fsck calls both clean and the block reaches the VFS.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -101,4 +103,26 @@ build
 "$LEAF" "$IMG" setdepth "$BINO" 1 >/dev/null || { fail "setup: $BINO is not depth 1"; ct_exit; }
 check "E (leaf eh_depth 1)" "impossible header, count or length"
 kread "E (leaf eh_depth 1)"
+
+# F, G: a live dirent with an empty name, or a '/' in it (audit N-107).
+# The VFS refuses either in readdir with -EIO on every call; the block
+# is now refused where it is read, and fsck says why.
+kls() { # <label>: listing d must be refused at the read, not by the VFS
+    local mark
+    mark="$(dmesg_mark)"
+    ct_mount "$DEV" "$MNT"
+    ls "$MNT/d" >/dev/null 2>&1 || true
+    ct_umount "$MNT"
+    grep -q "dirent block .* failed its tail" <<<"$(dmesg_since "$mark")" &&
+        pass "$1: the kernel refused the dirent block" || fail "$1: the block reached the VFS"
+}
+build
+"$CORRUPT" "$IMG" namelen "$DINO" victim 0 >/dev/null || { fail "setup: could not poison the dirent"; ct_exit; }
+check "F (empty name)" "impossible name length"
+kls "F (empty name)"
+
+build
+"$CORRUPT" "$IMG" namebyte "$DINO" victim 47 >/dev/null || { fail "setup: could not poison the dirent"; ct_exit; }
+check "G ('/' in a name)" "impossible name length"
+kls "G ('/' in a name)"
 ct_exit

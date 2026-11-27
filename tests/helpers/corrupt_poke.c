@@ -57,7 +57,7 @@ int main(int argc, char **argv)
 {
     {
         int six = (strcmp(argv[2], "repoint") == 0 || strcmp(argv[2], "filetype") == 0 ||
-                   strcmp(argv[2], "namelen") == 0);
+                   strcmp(argv[2], "namelen") == 0 || strcmp(argv[2], "namebyte") == 0);
         if (argc < 5 || (six && argc != 6) || (!six && argc != 5)) {
             fprintf(stderr,
                     "usage: %s <image> namelen <dir_ino> <name> <poison_len>\n"
@@ -65,8 +65,9 @@ int main(int argc, char **argv)
                     "       %s <image> extent <ino> <phys>\n"
                     "       %s <image> dirent <dir_ino> <name>\n"
                     "       %s <image> repoint <dir_ino> <name> <new_target>\n"
-                    "       %s <image> filetype <dir_ino> <name> <ft>\n",
-                    argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
+                    "       %s <image> filetype <dir_ino> <name> <ft>\n"
+                    "       %s <image> namebyte <dir_ino> <name> <byte>\n",
+                    argv[0], argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
             return 2;
         }
     }
@@ -148,7 +149,10 @@ int main(int argc, char **argv)
     /* filetype <dir_ino> <name> <ft>: set a dirent's file_type byte to <ft>
      * and restamp the tail -- simulates the d_type copy disagreeing with the
      * target inode's actual mode (the WARN fsck emits for it). */
-    if (!strcmp(argv[2], "filetype")) {
+    /* namebyte <dir_ino> <name> <byte>: same walk, but the name's FIRST
+     * byte becomes <byte> (47 = '/', 0 = NUL), tail restamped. */
+    if (!strcmp(argv[2], "filetype") || !strcmp(argv[2], "namebyte")) {
+        const int namebyte = !strcmp(argv[2], "namebyte");
         uint64_t dino = strtoull(argv[3], NULL, 0);
         const char *name = argv[4];
         unsigned ft = (unsigned) strtoul(argv[5], NULL, 0);
@@ -181,9 +185,14 @@ int main(int argc, char **argv)
                     if (!cetrafs_le64(de[sl].inode) || cetrafs_le16(de[sl].name_len) != strlen(name) ||
                         memcmp(de[sl].name, name, cetrafs_le16(de[sl].name_len)))
                         continue;
-                    printf("corrupt_poke: '%s' in inode %" PRIu64 " file_type %u -> %u\n", name, dino,
-                           (unsigned) de[sl].file_type, ft);
-                    de[sl].file_type = (uint8_t) ft;
+                    if (namebyte) {
+                        printf("corrupt_poke: '%s' in inode %" PRIu64 " name[0] -> %u\n", name, dino, ft);
+                        de[sl].name[0] = (char) ft;
+                    } else {
+                        printf("corrupt_poke: '%s' in inode %" PRIu64 " file_type %u -> %u\n", name, dino,
+                               (unsigned) de[sl].file_type, ft);
+                        de[sl].file_type = (uint8_t) ft;
+                    }
                     t.magic = cetrafs_cpu_to_le32(CETRAFS_DIRENT_TAIL_MAGIC);
                     t.crc = cetrafs_cpu_to_le32(crc32c_update(0, db, CETRAFS_DIRENT_TAIL_OFF));
                     memcpy(db + CETRAFS_DIRENT_TAIL_OFF, &t, sizeof(t));

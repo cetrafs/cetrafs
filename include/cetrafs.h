@@ -1976,9 +1976,19 @@ static inline int cetrafs_blk_struct_ok(const void *blk, u32 magic)
     case CETRAFS_DIRENT_TAIL_MAGIC: {
         const cetrafs_dirent_t *de = (const cetrafs_dirent_t *) blk;
 
-        for (i = 0; i < CETRAFS_DIRENTS_PER_BLOCK; i++)
-            if (cetrafs_le16(de[i].name_len) > CETRAFS_FILENAME_MAX)
+        for (i = 0; i < CETRAFS_DIRENTS_PER_BLOCK; i++) {
+            const unsigned int len = cetrafs_le16(de[i].name_len);
+
+            if (len > CETRAFS_FILENAME_MAX)
                 return 0;
+            /* A live entry's name is what a directory operation wrote:
+             * one byte at least, and no '/' or NUL -- the VFS refuses
+             * either in readdir with -EIO, every time, so one such
+             * entry made the whole directory unlistable. */
+            if (cetrafs_le64(de[i].inode) &&
+                (!len || memchr(de[i].name, '/', len) || memchr(de[i].name, '\0', len)))
+                return 0;
+        }
         return 1;
     }
     case CETRAFS_XATTR_TAIL_MAGIC: {

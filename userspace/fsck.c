@@ -6678,7 +6678,7 @@ int main(int argc, char **argv)
                     if (!cetrafs_blk_struct_ok(db, CETRAFS_DIRENT_TAIL_MAGIC)) {
                         fprintf(stderr,
                                 "ERR: directory inode %" PRIu64 " block %" PRIu64
-                                " passes its checksum but holds an entry with an impossible name length\n",
+                                " passes its checksum but holds an entry with an impossible name length or name\n",
                                 ino, phys + k);
                         problems++;
                         note_bad_dirent_block(ino, phys + k, logical == 0);
