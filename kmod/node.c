@@ -537,6 +537,16 @@ static int cetrafs_node_fence_mutate(void *image, unsigned int len, void *priv)
     struct cetrafs_node_fence_ctx *ctx = priv;
     cetrafs_node_entry_t ne;
 
+    /* The CAS calls this again after a compare that lost: every out
+     * field is this pass's, or an earlier pass's bump survived a retry
+     * that found nothing to fence, and the caller logged and parked a
+     * fence that was never written (audit N-141). */
+    ctx->seen_epoch = 0;
+    ctx->reattached = false;
+    ctx->declared_moved = false;
+    memset(&ctx->landed, 0, sizeof(ctx->landed));
+    memset(ctx->victim_label, 0, sizeof(ctx->victim_label));
+
     memcpy(&ne, image, sizeof(ne));
 
     /* Only a REGISTERED row carries a lease worth revoking. A row that
