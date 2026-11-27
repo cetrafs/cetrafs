@@ -493,8 +493,17 @@ static int cetrafs_nslock_try(struct inode *inode, u32 my_node_id, bool *took_ov
 
         /* Dead holder: repair whatever it was mid-writing BEFORE taking
          * the lock, so nobody builds on a half-finished operation. */
-        if (cetrafs_node_fence_peer(sb, cetrafs_le32(raw.ns_lock_owner), "a namespace lock"))
-            return -EBUSY; /* not revoked: wait and try again, as for a live holder */
+        ret = cetrafs_node_fence_peer(sb, cetrafs_le32(raw.ns_lock_owner), "a namespace lock");
+        /* Not revoked because the holder came back (-EBUSY) or is not the
+         * incarnation judged (-ESTALE): wait and try again, as for a live
+         * holder. Anything else -- this node fenced or stopped, the row
+         * unreadable -- will not change by waiting: the operation fails
+         * with it now instead of sleeping out the whole budget first
+         * (audit N-235). */
+        if (ret == -EBUSY || ret == -ESTALE)
+            return -EBUSY;
+        if (ret)
+            return ret;
         /*
          * Under the VFS's locks, not waiting for another node's replay
          * of the holder: that wait has no bound of its own, and every

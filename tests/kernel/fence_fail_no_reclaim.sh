@@ -16,9 +16,16 @@
 # block, and then owning every Zone Group. fence_peer_fail makes the
 # revocation fail (the no-CAW mount gate's own fence is not affected).
 #
+# A namespace lock held by the dead peer: a create in that directory
+# cannot take it while the fence fails. It used to read every fence
+# failure as "a live holder, wait" and sleep out the whole acquire budget
+# (~12 s) before failing; a failure that waiting cannot change now fails
+# the create at once, with EIO (audit N-235).
+#
 # DISCRIMINATION (measured with the error swallowed again): the entry is
 # replayed, and the mount takes node 1's Zone Group, while the fence is
-# failing.
+# failing. With the nslock fence error mapped to -EBUSY again, the create
+# takes the whole budget.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -99,5 +106,25 @@ fi
 ct_param_set fence_peer_fail 0
 ct_mount "$DEV" "$MNT" && pass "with the fence landing, the mount takes one" ||
     fail "the mount fails even with the fence landing"
+
+log "a namespace lock held by a dead peer, the fence failing"
+LPOKE="$(ct_helper inode_lock_poke)"
+NPOKE="$(ct_helper node_poke)"
+poke_dead_peer "$DEV" 2 bb
+"$LPOKE" "$DEV" "$XINO" --ns 2 >/dev/null
+wait_for 30 "grep -q '^node 2: .*stale=yes' '$(ct_procdir "$DEV")/cluster'" ||
+    { fail "setup: node 2 never reads stale"; ct_umount "$MNT"; ct_exit; }
+ct_param_set fence_peer_fail 1
+t0=$SECONDS
+err="$(touch "$MNT/d/new" 2>&1)" && rc=0 || rc=$?
+took=$((SECONDS - t0))
+ct_param_set fence_peer_fail 0
+log "create under a failing fence: rc=$rc after ${took}s ($err)"
+[ "$rc" != 0 ] && [ ! -e "$MNT/d/new" ] || fail "setup: the create succeeded while the fence was failing"
+[ "$rc" != 0 ] && [ "$took" -lt 5 ] && grep -qi 'input/output' <<<"$err" &&
+    pass "the create failed at once with EIO (${took}s), not after the whole budget" ||
+    fail "the create took ${took}s (rc=$rc: $err) -- it waited out the budget on a fence that cannot land"
+touch "$MNT/d/new" && pass "with the fence landing, the create takes the lock and succeeds" ||
+    fail "the create fails even with the fence landing"
 ct_umount "$MNT"
 ct_exit
