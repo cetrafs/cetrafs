@@ -6990,6 +6990,17 @@ static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t 
     return 0;
 }
 
+/* TEST ONLY: the next convert that continues a short one fails as if
+ * its room could not be made -- tests/kernel/convert_loop_fail_keeps.sh,
+ * with convert_loop_drop_progress as its control. */
+static bool cetrafs_convert_loop_fail_once;
+cetrafs_test_param(convert_loop_fail_once, cetrafs_convert_loop_fail_once, bool, 0644);
+MODULE_PARM_DESC(convert_loop_fail_once, "TEST ONLY: the next continued convert of a short one fails ENOSPC");
+static bool cetrafs_convert_loop_drop_progress;
+cetrafs_test_param(convert_loop_drop_progress, cetrafs_convert_loop_drop_progress, bool, 0644);
+MODULE_PARM_DESC(convert_loop_drop_progress,
+                 "TEST ONLY: a continued convert that fails drops what the converts before it changed");
+
 static int __cetrafs_get_block(struct inode *inode,
                                sector_t iblock,
                                struct buffer_head *bh_result,
@@ -7276,6 +7287,23 @@ relookup:
 
                 if (WARN_ON_ONCE(converted >= cv_want)) {
                     ret = -EIO;
+                    break;
+                }
+                /* What the converts so far did is consistent and may
+                 * already be held back on the device: a shrunk leaf, a
+                 * root grown to name a new one -- and that root is only
+                 * in 'raw'. Stage it before the next convert, so one
+                 * that fails cannot discard it and leave the moved
+                 * extents named by nothing (audit 2026-11-22 N-272). A
+                 * directory has no preallocated extents to convert. */
+                if (!S_ISDIR(inode->i_mode) && !READ_ONCE(cetrafs_convert_loop_drop_progress)) {
+                    cetrafs_inode_fd_stage(inode, &raw);
+                    mark_inode_dirty(inode);
+                }
+                if (unlikely(xchg(&cetrafs_convert_loop_fail_once, false))) {
+                    pr_info("TEST convert_loop_fail_once: ino=%llu, a continued convert at %llu fails\n",
+                            (unsigned long long) inode->i_ino, (unsigned long long) (cv_iblock + converted));
+                    ret = -ENOSPC;
                     break;
                 }
                 ret = cetrafs_tree_convert(inode, &raw, cv_iblock + converted, cv_lba + converted, cv_want - converted,
