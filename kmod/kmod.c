@@ -23,13 +23,13 @@ int cetrafs_test_param_set(const char *val, const struct kernel_param *kp,
     int ret;
 
 #ifndef CETRAFS_TESTING
-    pr_err("cetrafs: TEST ONLY parameter %s cannot be set: this is a release build\n", kp->name);
+    pr_err("TEST ONLY parameter %s cannot be set: this is a release build\n", kp->name);
     return -EPERM;
 #endif
     ret = set(val, kp);
 
     if (!ret) {
-        pr_warn("cetrafs: TEST ONLY parameter %s set to '%.*s' -- it bends a safety check; not for production\n",
+        pr_warn("TEST ONLY parameter %s set to '%.*s' -- it bends a safety check; not for production\n",
                 kp->name, val ? (int)strcspn(val, "\n") : 0, val ? val : "");
         add_taint(TAINT_USER, LOCKDEP_STILL_OK);
     }
@@ -85,10 +85,23 @@ MODULE_PARM_DESC(auto_defrag_min_pct,
 
 /* After a decline (sparse, or no run to move into), how long the
  * per-extent append trigger leaves the file alone -- see
- * cetrafs_lock_defrag_quiet(). 0 = re-queue on every new extent. */
+ * cetrafs_lock_defrag_quiet(). 0 = re-queue on every new extent.
+ * Bounded at a day: secs * HZ must stay far inside the jiffies range
+ * time_before() can compare, and an unbounded value wrapped the u32
+ * product to a short (or zero) quiet window (N-110). */
+#define CETRAFS_DEFRAG_QUIET_MAX_SECS 86400
 unsigned int cetrafs_auto_defrag_quiet_secs = 10;
-module_param_named(auto_defrag_quiet_secs, cetrafs_auto_defrag_quiet_secs, uint, 0644);
-MODULE_PARM_DESC(auto_defrag_quiet_secs, "seconds the append trigger skips a file the janitor just declined (default 10)");
+static int cetrafs_defrag_quiet_set(const char *val, const struct kernel_param *kp)
+{
+    return param_set_uint_minmax(val, kp, 0, CETRAFS_DEFRAG_QUIET_MAX_SECS);
+}
+static const struct kernel_param_ops cetrafs_defrag_quiet_ops = {
+    .set = cetrafs_defrag_quiet_set,
+    .get = param_get_uint,
+};
+module_param_cb(auto_defrag_quiet_secs, &cetrafs_defrag_quiet_ops, &cetrafs_auto_defrag_quiet_secs, 0644);
+MODULE_PARM_DESC(auto_defrag_quiet_secs,
+                 "seconds the append trigger skips a file the janitor just declined (default 10, at most 86400)");
 
 unsigned int cetrafs_auto_defrag_min_extents = 4;
 module_param_named(auto_defrag_min_extents, cetrafs_auto_defrag_min_extents, uint, 0644);

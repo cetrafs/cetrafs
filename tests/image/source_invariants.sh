@@ -3494,4 +3494,25 @@ case "$DR_1|$DR_2" in
 esac
 rm -rf "$DR_P"
 
+log "checking no message repeats the prefix its file's pr_fmt already adds (N-110)"
+# pr_fmt(fmt) "cetrafs: " prefixes every pr_*() in the file; a format that
+# starts with "cetrafs: " too printed "cetrafs: cetrafs: ...".
+doubled_prefix() { # <dir> -> offending file:line, one per line
+    local f
+    for f in "$1"/*.c; do
+        grep -q '#define pr_fmt(fmt) "cetrafs: "' "$f" || continue
+        awk -v F="$f" '/^#define pr_fmt/ { next }
+            /pr_[a-z_]+\(/ { want = 1 }
+            want && /"cetrafs: / { print F ":" NR; want = 0; next }
+            want && /"/ { want = 0 }' "$f"
+    done
+}
+DP="$(doubled_prefix "$ROOT/kmod")"
+[ -z "$DP" ] && pass "N-110: no message repeats its file's pr_fmt prefix" || fail "N-110: doubled prefix at: $DP"
+DP_P="$(mktemp -d)"
+printf '#define pr_fmt(fmt) "cetrafs: " fmt\nvoid f(void) { pr_warn(\n    "cetrafs: x\\n"); }\n' >"$DP_P/a.c"
+[ -n "$(doubled_prefix "$DP_P")" ] && pass "N-110: control -- a planted doubled prefix is found" ||
+    fail "N-110: control -- the planted doubled prefix was not found"
+rm -rf "$DP_P"
+
 ct_exit

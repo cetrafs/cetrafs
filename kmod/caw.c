@@ -1329,7 +1329,7 @@ static u64 cetrafs_cas_stamp_bump(struct super_block *sb, u64 fs_lba, enum cetra
     if (k == CETRAFS_SK_NONE) {
         atomic64_inc(&cetrafs_cas_unstamped);
         if (READ_ONCE(cetrafs_cas_stamp_forget_records))
-            pr_err_ratelimited("cetrafs: a CAS on block %llu (%s) has no G-6 stamp kind (test injection)\n",
+            pr_err_ratelimited("a CAS on block %llu (%s) has no G-6 stamp kind (test injection)\n",
                                (unsigned long long) fs_lba, cetrafs_block_role(sb, fs_lba));
         else
             WARN_ONCE(1, "cetrafs: a CAS on block %llu (%s) has no G-6 stamp kind\n", (unsigned long long) fs_lba,

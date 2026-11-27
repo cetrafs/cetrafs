@@ -1761,7 +1761,7 @@ static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const c
             if (fret && !READ_ONCE(cetrafs_fd_post_flush_stop_ok))
                 ret = -EIO;
         } else if (ret == -ETXTBSY && ctx.check_plan) {
-            pr_warn_ratelimited("cetrafs: inode %llu: another node changed the file while this rebuild was "
+            pr_warn_ratelimited("inode %llu: another node changed the file while this rebuild was "
                                 "planned (stamp %llx, planned from %llx) -- refusing\n",
                                 (unsigned long long) ino, (unsigned long long) ctx.found_seq,
                                 (unsigned long long) ctx.plan_seq);
@@ -2967,7 +2967,7 @@ int cetrafs_write_vfs_inode(struct inode *inode)
                    (unsigned long long) inode->i_ino, (unsigned) CETRAFS_FILE_SEQ_NODE(ctx->superseded_seq));
             cetrafs_lock_tree_superseded(inode);
         } else if (ctx->overstamped && !cetrafs_stat_publish_ignore_overstamp) {
-            pr_info_ratelimited("cetrafs: inode %llu: stat publish overwrote stamp %llx from node %u -- "
+            pr_info_ratelimited("inode %llu: stat publish overwrote stamp %llx from node %u -- "
                                 "refetching this node's extent map\n",
                                 (unsigned long long) inode->i_ino, (unsigned long long) ctx->overstamped_seq,
                                 (unsigned) CETRAFS_FILE_SEQ_NODE(ctx->overstamped_seq));

@@ -8279,12 +8279,12 @@ void cetrafs_lock_defrag_unqueue(struct inode *inode)
  */
 void cetrafs_lock_defrag_quiet_for(struct inode *inode, unsigned int secs)
 {
-    WRITE_ONCE(CETRAFS_I(inode)->defrag_quiet_until, jiffies + secs * HZ);
+    WRITE_ONCE(CETRAFS_I(inode)->defrag_quiet_until, jiffies + (unsigned long) secs * HZ);
 }
 
 void cetrafs_lock_defrag_yielded_for(struct inode *inode, unsigned int secs)
 {
-    WRITE_ONCE(CETRAFS_I(inode)->defrag_yielded_until, jiffies + secs * HZ);
+    WRITE_ONCE(CETRAFS_I(inode)->defrag_yielded_until, jiffies + (unsigned long) secs * HZ);
 }
 
 void cetrafs_lock_defrag_rejudge_on_close(struct inode *inode)

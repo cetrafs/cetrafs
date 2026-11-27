@@ -90,4 +90,14 @@ ct_mount "$DEV" "$MNT"
 [ "$(info stale_secs)" = 90 ] && pass "a window under three beats is raised to fit them (30/60 -> 90)" ||
     fail "hb_interval_secs=30 with stale_secs=60 reached the mount as a $(info stale_secs) s window"
 ct_umount "$MNT"
+
+# auto_defrag_quiet_secs * HZ was a u32 product: a large value wrapped to a
+# short quiet window (N-110). It is bounded at a day at the write.
+QS=/sys/module/cetrafs/parameters/auto_defrag_quiet_secs
+QS0="$(cat "$QS")"
+(echo 4294968 >"$QS") 2>/dev/null && fail "auto_defrag_quiet_secs=4294968 was accepted at the write" ||
+    pass "auto_defrag_quiet_secs above a day is refused at the write"
+(echo 86400 >"$QS") 2>/dev/null && [ "$(cat "$QS")" = 86400 ] && pass "auto_defrag_quiet_secs=86400 is accepted" ||
+    fail "auto_defrag_quiet_secs=86400 was refused"
+echo "$QS0" >"$QS"
 ct_exit

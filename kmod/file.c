@@ -8371,7 +8371,7 @@ static int __cetrafs_truncate_shrink(struct inode *inode, loff_t new_size)
     else
         zret = block_truncate_page(inode->i_mapping, new_size, cetrafs_get_block);
     if (zret)
-        pr_warn_ratelimited("cetrafs: inode %llu: truncated to %lld but its tail was not zeroed (%d)\n",
+        pr_warn_ratelimited("inode %llu: truncated to %lld but its tail was not zeroed (%d)\n",
                             (unsigned long long) inode->i_ino, (long long) new_size, zret);
     /* Logged, not returned: the truncate is durable, and an error here
      * made setattr return before the rest of the same change -- the
