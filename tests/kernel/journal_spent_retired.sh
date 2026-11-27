@@ -38,7 +38,7 @@ ct_param_set auto_defrag 0
 probe() {
     local dev proc b a nm ok
     dev="$(ct_dev 560 "jspent$1")"
-    ct_mkfs_small "$dev" >/dev/null
+    ct_mkfs "$dev" -z 1 -b 512 -J 4 -N 1024 -f >/dev/null # journaled: -J 0 disables it
     ct_mount "$dev" "$MNT"
     proc="$(ct_procdir "$dev")"
     mkdir "$MNT/d"

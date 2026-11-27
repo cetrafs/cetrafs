@@ -33,7 +33,7 @@ ct_param_set scrub 0
 ct_param_set auto_defrag 0
 ct_param_set alloc_claim_zg_off 1 # the writer reaches the pool, not an unowned Zone Group
 
-IMG="$(ct_image 3200 zgpds)"
+IMG="$(ct_image 2200 zgpds)"
 DEV="$(ct_loop "$IMG")"
 ct_mkfs "$DEV" -z 4 -b 512 -J 0 -M 4 -N 1024 -f >/dev/null
 [ "$("$MAP" "$DEV" | grep -c '^bg ')" = 4 ] || { fail "setup: not four Block Groups"; ct_exit; }
