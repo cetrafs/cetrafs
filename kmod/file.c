@@ -5377,12 +5377,28 @@ static bool cetrafs_leaf_bh_holds_uninit(struct buffer_head *lbh, void *iblock)
  * held-back set may be written here if it reached its cap
  * (cetrafs_deferred_capped()). A caller still updating another block
  * passes false -- the write would wait on that block's lock. */
+/* Regular-file tree blocks journaled at once because the hold-back
+ * declined. A failed append compares it across the call: a move means
+ * its edit may be live in the journal (__cetrafs_get_block()). Global,
+ * so a concurrent decline on another file can only make an append keep
+ * a block it could have freed -- a leak, the safe direction. */
+static atomic64_t cetrafs_tree_journaled_now = ATOMIC64_INIT(0);
+
+/* TEST ONLY: a regular file's failed append frees its blocks even after
+ * its edit was journaled, as before audit N-184. */
+static bool cetrafs_file_append_fail_frees;
+cetrafs_test_param(file_append_fail_frees, cetrafs_file_append_fail_frees, bool, 0644);
+MODULE_PARM_DESC(file_append_fail_frees, "TEST ONLY: a regular file's failed append frees its blocks after a journaled edit");
+
 static int cetrafs_tree_hold_back(struct inode *inode, struct buffer_head *bh, u32 prev_crc, bool outer)
 {
-    if (S_ISREG(inode->i_mode) && !cetrafs_bh_defer_update(inode, bh, prev_crc)) {
-        if (outer)
-            cetrafs_deferred_capped(inode);
-        return 0;
+    if (S_ISREG(inode->i_mode)) {
+        if (!cetrafs_bh_defer_update(inode, bh, prev_crc)) {
+            if (outer)
+                cetrafs_deferred_capped(inode);
+            return 0;
+        }
+        atomic64_inc(&cetrafs_tree_journaled_now);
     }
     return cetrafs_journal_write_block(inode->i_sb, cetrafs_journal_owner_of(inode), bh, prev_crc); /* no registry: the mount is going */
 }
@@ -7077,6 +7093,7 @@ static int __cetrafs_get_block(struct inode *inode,
     int move_reruns = 0;
     bool moving = false;
     u32 leaf_count;
+    s64 journaled0; /* cetrafs_tree_journaled_now before the append */
     int ret;
 
     /* The extent tree addresses logical blocks with a u32, so a block
@@ -7707,6 +7724,7 @@ relookup:
         }
     }
 
+    journaled0 = atomic64_read(&cetrafs_tree_journaled_now);
     ret = cetrafs_tree_append(inode, &raw, iblock, lba, nalloc, dio_prealloc, &merged, &leaf_count);
     if (ret) {
         /*
@@ -7719,9 +7737,18 @@ relookup:
          * the scrub reclaims, the safe direction (rule 8: no free after a
          * publish whose outcome is unknown).
          * tests/kernel/dir_grow_fail_keeps_block.sh.
+         *
+         * A REGULAR file's edit goes the same way whenever its hold-back
+         * declines (no deferral registry, leaf_defer_off): the leaf is
+         * journaled at once (cetrafs_tree_hold_back()), and a failed
+         * target write leaves the entry live just the same (audit N-184,
+         * tests/kernel/file_append_fail_keeps_block.sh). The append does
+         * not say which way its edit went; cetrafs_tree_journaled_now
+         * moving across it says one may have gone to the journal.
          */
-        if (S_ISDIR(inode->i_mode))
-            pr_err_ratelimited("dir ino=%llu: growth failed after its tree may have named block %llu (%d) -- "
+        if (S_ISDIR(inode->i_mode) ||
+            (atomic64_read(&cetrafs_tree_journaled_now) != journaled0 && !READ_ONCE(cetrafs_file_append_fail_frees)))
+            pr_err_ratelimited("ino=%llu: growth failed after its tree may have named block %llu (%d) -- "
                                "keeping it allocated\n",
                                (unsigned long long) inode->i_ino, (unsigned long long) lba, ret);
         else
