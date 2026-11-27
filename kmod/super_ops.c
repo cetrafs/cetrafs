@@ -387,6 +387,9 @@ static int cetrafs_statfs(struct dentry *dentry, struct kstatfs *stat)
             ret = 0;
             continue;
         }
+        /* Bounded like the pool below: 255 records of a huge count wrap. */
+        if (zfree > 0 && (u64) zfree > cetrafs_sb_total_data_blocks(sb))
+            zfree = (s64) cetrafs_sb_total_data_blocks(sb);
         free_blocks += zfree > 0 ? (u64) zfree : 0;
         /* What this node can allocate: its own Zone Groups and the ones
          * nobody owns. A live peer's free space is never taken back, so
@@ -400,8 +403,16 @@ static int cetrafs_statfs(struct dentry *dentry, struct kstatfs *stat)
          * would shrink by the group's full size at every surplus
          * release (the cross-node suite caught exactly that). Anyone
          * may claim it. */
-        free_blocks += zi.pool_free_blocks;
-        avail_blocks += zi.pool_free_blocks;
+        /* A record's count is a cache read off the device: a corrupt one
+         * near 2^64 wrapped the sum to a small, plausible figure, past
+         * the clamp below (audit N-183). Each term is bounded by the
+         * volume, and the sum saturates. */
+        {
+            u64 pool = min_t(u64, zi.pool_free_blocks, cetrafs_sb_total_data_blocks(sb));
+
+            free_blocks = free_blocks > U64_MAX - pool ? U64_MAX : free_blocks + pool;
+            avail_blocks = avail_blocks > U64_MAX - pool ? U64_MAX : avail_blocks + pool;
+        }
     }
     kfree(gens);
 

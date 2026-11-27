@@ -43,6 +43,19 @@ info | grep -qE "zg $OTHER: .*free_data_blocks=1000000000000" ||
 [ "$FREE" -le "$TOT" ] && pass "1: df's free ($FREE) does not exceed the volume ($TOT) whatever an aggregate says" ||
     fail "1: df reports $FREE free blocks on a volume of $TOT"
 
+# 3. A pool count that WRAPS the sum (audit N-183): 2^64 - 10^12 beside
+# the 10^12 above adds up to a small, plausible figure that the clamp to
+# the volume's size never sees. Each term is bounded now, so the sum
+# saturates and the clamp reports the whole volume free.
+ct_umount "$MNT"
+"$ZG_POKE" "$DEV" "$OTHER" pool 18446743073709551616 >/dev/null # 2^64 - 10^12, a literal: bash arithmetic is signed
+blockdev --flushbufs "$DEV"
+ct_mount "$DEV" "$MNT"
+require_cetrafs_mount "$MNT"
+read -r TOT FREE <<<"$(stat -f -c '%b %f' "$MNT")"
+[ "$FREE" = "$TOT" ] && pass "3: a pool count that would wrap the sum saturates it ($FREE of $TOT)" ||
+    fail "3: df reports $FREE free blocks of $TOT -- the sum wrapped"
+
 echo shutdown=now >"$(ct_procdir "$DEV")/controls"
 if stat -f "$MNT" >/dev/null 2>&1; then
     fail "2: a stopped mount still answered statfs"
