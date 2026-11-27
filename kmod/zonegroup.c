@@ -343,6 +343,7 @@ struct cetrafs_zg_cas_ctx {
     u64 steal_seq;   /* ...and the hb_seq the stale verdict was made against */
     bool reassert;   /* a mount re-asserting a ZG it still owns: bump hb_seq */
     bool took_unowned; /* claim: the swap found the Zone Group unowned (released by its owner) */
+    bool released;     /* release: this pass gave it back (not "it was not ours any more") */
 };
 
 /*
@@ -380,6 +381,8 @@ static int cetrafs_zg_cas_mutate(void *image, unsigned int len, void *priv)
 
     (void) len;
 
+    ctx->took_unowned = false; /* this pass's, not a lost compare's */
+    ctx->released = false;
     if (ctx->reassert) {
         if (owner != (u16) ctx->my_node_id)
             return -EBUSY; /* a peer took it while we were away */
@@ -402,6 +405,7 @@ static int cetrafs_zg_cas_mutate(void *image, unsigned int len, void *priv)
         if (owner != (u16) ctx->my_node_id)
             return 1; /* not ours any more -- nothing to release */
         zg->owner_node_id = cpu_to_le16(CETRAFS_NODE_ID_NONE);
+        ctx->released = true;
     }
 
     zg->hb_seq = cpu_to_le64(le64_to_cpu(zg->hb_seq) + 1);
@@ -2190,6 +2194,7 @@ MODULE_PARM_DESC(zg_release_stall_ms, "TEST ONLY: stall the next Zone Group rele
 static int cetrafs_zg_try_release_one(struct super_block *sb, u32 zg_id, u32 my_node_id, bool *out_released)
 {
     cetrafs_zone_group_t *zg; /* heap, not stack -- see the comment above */
+    bool ctx_released = false;
     bool empty;
     u32 b, nbg = 0;
     int ret;
@@ -2298,13 +2303,21 @@ static int cetrafs_zg_try_release_one(struct super_block *sb, u32 zg_id, u32 my_
             ret = 0;
             goto out_undrain;
         }
+        ctx_released = ctx.released;
     }
 
+    /* Landed either way: it is not ours now. But a swap that found it
+     * already someone else's (reclaimed from us meanwhile) gave nothing
+     * back, and used to be reported -- and counted -- as a release
+     * (audit N-121). */
     for (b = 0; b < nbg; b++)
         if (cetrafs_sb_bg_owner(sb, b) == zg_id)
             cetrafs_bg_release_drop_bitmap(sb, b);
-    *out_released = true;
-    pr_info("ZG release: gave back ZG %u (empty, surplus to this node's needs)\n", zg_id);
+    *out_released = ctx_released;
+    if (ctx_released)
+        pr_info("ZG release: gave back ZG %u (empty, surplus to this node's needs)\n", zg_id);
+    else
+        pr_warn("ZG release: ZG %u was no longer ours at the swap -- nothing given back\n", zg_id);
     cetrafs_sb_uncache_zg_ownership(sb, zg_id);
     goto out_unlock;
 

@@ -26,8 +26,15 @@
 #   2. Block Group 3 belongs to a Zone Group this node still owns (on
 #      the device, after unmount).
 #
+# A third round takes Zone Group 1 from this node on the device inside
+# the hold (as a peer reclaiming it would): the release's swap then finds
+# it not ours and gives nothing back, and must not say -- or count -- it
+# did (audit N-121):
+#   3. no "gave back ZG 1"; "ZG 1 was no longer ours" instead.
+#
 # DISCRIMINATION: release_claim_unlocked=1 (the old claim): 2 fails --
-# Block Group 3 left with Zone Group 1.
+# Block Group 3 left with Zone Group 1. For 3, the no-op swap reported as
+# a release (the fix reverted) logs "gave back ZG 1".
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -47,9 +54,11 @@ ct_param_set release_claim_unlocked 0
 ct_param_set zg_release_stall_ms 0
 ct_param_set alloc_claim_zg_off 0
 
-# <unlocked 0|1> -> "staged=<yes|no> held=<0|1> released=<0|1> write=<rc> bg3zg=<n> bg3owner=<node> me=<node>"
+# <unlocked 0|1> [steal] -> "staged=<yes|no> held=<0|1> released=<0|1> write=<rc> bg3zg=<n> bg3owner=<node> me=<node>"
+# steal: Zone Group 1 is given to row 5 on the device inside the hold, and
+# the result is "staged=... held=... gave=<0|1> notours=<0|1>" instead.
 round() {
-    local dev proc me mark held=0 rel=0 rc=0 z o free2
+    local dev proc me mark held=0 rel=0 rc=0 z o free2 gave=0 notours=0 msgs
     dev="$(ct_loop "$(ct_image 2400 "zrpc$1")")"
     ct_mkfs "$dev" -z 3 -b 512 -J 0 -N 1024 -f >/dev/null
     [ "$("$MAP" "$dev" | grep -c '^bg ')" = 4 ] || { echo "staged=no nbg=$("$MAP" "$dev" | grep -c '^bg ')"; return; }
@@ -87,6 +96,22 @@ round() {
         dmesg_since "$mark" | grep -q "ZG 1 release: members ready, pausing" && { held=1; break; }
         sleep 0.5
     done
+    if [ "$held" = 1 ] && [ "${2:-}" = steal ]; then
+        "$ZG_POKE" "$dev" 1 5 >/dev/null
+        for _ in $(seq 1 40); do
+            msgs="$(dmesg_since "$mark")"
+            grep -q "gave back ZG 1 " <<<"$msgs" && gave=1
+            grep -q "ZG 1 was no longer ours" <<<"$msgs" && notours=1
+            [ "$gave$notours" != 00 ] && break
+            sleep 0.5
+        done
+        echo 1 >/sys/module/cetrafs/parameters/zg_release_hold
+        echo 0 >/sys/module/cetrafs/parameters/zg_release_stall_ms
+        echo 0 >/sys/module/cetrafs/parameters/alloc_claim_zg_off
+        ct_umount "$MNT"
+        echo "staged=yes held=$held gave=$gave notours=$notours"
+        return
+    fi
     if [ "$held" = 1 ]; then
         dd if=/dev/urandom of="$MNT/w" bs=1M count=64 conv=fsync status=none 2>/dev/null || rc=$?
     fi
@@ -123,4 +148,11 @@ pass "setup: Zone Group 1's release was held before its CAS, and then landed"
 [ "$(get bg3owner "$C")" != "$(get me "$C")" ] &&
     pass "control: the unlocked claim put Block Group 3 in the released Zone Group $(get bg3zg "$C")" ||
     fail "control: the unlocked claim kept Block Group 3 owned -- the suite does not reach the window"
+T="$(round 0 steal)"
+log "taken inside the hold: $T"
+[ "$(get staged "$T")" = yes ] && [ "$(get held "$T")" = 1 ] ||
+    { fail "setup: the steal round was not staged and held ($T)"; ct_exit; }
+[ "$(get gave "$T")" = 0 ] && [ "$(get notours "$T")" = 1 ] &&
+    pass "3: a release that found Zone Group 1 taken reported nothing given back" ||
+    fail "3: gave=$(get gave "$T") notours=$(get notours "$T") -- a no-op swap read as a release"
 ct_exit
