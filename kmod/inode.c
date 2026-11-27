@@ -3074,8 +3074,8 @@ struct buffer_head *cetrafs_read_tree_bh_trust(struct inode *inode, u64 lba, u32
          * which is an argument about CONCURRENCY and says nothing about
          * whether the block makes sense. The counts in this header are
          * indexed with, so a hostile or damaged one is an out-of-bounds
-         * access however exclusively we hold the file. One comparison,
-         * and this is the per-block mapping path. */
+         * access however exclusively we hold the file. A few compares
+         * on the header, and this is the per-block mapping path. */
         struct buffer_head *bh = sb_getblk(inode->i_sb, lba);
 
         /* Trusting the cache is a statement about what is IN it. A block
@@ -3089,7 +3089,7 @@ struct buffer_head *cetrafs_read_tree_bh_trust(struct inode *inode, u64 lba, u32
             return cetrafs_blk_tail_bread(inode->i_sb, inode->i_ino, cetrafs_inode_get_generation(inode), lba, tail_magic, what);
         }
         if (bh && !cetrafs_blk_struct_ok_magic(bh, tail_magic)) {
-            pr_err_ratelimited("ino=%llu: %s block %llu has an impossible entry count -- refusing it\n",
+            pr_err_ratelimited("ino=%llu: %s block %llu has an impossible header or entry count -- refusing it\n",
                                (unsigned long long) inode->i_ino, what, (unsigned long long) lba);
             cetrafs_sb_corrupt_inode(inode);
             brelse(bh);

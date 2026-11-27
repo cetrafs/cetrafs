@@ -3061,7 +3061,7 @@ static int fsck_check_tail(const uint8_t *blk, uint32_t magic)
      * clamped below in silence, and the volume called clean while the
      * kernel refuses the block on every read. */
     if (!cetrafs_blk_struct_ok(blk, magic)) {
-        fprintf(stderr, "ERR: block of kind 0x%08x passes its checksum but holds an impossible count or length\n",
+        fprintf(stderr, "ERR: block of kind 0x%08x passes its checksum but holds an impossible header, count or length\n",
                 magic);
         return -1;
     }

@@ -57,7 +57,7 @@ int main(int argc, char **argv)
         fprintf(stderr,
                 "usage: %s <image> leaf <ino>\n"
                 "       %s <image> setphys <ino> <entry> <new_phys>\n"
-                "       %s <image> setcount <ino> <n>\n"
+                "       %s <image> setcount|setmax|setdepth <ino> <n>\n"
                 "       %s <image> show <ino>\n"
                 "       %s <image> growlen <ino> <entry> <n>\n"
                 "       %s <image> written <ino> <entry>\n",
@@ -90,23 +90,31 @@ int main(int argc, char **argv)
         return 0;
     }
 
-    if (strcmp(argv[2], "setcount") == 0) {
-        /* The leaf's entry count, restamped: integrity-perfect and past
-         * what a leaf block holds. */
+    if (strcmp(argv[2], "setcount") == 0 || strcmp(argv[2], "setmax") == 0 || strcmp(argv[2], "setdepth") == 0) {
+        /* A header field of the leaf, restamped: integrity-perfect and
+         * not what a leaf block holds (setcount: eh_entries, setmax:
+         * eh_max, setdepth: eh_depth). */
         uint8_t blk[CETRAFS_BLOCK_SIZE];
         cetrafs_extent_hdr_t *hdr = (cetrafs_extent_hdr_t *) blk;
         cetrafs_blk_tail_t *t = (cetrafs_blk_tail_t *) (blk + CETRAFS_BLK_TAIL_OFF);
+        uint16_t v;
 
         if (argc != 5) {
-            fprintf(stderr, "setcount needs <n>\n");
+            fprintf(stderr, "%s needs <n>\n", argv[2]);
             return 2;
         }
+        v = (uint16_t) strtoul(argv[4], NULL, 0);
         pread_all(blk, sizeof(blk), (off_t) leaf_lba * CETRAFS_BLOCK_SIZE);
-        hdr->eh_entries = cetrafs_cpu_to_le16((uint16_t) strtoul(argv[4], NULL, 0));
+        if (strcmp(argv[2], "setcount") == 0)
+            hdr->eh_entries = cetrafs_cpu_to_le16(v);
+        else if (strcmp(argv[2], "setmax") == 0)
+            hdr->eh_max = cetrafs_cpu_to_le16(v);
+        else
+            hdr->eh_depth = cetrafs_cpu_to_le16(v);
         t->magic = cetrafs_cpu_to_le32(CETRAFS_LEAF_TAIL_MAGIC);
         t->crc = cetrafs_cpu_to_le32(crc32c_update(0, blk, CETRAFS_BLK_TAIL_OFF));
         pwrite_all(blk, sizeof(blk), (off_t) leaf_lba * CETRAFS_BLOCK_SIZE);
-        printf("leaf_poke: ino %" PRIu64 " leaf %" PRIu64 " entry count -> %s\n", ino, leaf_lba, argv[4]);
+        printf("leaf_poke: ino %" PRIu64 " leaf %" PRIu64 " %s -> %s\n", ino, leaf_lba, argv[2] + 3, argv[4]);
         return 0;
     }
 

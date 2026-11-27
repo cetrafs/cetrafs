@@ -11,9 +11,13 @@
 #
 #  A. a dirent with name_len 4000, block restamped;
 #  B. an extent leaf claiming 9999 entries, block restamped;
-#  C. a record claiming 7 inline index entries, record restamped.
+#  C. a record claiming 7 inline index entries, record restamped;
+#  D. a leaf whose eh_max is not a leaf's capacity, restamped;
+#  E. a leaf whose eh_depth says interior, restamped.
 #
 # DISCRIMINATION (measured on the old fsck): A, B and C are called clean.
+# D and E: with the header checks dropped from cetrafs_blk_struct_ok(),
+# fsck calls both clean and the kernel reads the file.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -68,9 +72,33 @@ check "A (name_len 4000)" "impossible name length"
 
 build
 "$LEAF" "$IMG" setcount "$BINO" 9999 >/dev/null || { fail "setup: $BINO is not depth 1"; ct_exit; }
-check "B (leaf entry count 9999)" "impossible count or length"
+check "B (leaf entry count 9999)" "impossible header, count or length"
 
 build
 "$REC" "$IMG" idxcount "$BINO" 7 2>/dev/null
 check "C (record inline count 7)" "claims 7 inline extent entries"
+
+# D, E: the leaf header's other fields (audit N-159). eh_max is the
+# block's capacity and a leaf is level 0; a header that says otherwise
+# is not a block cetrafs_write_new_node() wrote. fsck reports it, and
+# the kernel refuses the leaf on read rather than mapping through it.
+kread() { # <label>: the poisoned file must not read
+    local mark rc=0
+    mark="$(dmesg_mark)"
+    ct_mount "$DEV" "$MNT"
+    echo 3 >/proc/sys/vm/drop_caches
+    cat "$MNT/big" >/dev/null 2>&1 || rc=$?
+    ct_umount "$MNT"
+    [ "$rc" != 0 ] && grep -q "impossible header or entry count\|failed its tail\|not a valid" <<<"$(dmesg_since "$mark")" &&
+        pass "$1: the kernel refused the leaf" || fail "$1: the kernel read through it (rc=$rc)"
+}
+build
+"$LEAF" "$IMG" setmax "$BINO" 7 >/dev/null || { fail "setup: $BINO is not depth 1"; ct_exit; }
+check "D (leaf eh_max 7)" "impossible header, count or length"
+kread "D (leaf eh_max 7)"
+
+build
+"$LEAF" "$IMG" setdepth "$BINO" 1 >/dev/null || { fail "setup: $BINO is not depth 1"; ct_exit; }
+check "E (leaf eh_depth 1)" "impossible header, count or length"
+kread "E (leaf eh_depth 1)"
 ct_exit

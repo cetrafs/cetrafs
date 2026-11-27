@@ -2671,8 +2671,8 @@ void cetrafs_blk_tail_settle(struct buffer_head *bh)
  * eh_entries alone has 69 use sites and a rule that every one of them
  * must remember is a rule one of them will forget.
  *
- * Cost: for an extent leaf or index this is ONE comparison, because
- * that read is on the per-block mapping path and anything proportional
+ * Cost: for an extent leaf or index this is a few compares on the
+ * header, because that read is on the per-block mapping path and anything proportional
  * to the entry count would land in cetrafs_get_block()'s budget
  * (docs/PERFORMANCE.md). Dirent and xattr blocks are read by namespace
  * and xattr operations only, never per block of data, so there the scan

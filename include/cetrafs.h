@@ -1959,8 +1959,9 @@ typedef struct {
  * about what a valid block is -- fsck clamped these counts in silence
  * and called a volume clean whose blocks the kernel refuses.
  *
- * For an extent leaf or index this is one comparison (it runs on the
- * per-block mapping path: docs/PERFORMANCE.md); dirent and xattr blocks
+ * For an extent leaf or index this is a few integer compares on the
+ * header (it runs on the per-block mapping path: docs/PERFORMANCE.md;
+ * nothing proportional to the entry count); dirent and xattr blocks
  * are read by namespace operations only, so their entries are scanned.
  */
 static inline int cetrafs_blk_struct_ok(const void *blk, u32 magic)
@@ -1992,10 +1993,25 @@ static inline int cetrafs_blk_struct_ok(const void *blk, u32 magic)
         }
         return 1;
     }
-    case CETRAFS_LEAF_TAIL_MAGIC:
-        return cetrafs_le16(((const cetrafs_extent_hdr_t *) blk)->eh_entries) <= CETRAFS_EXT_BLOCK_MAX_LEAVES;
-    case CETRAFS_INDEX_TAIL_MAGIC:
-        return cetrafs_le16(((const cetrafs_extent_hdr_t *) blk)->eh_entries) <= CETRAFS_EXT_BLOCK_MAX_IDX;
+    /* A tree block's header as cetrafs_write_new_node() writes it: the
+     * extent magic, a level that fits its kind (a leaf is level 0, an
+     * interior 1..CETRAFS_EXT_MAX_DEPTH), and eh_max the block's own
+     * capacity. Integer compares only: the per-block budget holds. */
+    case CETRAFS_LEAF_TAIL_MAGIC: {
+        const cetrafs_extent_hdr_t *h = (const cetrafs_extent_hdr_t *) blk;
+
+        return cetrafs_le16(h->eh_magic) == CETRAFS_EXT_MAGIC && cetrafs_le16(h->eh_depth) == 0 &&
+               cetrafs_le16(h->eh_max) == CETRAFS_EXT_BLOCK_MAX_LEAVES &&
+               cetrafs_le16(h->eh_entries) <= CETRAFS_EXT_BLOCK_MAX_LEAVES;
+    }
+    case CETRAFS_INDEX_TAIL_MAGIC: {
+        const cetrafs_extent_hdr_t *h = (const cetrafs_extent_hdr_t *) blk;
+
+        return cetrafs_le16(h->eh_magic) == CETRAFS_EXT_MAGIC && cetrafs_le16(h->eh_depth) >= 1 &&
+               cetrafs_le16(h->eh_depth) <= CETRAFS_EXT_MAX_DEPTH &&
+               cetrafs_le16(h->eh_max) == CETRAFS_EXT_BLOCK_MAX_IDX &&
+               cetrafs_le16(h->eh_entries) <= CETRAFS_EXT_BLOCK_MAX_IDX;
+    }
     default:
         return 1;
     }
