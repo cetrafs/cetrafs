@@ -34,6 +34,16 @@
 
 #include "kmod.h"
 
+/* TEST ONLY: the walks' next N records of a child they have met fail as
+ * an allocation would; _err_ignored walks on, as before audit 2026-11-22
+ * N-221 -- the control of tests/kernel/tree_walk_seen_fail.sh. */
+static unsigned int cetrafs_tree_walk_seen_fail;
+cetrafs_test_param(tree_walk_seen_fail, cetrafs_tree_walk_seen_fail, uint, 0644);
+MODULE_PARM_DESC(tree_walk_seen_fail, "TEST ONLY: the next N records of walked tree blocks fail ENOMEM");
+static bool cetrafs_tree_walk_seen_err_ignored;
+cetrafs_test_param(tree_walk_seen_err_ignored, cetrafs_tree_walk_seen_err_ignored, bool, 0644);
+MODULE_PARM_DESC(tree_walk_seen_err_ignored, "TEST ONLY: a walk whose block record fails walks on unrecorded");
+
 /* --- reading tree blocks -------------------------------------------------- */
 
 /* TEST ONLY: a whole-tree walk reads its index and leaf blocks one at a
@@ -328,8 +338,23 @@ static int cetrafs_tw_index(struct cetrafs_tw *w, struct cetrafs_tw_chunk *lv, s
             u32 kept = 0;
 
             for (i = 0; i < k; i++) {
-                int e = xa_insert(w->seen, (unsigned long) c->lba[i], xa_mk_value(1), GFP_NOFS);
+                int e;
 
+                if (unlikely(READ_ONCE(cetrafs_tree_walk_seen_fail))) {
+                    WRITE_ONCE(cetrafs_tree_walk_seen_fail, cetrafs_tree_walk_seen_fail - 1);
+                    e = -ENOMEM; /* test-only; see the parameter */
+                } else
+                    e = xa_insert(w->seen, (unsigned long) c->lba[i], xa_mk_value(1), GFP_NOFS);
+
+                /* A child that could not be recorded may be met again and
+                 * walked twice -- for a walk that frees, a double free. The
+                 * walk fails instead (audit 2026-11-22 N-221). */
+                if (e && e != -EBUSY && !READ_ONCE(cetrafs_tree_walk_seen_err_ignored)) {
+                    pr_warn_ratelimited("extent tree walk of ino=%llu could not record block %llu (%d) -- stopped\n",
+                                        w->inode ? (unsigned long long) w->inode->i_ino : 0ULL,
+                                        (unsigned long long) c->lba[i], e);
+                    return e;
+                }
                 if (e == -EBUSY) {
                     atomic64_inc(&cetrafs_tree_shared_skips);
                     pr_warn_ratelimited("extent tree of ino=%llu names block %llu twice -- walking it once (fsck if "
