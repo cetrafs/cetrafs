@@ -1443,21 +1443,7 @@ static ssize_t cetrafs_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
                                 DIO_LOCKING | (READ_ONCE(cetrafs_dio_fill_holes) ? 0 : DIO_SKIP_HOLES));
 }
 
-/*
- * Resolve an inode's extent array, whichever depth it is at.
- *
- * Depth 0 points straight into the record's inline array; depth 1 holds
- * the external leaf's buffer, which the caller releases with
- * cetrafs_inode_extents_put(). The leaf read follows the usual
- * freshness rule (cetrafs_read_leaf_bh()): cached while this node holds
- * the file's exclusive lock, forced-fresh otherwise.
- *
- * dir.c has its own copy of this (cetrafs_dir_extents_get()), and
- * truncate/punch/defrag below each open-code the same depth-1 read.
- * They should all end up here -- extents are this file's business --
- * but that migration is not worth bundling into an unrelated change.
- */
-/* struct cetrafs_inode_extents now lives in kmod.h -- evict holds one
+/* struct cetrafs_inode_extents lives in kmod.h -- evict holds one
  * across the arbitration, see cetrafs_free_fetched_extents(). */
 
 /*
@@ -2072,8 +2058,18 @@ static bool cetrafs_extents_fetch_fail_once;
 cetrafs_test_param(extents_fetch_fail_once, cetrafs_extents_fetch_fail_once, bool, 0644);
 MODULE_PARM_DESC(extents_fetch_fail_once, "TEST ONLY: the next extent-list fetch fails");
 
-/* 'reader': see cetrafs_tree_flatten_for(). Only for a caller that
- * reports the map -- never one that frees, moves or writes by it. */
+/*
+ * Resolve an inode's extent array, whichever depth it is at (0-3).
+ *
+ * Depth 0 points straight into the record's inline array. Any deeper
+ * tree is flattened into a kvmalloc'd copy (cetrafs_tree_flatten_for(),
+ * which applies the leaf/index freshness rule), released with
+ * cetrafs_inode_extents_put(). dir.c keeps its own reader,
+ * cetrafs_dir_extents_get().
+ *
+ * 'reader': see cetrafs_tree_flatten_for(). Only for a caller that
+ * reports the map -- never one that frees, moves or writes by it.
+ */
 static int cetrafs_inode_extents_get_for(struct inode *inode, const cetrafs_inode_t *raw,
                                          struct cetrafs_inode_extents *ex, bool reader, u32 max)
 {
@@ -8167,7 +8163,7 @@ static int __cetrafs_truncate_shrink(struct inode *inode, loff_t new_size)
     }
     old_raw = raw; /* its et/eh still name the OLD tree, freed after publish */
 
-    /* Flatten the whole tree into an independent copy (depth 0/1/2). */
+    /* Flatten the whole tree into an independent copy (any depth). */
     ret = cetrafs_inode_extents_get(inode, &raw, &ex);
     if (ret) {
         kfree(recs);
@@ -9757,7 +9753,7 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
         goto out;
     old_raw = raw; /* names the OLD tree; freed after publish */
 
-    /* Flatten the whole tree (depth 0/1/2) into an independent copy. */
+    /* Flatten the whole tree (any depth) into an independent copy. */
     ret = cetrafs_inode_extents_get(inode, &raw, &ex);
     if (ret)
         goto out;

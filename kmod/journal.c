@@ -2298,48 +2298,6 @@ static int cetrafs_journal_batch_chunk(struct super_block *sb, struct cetrafs_jo
     return ret;
 }
 
-/*
- * Write a set of deferred extent-tree blocks (leafdefer.c) through the
- * journal (crash review 2026-11-08, C1 and C2).
- *
- *  0. What the blocks name reaches the device first: the allocation bits
- *     (cetrafs_alloc_flush_bitmaps()) and a cache flush, which also makes
- *     the data written back so far durable. A leaf marking a block
- *     written must never be durable ahead of that block's data or bit --
- *     and once its entry is, replay would publish it (C2).
- *  1. One entry per block (one slot each, the format's), all written at
- *     once; prev_checksum is the device's image of the block.
- *  2. Flush: every entry durable before any target is touched.
- *  3. The targets, in place. A crash here leaves each one old, new or
- *     torn, and replay redoes the torn and the old (C1).
- *  4. Nothing flushes here. The entries stay live -- busy, replayable --
- *     until the NEXT batch's step 0, whose flush is issued after these
- *     targets completed; then they are zeroed (cetrafs_journal_drain_locked()).
- *     A replay meeting a target that landed finds it LANDED and skips it,
- *     so a crash anywhere in between is the redo it always was. The
- *     sync and unmount points spend what is left (cetrafs_journal_drain_retiring()).
- *     A batch over half the journal, and the controls, flush and spend
- *     at once instead, as before.
- *
- * Two flushes per boundary in steady state (steps 0 and 2), whatever the
- * number of blocks -- not per block, which is what made per-write
- * journaling unusable. ONE batch,
- * every slot taken before any entry is written
- * (cetrafs_journal_take_batch()), so every entry is durable before any
- * target: a boundary is atomic as a whole. It used to go in chunks of
- * 16, atomic only within each, and a split leaf's destination could
- * land a chunk ahead of its source -- which every split of a full leaf
- * then paid a whole extra batch to prevent
- * (cetrafs_convert_source_durable()). A batch larger than the journal
- * is refused, never split: leafdefer.c keeps an inode's set under half
- * of it.
- *
- * The caller guarantees nobody modifies the blocks meanwhile. written[i]
- * says which this call sent and saw reach the device; of the rest, a
- * block no longer held back was sent by someone else (or freed), and
- * any other stays held back for a retry.
- * mkfs -J 0 has no journal: step 0, then the targets in place.
- */
 /* Give back the first k slots of a batch that will not be written: a
  * kept entry's slot it had taken over is held again, as its entry is
  * still live on the device (cetrafs_journal_untake_kept()). */
@@ -2464,6 +2422,48 @@ static bool cetrafs_journal_batch_skip_flush;
 cetrafs_test_param(journal_batch_skip_flush, cetrafs_journal_batch_skip_flush, bool, 0644);
 MODULE_PARM_DESC(journal_batch_skip_flush, "TEST ONLY: a held-back leaf batch does not flush the cache first");
 
+/*
+ * Write a set of deferred extent-tree blocks (leafdefer.c) through the
+ * journal (crash review 2026-11-08, C1 and C2).
+ *
+ *  0. What the blocks name reaches the device first: the allocation bits
+ *     (cetrafs_alloc_flush_bitmaps()) and a cache flush, which also makes
+ *     the data written back so far durable. A leaf marking a block
+ *     written must never be durable ahead of that block's data or bit --
+ *     and once its entry is, replay would publish it (C2).
+ *  1. One entry per block (one slot each, the format's), all written at
+ *     once; prev_checksum is the device's image of the block.
+ *  2. Flush: every entry durable before any target is touched.
+ *  3. The targets, in place. A crash here leaves each one old, new or
+ *     torn, and replay redoes the torn and the old (C1).
+ *  4. Nothing flushes here. The entries stay live -- busy, replayable --
+ *     until the NEXT batch's step 0, whose flush is issued after these
+ *     targets completed; then they are zeroed (cetrafs_journal_drain_locked()).
+ *     A replay meeting a target that landed finds it LANDED and skips it,
+ *     so a crash anywhere in between is the redo it always was. The
+ *     sync and unmount points spend what is left (cetrafs_journal_drain_retiring()).
+ *     A batch over half the journal, and the controls, flush and spend
+ *     at once instead, as before.
+ *
+ * Two flushes per boundary in steady state (steps 0 and 2), whatever the
+ * number of blocks -- not per block, which is what made per-write
+ * journaling unusable. ONE batch,
+ * every slot taken before any entry is written
+ * (cetrafs_journal_take_batch()), so every entry is durable before any
+ * target: a boundary is atomic as a whole. It used to go in chunks of
+ * 16, atomic only within each, and a split leaf's destination could
+ * land a chunk ahead of its source -- which every split of a full leaf
+ * then paid a whole extra batch to prevent
+ * (cetrafs_convert_source_durable()). A batch larger than the journal
+ * is refused, never split: leafdefer.c keeps an inode's set under half
+ * of it.
+ *
+ * The caller guarantees nobody modifies the blocks meanwhile. written[i]
+ * says which this call sent and saw reach the device; of the rest, a
+ * block no longer held back was sent by someone else (or freed), and
+ * any other stays held back for a retry.
+ * mkfs -J 0 has no journal: step 0, then the targets in place.
+ */
 int cetrafs_journal_write_deferred(struct super_block *sb, struct buffer_head **bhs,
                                    const struct cetrafs_journal_owner *owners, const u32 *disk_crc, unsigned int n,
                                    bool *written, u32 *wcrc)

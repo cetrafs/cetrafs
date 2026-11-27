@@ -3375,10 +3375,12 @@ static int __cetrafs_apply_raw_to_vfs_inode(struct inode *inode, const cetrafs_i
  * setxattr of security.* reaches this node as a record refresh, which
  * goes through none of the VFS paths that tell the LSM, so the label it
  * cached -- and enforces -- stayed the old one. The record has no xattr
- * stamp; a setxattr moves ctime, in SECONDS. So the label is dropped
- * when ctime moved, and also once more after a refresh made while
- * ctime's second could still produce a change (seen no later than
- * ctime + 1): a second change in the same second leaves ctime equal.
+ * stamp; a setxattr moves ctime. ctime is stored in nanoseconds, but it
+ * is taken from the coarse clock, so two changes close together can
+ * leave it equal. So the label is dropped when ctime moved, and also
+ * once more after a refresh made no later than a second past ctime
+ * (seen_at <= ctime + 1, both in seconds): a later change within that
+ * window may not have moved ctime.
  * Caller holds inode_lock.
  */
 static atomic64_t cetrafs_label_invalidations = ATOMIC64_INIT(0);
