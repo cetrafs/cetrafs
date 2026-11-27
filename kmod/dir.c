@@ -962,11 +962,12 @@ static void cetrafs_dir_undo_end(void)
     xa_erase(&cetrafs_dir_undo_tasks, (unsigned long) current);
 }
 
-/* TEST ONLY: deliver the rename undo a pending SIGKILL check as before the
- * fix -- the control of tests/kernel/rename_undo_sigkill.sh. */
+/* TEST ONLY: deliver a pending SIGKILL to the steps a rename must finish
+ * -- its undo, and the old name's remove after the new name landed -- as
+ * before the fixes; the control of tests/kernel/rename_undo_sigkill.sh. */
 static bool cetrafs_rename_undo_killable;
 cetrafs_test_param(rename_undo_killable, cetrafs_rename_undo_killable, bool, 0644);
-MODULE_PARM_DESC(rename_undo_killable, "TEST ONLY: a SIGKILL also stops a rename's undo");
+MODULE_PARM_DESC(rename_undo_killable, "TEST ONLY: a SIGKILL also stops a rename's undo and its final old-name remove");
 
 /* TEST ONLY: a stale directory is re-read block by block by each walk,
  * as before audit 2026-11-14 P6 -- the control of
@@ -4341,6 +4342,7 @@ static int cetrafs_rename_locked(struct mnt_idmap *idmap,
     bool dotdot_moved = false;
     int late_err = 0; /* a failure after the destination name landed (N-26) */
     bool removed_first = false;
+    bool finishing;
     u8 discard_file_type;
     u8 old_file_type;
     u64 now;
@@ -4731,9 +4733,18 @@ static int cetrafs_rename_locked(struct mnt_idmap *idmap,
             msleep(cetrafs_ns_step_gap_ms); /* test-only, see the knob */
 
         /* A failure from here on leaves the file with both names and the
-         * count that says so: consistent, so nothing is given back. */
+         * count that says so: consistent, so nothing is given back. But
+         * the new name is already published, so this remove finishes the
+         * rename rather than starting one: like the undo, it is not
+         * stopped by a fatal signal. A SIGKILL here used to return
+         * -EINTR from a rename that had both names (audit N-105). */
+        finishing = !READ_ONCE(cetrafs_rename_undo_killable);
+        if (finishing)
+            cetrafs_dir_undo_begin();
         ret = cetrafs_dir_remove_entry(old_dir, &old_dentry->d_name, old_inode->i_ino, old_inode->i_mode, &discard_ino,
                                        &discard_file_type);
+        if (finishing)
+            cetrafs_dir_undo_end();
         if (ret)
             goto out;
     }
