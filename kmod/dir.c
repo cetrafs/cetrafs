@@ -312,19 +312,14 @@ static struct buffer_head *__cetrafs_dirent_bread_why(struct super_block *sb, u6
      * cetrafs_blk_tail_bread() does for every other block kind, so no
      * caller can aim a read -- and the journaled rewrite after it -- at
      * a block outside the data regions (audit N-250). */
-    chk = READ_ONCE(cetrafs_dirent_read_addr_unchecked) ? 0 : cetrafs_lba_run_check(sb, lba, 1);
-    if (chk == -EAGAIN) {
-        *why = -EAGAIN; /* past a layout this node has not caught up with */
-        return NULL;
-    }
-    if (chk) {
-        pr_err_ratelimited("dirent block %llu is not a data address -- refusing it (fsck)\n",
-                           (unsigned long long) lba);
-        if (cetrafs_tree_damage_unowned())
-            ino = generation = 0;
-        cetrafs_sb_corrupt_owner(sb, ino, generation);
-        *why = -EUCLEAN;
-        return NULL;
+    if (!READ_ONCE(cetrafs_dirent_read_addr_unchecked)) {
+        bool unowned = cetrafs_tree_damage_unowned();
+
+        chk = cetrafs_block_addr_check(sb, unowned ? 0 : ino, unowned ? 0 : generation, lba, "dirent");
+        if (chk) {
+            *why = chk; /* -EAGAIN: past a layout this node has not caught up with; -EUCLEAN: marked */
+            return NULL;
+        }
     }
 
     /* Read again on a mismatch rather than give up. A mismatch

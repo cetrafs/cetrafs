@@ -2937,15 +2937,9 @@ static int __cetrafs_blk_tail_read(struct super_block *sb, u64 ino, u64 generati
      * readers checked theirs before calling (inode.c); an inode's
      * xattr_block went straight here unchecked (rule 19's asymmetry), so
      * the one check now sits where all of them pass. */
-    chk = cetrafs_lba_run_check(sb, lba, 1);
-    if (chk == -EAGAIN)
-        return -EIO; /* past a layout this node cannot catch up with: refused, not damage */
-    if (chk) {
-        pr_err_ratelimited("%s block %llu is not a data address -- refusing it (fsck)\n", what,
-                           (unsigned long long) lba);
-        cetrafs_sb_corrupt_owner(sb, ino, generation);
-        return -EIO;
-    }
+    chk = cetrafs_block_addr_check(sb, ino, generation, lba, what);
+    if (chk)
+        return -EIO; /* not data (marked), or cannot tell: never -EAGAIN, a block in motion to a copy reader */
 
     v = cetrafs_read_stable(sb, lba, CETRAFS_BLK_TAIL_READ_RETRIES, CETRAFS_SR_FRESH, true, cetrafs_sr_blk_tail, &t,
                             &bh, &nread);

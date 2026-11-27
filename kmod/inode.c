@@ -3162,23 +3162,38 @@ u64 cetrafs_tree_read_fresh_count(void)
     return (u64) atomic64_read(&cetrafs_tree_reads_fresh);
 }
 
-/* cetrafs_extent_addr_check()'s refusal (kmod.h). */
-int cetrafs_extent_addr_refuse(struct inode *inode, int chk, u64 lba, u64 count, const char *what, u64 lblk)
+/* cetrafs_block_addr_check()'s refusal (kmod.h): -EAGAIN for "past a
+ * layout this node cannot catch up with", nothing marked; else logged,
+ * the owner marked, -EUCLEAN. */
+int cetrafs_block_addr_refuse(struct super_block *sb, u64 ino, u64 generation, int chk, u64 lba, u64 count,
+                              const char *what, u64 lblk)
 {
     if (chk == -EAGAIN)
-        return -EIO; /* past a layout this node cannot catch up with: refused, not damage */
+        return -EAGAIN;
     if (lblk != CETRAFS_ADDR_NO_LBLK)
         pr_err_ratelimited("ino=%llu: %s block %llu+%llu (logical block %llu) is not a data address, outside the data "
                            "area -- refusing it (fsck)\n",
-                           (unsigned long long) inode->i_ino, what, (unsigned long long) lba,
-                           (unsigned long long) count, (unsigned long long) lblk);
-    else
+                           (unsigned long long) ino, what, (unsigned long long) lba, (unsigned long long) count,
+                           (unsigned long long) lblk);
+    else if (count != 1)
         pr_err_ratelimited("ino=%llu: %s block %llu+%llu is not a data address, outside the data area -- refusing "
                            "it (fsck)\n",
-                           (unsigned long long) inode->i_ino, what, (unsigned long long) lba,
-                           (unsigned long long) count);
-    cetrafs_sb_corrupt_inode(inode);
+                           (unsigned long long) ino, what, (unsigned long long) lba, (unsigned long long) count);
+    else
+        pr_err_ratelimited("ino=%llu: %s block %llu is not a data address, outside the data area -- refusing it "
+                           "(fsck)\n",
+                           (unsigned long long) ino, what, (unsigned long long) lba);
+    cetrafs_sb_corrupt_owner(sb, ino, generation);
     return -EUCLEAN;
+}
+
+/* cetrafs_extent_addr_check()'s refusal (kmod.h). */
+int cetrafs_extent_addr_refuse(struct inode *inode, int chk, u64 lba, u64 count, const char *what, u64 lblk)
+{
+    int r = cetrafs_block_addr_refuse(inode->i_sb, inode->i_ino, cetrafs_inode_get_generation(inode), chk, lba, count,
+                                      what, lblk);
+
+    return r == -EAGAIN ? -EIO : r; /* cannot tell: refused, not damage */
 }
 
 /*

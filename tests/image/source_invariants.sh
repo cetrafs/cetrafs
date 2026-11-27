@@ -3097,19 +3097,22 @@ unhandled_check() { # <files...>: callers of cetrafs_lba_run_check() that never 
     done
 }
 CK="$(fns_with 'cetrafs_lba_run_check[(]' "$K"/*.c)"
-# Five direct callers since the file readers share cetrafs_extent_addr_check()
-# (kmod.h; its refusal, inode.c, is a caller here through the -EAGAIN it maps).
-[ "$(grep -c . <<<"$CK")" -ge 5 ] || fail "class 48: setup -- found only $(grep -c . <<<"$CK") callers of cetrafs_lba_run_check()"
+# Three direct callers since the file readers share cetrafs_extent_addr_check()
+# and the block readers cetrafs_block_addr_check() (kmod.h; their refusals,
+# inode.c, are callers here through the -EAGAIN they map; N-217, N-288).
+[ "$(grep -c . <<<"$CK")" -ge 3 ] || fail "class 48: setup -- found only $(grep -c . <<<"$CK") callers of cetrafs_lba_run_check()"
 any_fn_body "$K/inode.c" cetrafs_extent_addr_refuse | has -- '-EAGAIN' &&
-    pass "class 48: the shared extent address check maps 'cannot tell' to a refusal that marks nothing" ||
-    fail "class 48: cetrafs_extent_addr_refuse() no longer handles -EAGAIN"
+    any_fn_body "$K/inode.c" cetrafs_block_addr_refuse | has -- '-EAGAIN' &&
+    pass "class 48: the shared address checks map 'cannot tell' to a refusal that marks nothing" ||
+    fail "class 48: cetrafs_extent_addr_refuse()/cetrafs_block_addr_refuse() no longer handle -EAGAIN"
 # One check-and-mark for a file's addresses (audit 2026-11-22 N-217: six
 # open-coded copies, each with its own message). A function that calls
 # cetrafs_lba_run_check() and marks a FILE damaged is a copy grown back.
 addr_copies() { # <files...>: file:fn pairing the raw check with an inode mark
     local c
     for c in $(fns_with 'cetrafs_lba_run_check[(]' "$@"); do
-        if any_fn_body "$(dirname "$1")/${c%%:*}" "${c#*:}" | has 'cetrafs_sb_corrupt_inode[(]'; then echo "$c"; fi
+        # ...or its owner, for a reader with no inode in hand (N-288).
+        if any_fn_body "$(dirname "$1")/${c%%:*}" "${c#*:}" | has -E 'cetrafs_sb_corrupt_(inode|owner)[(]'; then echo "$c"; fi
     done
 }
 ACP="$(mktemp -d)"
@@ -3117,6 +3120,10 @@ printf 'static int cetrafs_new_extent_reader(struct inode *inode)\n{\n    int ch
 [ "$(addr_copies "$ACP/planted.c")" = "planted.c:cetrafs_new_extent_reader" ] &&
     pass "class 19: control -- a planted open-coded extent address check is found" ||
     fail "class 19: control -- the planted copy gave '$(addr_copies "$ACP/planted.c")'"
+printf 'static int cetrafs_new_block_reader(struct super_block *sb, u64 ino, u64 gen)\n{\n    int chk = cetrafs_lba_run_check(sb, 5, 1);\n\n    if (chk)\n        cetrafs_sb_corrupt_owner(sb, ino, gen);\n    return chk;\n}\n' >"$ACP/planted.c"
+[ "$(addr_copies "$ACP/planted.c")" = "planted.c:cetrafs_new_block_reader" ] &&
+    pass "class 19: control -- a planted open-coded block address check (owner mark) is found" ||
+    fail "class 19: control -- the planted owner copy gave '$(addr_copies "$ACP/planted.c")'"
 rm -rf "$ACP"
 AC="$(addr_copies "$K"/*.c | tr '\n' ' ')"
 [ -z "$AC" ] && pass "class 19: a file's disk addresses are refused through cetrafs_extent_addr_check() alone" ||

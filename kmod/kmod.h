@@ -284,6 +284,24 @@ static inline int cetrafs_extent_addr_check(struct inode *inode, u64 lba, u64 co
 
     return likely(!chk) ? 0 : cetrafs_extent_addr_refuse(inode, chk, lba, count, what, lblk);
 }
+/*
+ * The same check for a reader that has the owner's number and generation
+ * but no inode -- the tree, xattr and dirent block readers (audit
+ * 2026-11-22 N-288). One message, one mark. 'Cannot tell' is -EAGAIN
+ * here, left to the caller to map: the file readers above and the
+ * tail-checked block reader refuse it as -EIO (to the copy readers
+ * -EAGAIN means a block in motion), the dirent reader passes it up as the
+ * transient it is.
+ */
+int cetrafs_block_addr_refuse(struct super_block *sb, u64 ino, u64 generation, int chk, u64 lba, u64 count,
+                              const char *what, u64 lblk);
+static inline int cetrafs_block_addr_check(struct super_block *sb, u64 ino, u64 generation, u64 lba,
+                                           const char *what)
+{
+    int chk = cetrafs_lba_run_check(sb, lba, 1);
+
+    return likely(!chk) ? 0 : cetrafs_block_addr_refuse(sb, ino, generation, chk, lba, 1, what, CETRAFS_ADDR_NO_LBLK);
+}
 int cetrafs_sb_adjust_free_inodes(struct super_block *sb, s64 delta);
 int cetrafs_sb_get_free_inodes(struct super_block *sb, u64 *out);
 bool cetrafs_sb_statfs_fill_begin(struct super_block *sb);
