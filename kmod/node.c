@@ -1365,7 +1365,6 @@ int cetrafs_node_register(struct super_block *sb,
                           u8 out_uuid[CETRAFS_NODE_UUID_LEN])
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
-    const char *uuid_str;
     uuid_t my_uuid;
     cetrafs_node_entry_t ne;
     u32 count, idx;
@@ -1379,14 +1378,9 @@ int cetrafs_node_register(struct super_block *sb,
     if (!(le64_to_cpu(raw_sb->features_incompat) & CETRAFS_FEAT_INCOMPAT_NODE_REGISTRY))
         return -EOPNOTSUPP;
 
-    uuid_str = get_stable_machine_uuid();
-    if (!uuid_str)
-        return -EIO;
-
-    ret = uuid_parse(uuid_str, &my_uuid);
+    ret = cetrafs_node_my_uuid(my_uuid.b);
     if (ret)
         return ret;
-
     memcpy(out_uuid, my_uuid.b, CETRAFS_NODE_UUID_LEN);
 
     count = le32_to_cpu(raw_sb->node_table_count);
