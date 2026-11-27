@@ -837,9 +837,9 @@ struct cetrafs_sb_info {
     /* Zone Group records found unreadable (cetrafs_sb_zg_note_unreadable()):
      * reported once each, then left out of every claim. */
     DECLARE_BITMAP(zg_unreadable, CETRAFS_MAX_ZONE_GROUPS);
-    /* jiffies before which a record marked there is not read again
-     * (cetrafs_sb_zg_unreadable_skip()). */
-    unsigned long zg_unreadable_until;
+    /* Per Zone Group: jiffies before which a record marked there is not
+     * read again (cetrafs_sb_zg_unreadable_skip()). */
+    unsigned long zg_unreadable_until[CETRAFS_MAX_ZONE_GROUPS];
     /* Per Zone Group: jiffies of this node's last claim or allocation in
      * it, and how long its empty space stays after that before the
      * heartbeat hands it back (cetrafs_sb_zg_in_handback_grace()). */
@@ -8036,27 +8036,51 @@ MODULE_PARM_DESC(zg_unreadable_recheck_always, "TEST ONLY: re-read a Zone Group 
  * (cetrafs_read_stable()), about a quarter of a second, and the
  * allocator asks for every record on every ENOSPC: a node that owned no
  * group behind one damaged record took half a second per failed block.
- * Every CETRAFS_ZG_UNREADABLE_RECHECK_SECS one read does go to the
+ * Every 30 s (zg_unreadable_recheck_secs) one read does go to the
  * device, so a record misjudged -- a tear that outlasted the budget --
  * is taken back (cetrafs_sb_zg_note_readable()).
  */
-#define CETRAFS_ZG_UNREADABLE_RECHECK_SECS 30
+/*
+ * The deadline is each record's own. It was one per mount: the first
+ * marked record read after it expired, still damaged, re-armed it for
+ * every marked record, and the sweeps read records in ascending order --
+ * so while a lower-numbered one stayed damaged, a higher-numbered one
+ * misjudged was never read again, unclaimable until remount (audit
+ * 2026-11-22 N-283).
+ */
+static unsigned int cetrafs_zg_unreadable_recheck_secs = 30;
+cetrafs_test_param(zg_unreadable_recheck_secs, cetrafs_zg_unreadable_recheck_secs, uint, 0644);
+MODULE_PARM_DESC(zg_unreadable_recheck_secs, "TEST ONLY: seconds a Zone Group record marked unreadable is answered from the mark");
+/* TEST ONLY: one re-check re-arms every marked record, as the shared
+ * deadline did -- the control of tests/kernel/zg_unreadable_recheck_each.sh. */
+static bool cetrafs_zg_unreadable_rearm_all;
+cetrafs_test_param(zg_unreadable_rearm_all, cetrafs_zg_unreadable_rearm_all, bool, 0644);
+MODULE_PARM_DESC(zg_unreadable_rearm_all, "TEST ONLY: a damaged Zone Group record re-read re-arms every marked one");
 
 bool cetrafs_sb_zg_unreadable_skip(struct super_block *sb, u32 zg_id)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
 
     return sbi && zg_id < CETRAFS_MAX_ZONE_GROUPS && !READ_ONCE(cetrafs_zg_unreadable_recheck_always) &&
-           test_bit(zg_id, sbi->zg_unreadable) && time_before(jiffies, READ_ONCE(sbi->zg_unreadable_until));
+           test_bit(zg_id, sbi->zg_unreadable) && time_before(jiffies, READ_ONCE(sbi->zg_unreadable_until[zg_id]));
 }
 
-/* A marked record was read again and is still damaged. */
-void cetrafs_sb_zg_unreadable_rearm(struct super_block *sb)
+/* Marked record 'zg_id' was read again and is still damaged. */
+void cetrafs_sb_zg_unreadable_rearm(struct super_block *sb, u32 zg_id)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
+    unsigned long until = jiffies + READ_ONCE(cetrafs_zg_unreadable_recheck_secs) * HZ;
+    u32 z;
 
-    if (sbi)
-        WRITE_ONCE(sbi->zg_unreadable_until, jiffies + CETRAFS_ZG_UNREADABLE_RECHECK_SECS * HZ);
+    if (!sbi || zg_id >= CETRAFS_MAX_ZONE_GROUPS)
+        return;
+    if (READ_ONCE(cetrafs_zg_unreadable_rearm_all)) {
+        for (z = 0; z < CETRAFS_MAX_ZONE_GROUPS; z++)
+            if (z == zg_id || test_bit(z, sbi->zg_unreadable))
+                WRITE_ONCE(sbi->zg_unreadable_until[z], until); /* test-only; see the parameter */
+        return;
+    }
+    WRITE_ONCE(sbi->zg_unreadable_until[zg_id], until);
 }
 
 /* A marked record verified: the mark was a tear's, not damage. */

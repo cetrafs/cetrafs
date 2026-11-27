@@ -282,7 +282,7 @@ static int __cetrafs_read_zg(struct super_block *sb, u32 zg_id, cetrafs_zone_gro
             pr_err("ZG %u: its record %s -- damaged; this node leaves the group alone "
                    "(no claim, no release) until `fsck.cetra -r` rebuilds it\n",
                    zg_id, misdirected ? "names another Zone Group" : "failed its checksum repeatedly");
-        cetrafs_sb_zg_unreadable_rearm(sb);
+        cetrafs_sb_zg_unreadable_rearm(sb, zg_id);
     }
     return -EUCLEAN;
 }

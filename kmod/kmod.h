@@ -396,7 +396,7 @@ bool cetrafs_sb_zg_owned_cached(struct super_block *sb, u32 zg_id);
 bool cetrafs_sb_zg_note_unreadable(struct super_block *sb, u32 zg_id);
 u32 cetrafs_sb_zg_unreadable_count(struct super_block *sb);
 bool cetrafs_sb_zg_unreadable_skip(struct super_block *sb, u32 zg_id);
-void cetrafs_sb_zg_unreadable_rearm(struct super_block *sb);
+void cetrafs_sb_zg_unreadable_rearm(struct super_block *sb, u32 zg_id);
 void cetrafs_sb_zg_note_readable(struct super_block *sb, u32 zg_id);
 /* fs.c: the hand-back grace (cetrafs_sb_zg_in_handback_grace()). Its
  * bounds: never so short that a fast writer
