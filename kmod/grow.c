@@ -273,6 +273,11 @@ MODULE_PARM_DESC(grow_publish_stall_ms, "TEST ONLY: pause a live grow just befor
 static bool cetrafs_grow_publish_recheck_off;
 cetrafs_test_param(grow_publish_recheck_off, cetrafs_grow_publish_recheck_off, bool, 0644);
 MODULE_PARM_DESC(grow_publish_recheck_off, "TEST ONLY: publish a live grow without re-checking its claim");
+/* TEST ONLY: a grow that lost its claim keeps its pool credit, as before
+ * audit 2026-11-22 N-246 -- tests/kernel/grow_claim_lost.sh. */
+static bool cetrafs_grow_claim_lost_keeps_credit;
+cetrafs_test_param(grow_claim_lost_keeps_credit, cetrafs_grow_claim_lost_keeps_credit, bool, 0644);
+MODULE_PARM_DESC(grow_claim_lost_keeps_credit, "TEST ONLY: a grow that lost its claim keeps its pool credit");
 
 /* Point the old tail at a new segment of the 'magic' chain; nothing to
  * do when the superblock names it (the table's first grow, tail 0). */
@@ -368,6 +373,12 @@ int cetrafs_grow_commit(struct super_block *sb, const struct cetrafs_grow_plan *
         rc = cetrafs_grow_claim_held(sb, plan->claim);
         if (rc) {
             pr_err("grow: the growfs claim was lost before the publish (%d) -- nothing published\n", rc);
+            /* Definitely not published, as a refused publish below: the
+             * pool credit comes back out now, by this grow's id, rather
+             * than overstating the free space until a later grow or a
+             * mount heals it (audit 2026-11-22 N-246). */
+            if (!READ_ONCE(cetrafs_grow_claim_lost_keeps_credit))
+                cetrafs_grow_uncredit(sb, plan, id);
             return rc;
         }
     }

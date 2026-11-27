@@ -32,14 +32,17 @@ FSCK0="$(ct_tmp gcl0)"
 FSCK1="$(ct_tmp gcl1)"
 
 # <recheck_off 0|1> -> "<growfs rc> <layout_gen before> <after> <fsck ok|bad>"
+# <recheck_off 0|1> [keeps_credit 0|1]
 probe() {
-    local img dev pd g0 g1 rc=0 r row="" st ok f
+    local img dev pd g0 g1 rc=0 r row="" st ok f b0 b1
     img="$(ct_image 1600 "gcl$1")"
     dev="$(ct_loop "$img")"
     ct_mkfs "$dev" -s 600M -b 512 -z 1 -J 0 -N 1024 -f >/dev/null
     ct_mount "$dev" "$MNT"
     pd="$(ct_procdir "$dev")"
     g0="$(sed -n 's/^layout_gen: //p' "$pd/info")"
+    b0="$(stat -f -c %f "$MNT")"
+    echo "${2:-0}" >$P/grow_claim_lost_keeps_credit
     echo "$1" >$P/grow_publish_recheck_off
     echo 5000 >$P/grow_publish_stall_ms
     ct_growfs "$dev" -s 1400M >/dev/null 2>&1 &
@@ -58,7 +61,9 @@ probe() {
     wait "$gpid" || rc=$?
     echo 0 >$P/grow_publish_stall_ms
     echo 0 >$P/grow_publish_recheck_off
+    echo 0 >$P/grow_claim_lost_keeps_credit
     g1="$(sed -n 's/^layout_gen: //p' "$pd/info")"
+    b1="$(stat -f -c %f "$MNT")"
     ct_umount "$MNT" >/dev/null
     # The retaken row is a stranger's claim now: its holder would release
     # it; free it, as it would, before the remount heals the dead grow's
@@ -68,10 +73,13 @@ probe() {
     ct_umount "$MNT" >/dev/null
     if [ "$1" = 0 ]; then f="$FSCK0"; else f="$FSCK1"; fi
     ct_fsck "$dev" >"$f" 2>&1 && ok=ok || ok=bad
-    echo "$rc $g0 $g1 $ok ${row:-none}"
+    echo "$rc $g0 $g1 $ok ${row:-none} $((b1 - b0))"
 }
-read -r RC G0 G1 OK ROW <<<"$(probe 0)"
-read -r RC0 H0 H1 OK0 ROW0 <<<"$(probe 1)"
+[ -w $P/grow_claim_lost_keeps_credit ] || { fail "grow_claim_lost_keeps_credit is missing"; ct_exit; }
+ct_param_set grow_claim_lost_keeps_credit 0
+read -r RC G0 G1 OK ROW DB <<<"$(probe 0)"
+read -r RC0 H0 H1 OK0 ROW0 DB0 <<<"$(probe 1)"
+read -r RCK K0 K1 OKK ROWK DBK <<<"$(probe 0 1)"
 log "claim retaken before the publish: growfs rc $RC, layout_gen $G0 -> $G1, fsck $OK (row $ROW)"
 log "control (no re-check): growfs rc $RC0, layout_gen $H0 -> $H1, fsck $OK0 (row $ROW0)"
 [ "$ROW" != none ] && [ "$ROW0" != none ] || fail "setup: the grow's claim row was never found"
@@ -81,4 +89,12 @@ log "control (no re-check): growfs rc $RC0, layout_gen $H0 -> $H1, fsck $OK0 (ro
     fail "2: fsck is not clean after the refused grow: $(grep -m3 '^ERR' "$FSCK0" | tr '\n' ' ')"
 [ "$H1" != "$H0" ] && pass "control: without the re-check the same grow published -- the suite discriminates" ||
     fail "control: the grow did not publish even without the re-check -- the suite cannot tell"
+# The refused grow took its pool credit back: statfs shows no free space
+# the volume does not have (audit 2026-11-22 N-246).
+log "free blocks across the refused grow: $DB; control (credit kept): $DBK (rc $RCK, layout_gen $K0 -> $K1)"
+[ "$ROWK" != none ] && [ "$RCK" != 0 ] && [ "$K1" = "$K0" ] || fail "setup: the credit-kept round did not refuse its grow"
+[ "$DB" = 0 ] && pass "3: the refused grow's pool credit came back out (free blocks unchanged)" ||
+    fail "3: the refused grow left $DB free blocks credited"
+[ "$DBK" -gt 0 ] && pass "control: with the credit kept, statfs counted $DBK blocks the volume does not have" ||
+    fail "control: the kept credit did not show ($DBK) -- 3 cannot tell"
 ct_exit
