@@ -1366,8 +1366,26 @@ static enum cetrafs_stamp_verdict cetrafs_cas_stamp_judge(u64 dev, u64 pre, cons
     unsigned int i;
     u32 next = (u32) pre + 1;
 
-    if (!dev || !pre)
-        return CETRAFS_SV_UNDECIDABLE; /* not a stamped region */
+    /* A zero pre-image stamp is a sector no swap has written yet -- mkfs
+     * leaves every one at 0 -- and it is judged like any other: no swap
+     * ever writes 0 (cetrafs_cas_stamp_next()), so a device still at 0
+     * means none landed, and a peer's first swap from it carries the low
+     * half 1. What a zero does NOT tell apart is an unstamped region,
+     * whose swaps write no stamp either: that is the case where this
+     * call's own issued stamps are 0, and only that one is undecidable.
+     * Reading every fresh sector as unstamped made a timed-out first
+     * swap whose re-read found a peer's swap since (neither our post-
+     * nor our pre-image, cetrafs_cas_judge_region()) end the mount
+     * where one swap later it is decided (audit N-131). */
+    if (!pre) {
+        if (!n)
+            return CETRAFS_SV_UNDECIDABLE;
+        for (i = 0; i < n; i++)
+            if (!issued[i])
+                return CETRAFS_SV_UNDECIDABLE; /* not a stamped region */
+    }
+    if (!dev)
+        return pre ? CETRAFS_SV_UNDECIDABLE : CETRAFS_SV_NOT_YET; /* a stamp never returns to 0 */
     for (i = 0; i < n; i++)
         if (issued[i] == dev)
             return CETRAFS_SV_LANDED;
