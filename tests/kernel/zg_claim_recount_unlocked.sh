@@ -28,6 +28,12 @@ MNT="$(ct_mnt zgrec)"
 ct_track mnt "$MNT"
 ct_param_set zg_recount_locked 0
 ct_param_set zg_reconcile_stall_ms 0
+# The planted dead peer advertises our stale window, and a loop device
+# has no CAW: the mount gate watches the peer that long before it may
+# mount. 20 s, not the default 120 s -- the gate is not what this suite
+# is about (each round otherwise sleeps two minutes).
+ct_param_set stale_secs 20
+ct_param_set hb_interval_secs 5
 field() { tr ' ' '\n' <<<"$2" | sed -n "s/^$1=//p" | head -1; }
 info() { sed -n "s/^$1: //p" "$(ct_procdir "$DEV")/info"; }
 

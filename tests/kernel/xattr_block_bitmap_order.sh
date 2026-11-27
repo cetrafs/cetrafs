@@ -50,7 +50,9 @@ umount "$MNT"
 # fsck needs a block device: on a plain file it stops at BLKGETSIZE64,
 # and a check that never ran reports nothing.
 SNAPDEV="$(ct_loop "$SNAP")"
-OUT="$("$ROOT/userspace/fsck.cetra" "$SNAPDEV" 2>&1 || true)"
+# The copy carries this mount's row as REGISTERED and nobody beats it:
+# fsck would watch it for the longest window (240 s) before going ahead.
+OUT="$(CETRAFS_PEER_PROBE_SECS=2 "$ROOT/userspace/fsck.cetra" "$SNAPDEV" 2>&1 || true)"
 echo "$OUT" | grep -q '^cetrafs fsck:' ||
     { echo "$OUT" | tail -3; fail "setup: fsck did not complete on the copy -- nothing below is measured"; ct_exit; }
 if echo "$OUT" | grep -q 'referenced by an inode but marked FREE'; then

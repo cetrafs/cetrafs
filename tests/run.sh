@@ -135,7 +135,10 @@ BATCH_START=$SECONDS
 #   watch     seconds the module said it would spend watching registry
 #             rows ("watching it [up to] Ns", and the no-CAW gate's
 #             "waiting Ns to see whether" -- an upper bound, the gate ends
-#             early on a verdict); the re-attach watch is 5 s under the
+#             early on a verdict), plus the tools' "watching for Ns to
+#             see whether" in the suite's own output (fsck/mkfs/growfs,
+#             which a suite can shorten with CETRAFS_PEER_PROBE_SECS);
+#             the re-attach watch is 5 s under the
 #             harness unless a suite asks for the real one (ct_real_watch)
 #   wait_for  seconds spent inside wait_for polls (lib/harness.sh)
 #   timeouts  wait_for polls that ran out; a passing suite with these is
@@ -183,6 +186,9 @@ for s in "${SUITES[@]}"; do
     echo "$OUT"
     TOOK=$((SECONDS - START))
     WATCH="$(watch_secs "$KMARK")"
+    # The tools' own registry watches (fsck, mkfs, growfs) print to the suite's output.
+    WATCH=$((WATCH + $(awk '/watching (for |it )?[0-9]+s to see whether/ {
+            x = $0; sub(/.*watching (for |it )?/, "", x); sub(/s.*/, "", x); s += x } END { print s + 0 }' <<<"$OUT")))
     read -r WAITED WTO < <(awk '{ s += $1; if ($2 != 0) n++ } END { print s + 0, n + 0 }' "$CT_WAIT_LOG")
     PROFILE+=("$s $TOOK $WATCH $WAITED $WTO")
     P="$(grep -c '^PASS:' <<<"$OUT")"

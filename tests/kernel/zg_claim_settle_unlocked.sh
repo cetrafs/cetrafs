@@ -26,6 +26,12 @@ MNT="$(ct_mnt zgset)"
 ct_track mnt "$MNT"
 ct_param_set zg_settle_locked 0
 ct_param_set zg_settle_stall_ms 0
+# The planted dead peer advertises our stale window, and a loop device
+# has no CAW: the mount gate watches the peer that long before it may
+# mount. 20 s, not the default 120 s -- the gate is not what this suite
+# is about (each round otherwise sleeps two minutes).
+ct_param_set stale_secs 20
+ct_param_set hb_interval_secs 5
 
 # <tag> <locked 0|1> -> RES
 round() {

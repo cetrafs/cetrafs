@@ -27,6 +27,11 @@ MNT="$(ct_mnt sbp)"
 ct_track mnt "$MNT"
 ct_mkfs "$DEV" -z 3 -b 512 -J 0 -N 1024 -f >/dev/null
 ct_param_set scrub 0
+# The planted dead peer advertises our stale window and a loop device has
+# no CAW: the mount gate watches it that long first. 20 s, not 120 s --
+# the gate is not what this suite is about.
+ct_param_set stale_secs 20
+ct_param_set hb_interval_secs 5
 poke_dead_peer "$DEV" 5 ab
 "$ZG_POKE" "$DEV" 2 5 >/dev/null
 ct_mount "$DEV" "$MNT"
