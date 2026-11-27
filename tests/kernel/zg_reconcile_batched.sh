@@ -8,8 +8,8 @@
 # beside them, all under alloc_mutex: ~3 minutes per Zone Group at
 # 64 TiB, and the mount of a restarted host serving nothing meanwhile
 # (audit 2026-11-14 P3). The bitmap is now read forced-fresh as one
-# batch per group (cetrafs_bg_prefetch_bitmap()), counted word-wise, and
-# a recount of a Zone Group not cached yet runs outside alloc_mutex.
+# batch per group (cetrafs_bg_prefetch_bitmap()) before alloc_mutex is
+# taken, and counted word-wise.
 #
 # A volume of 1 GiB groups (8 bitmap blocks each) is mounted, and the
 # loop device's completed read requests over the mount are counted: the

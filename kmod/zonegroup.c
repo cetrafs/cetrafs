@@ -1422,7 +1422,7 @@ static int __cetrafs_zg_try_claim_one(struct super_block *sb,
         bool was_cached = cetrafs_sb_zg_owned_cached(sb, zg_id);
 
         /* At mount, cached only after the recount below, as a claim
-         * does: the recount then runs quiet, outside alloc_mutex
+         * does: nothing allocates from the group while it is recounted
          * (cetrafs_bg_reconcile_free_count_uncached()). */
         if (!at_mount)
             cetrafs_sb_cache_zg_ownership(sb, zg_id);

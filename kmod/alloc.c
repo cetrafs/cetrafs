@@ -4985,28 +4985,24 @@ static int cetrafs_reconcile_locked(struct super_block *sb, u32 bg_id, s64 *out_
 
 /*
  * The recount of a member of a Zone Group this node has not cached yet
- * (a claim, a steal, the mount's re-attach): nothing allocates from it,
- * frees into it go to its queue, the drain and the scrub skip it -- all
- * of them ask cetrafs_sb_zg_owned_cached() -- so nothing accrues a delta
- * for it. That holds on a device with CAW only: without one (a volume
- * only one node mounts) a free goes straight to the bitmap whatever
- * the cache says (__cetrafs_free_data_extent()'s guard), and can accrue
- * a delta for a group recounted here. alloc_mutex, which every other
- * recount holds against
- * exactly those, would only stall this node's allocating writes for the
- * CAW's round trip (audit 2026-11-14 P3). Refused, as a programming
+ * (a claim, a steal, the mount's re-attach). Under alloc_mutex, like
+ * every recount: the cache gates allocation, the drain and the scrub,
+ * but not every free -- on a device without CAW a free goes straight to
+ * the bitmap whatever the cache says (__cetrafs_free_data_extent()), so
+ * a file deleted while its group was being claimed cleared its bits
+ * after the count and had its delta dropped with the recount's, leaving
+ * the count short by its blocks (audit N-82's sibling). It ran outside
+ * the mutex to spare this node's writes the CAW round trip (audit
+ * 2026-11-14 P3); the mutex is held per Block Group, the bitmap is read
+ * before it is taken (cetrafs_bg_prefetch_bitmap()), and a matching
+ * count keeps its epoch with no swap at all. Refused, as a programming
  * error, if the Zone Group IS cached.
  */
 int cetrafs_bg_reconcile_free_count_uncached(struct super_block *sb, u32 bg_id, u32 zg_id, s64 *out_delta,
                                              bool keep_epoch)
 {
-    if (out_delta)
-        *out_delta = 0;
-    if (READ_ONCE(cetrafs_reconcile_serial))
-        return cetrafs_bg_reconcile_free_count(sb, bg_id, out_delta, keep_epoch);
-    if (WARN_ON_ONCE(cetrafs_sb_zg_owned_cached(sb, zg_id)))
-        return cetrafs_bg_reconcile_free_count(sb, bg_id, out_delta, keep_epoch);
-    return cetrafs_reconcile_locked(sb, bg_id, out_delta, keep_epoch);
+    WARN_ON_ONCE(cetrafs_sb_zg_owned_cached(sb, zg_id));
+    return cetrafs_bg_reconcile_free_count(sb, bg_id, out_delta, keep_epoch);
 }
 
 int cetrafs_bg_reconcile_free_count(struct super_block *sb, u32 bg_id, s64 *out_delta, bool keep_epoch)
