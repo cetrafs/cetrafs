@@ -2356,6 +2356,19 @@ static int cetrafs_bg_count_mutate(void *image, unsigned int len, void *priv)
          * reconciles under a new epoch that refuses the old one's
          * deltas above -- so no legal interleaving passes through
          * zero, and a refusal here is divergence, not a race. */
+        /* Nor above the group's size: a group whose count reads more
+         * free blocks than it has never reads EMPTY, so it is never
+         * handed back or released (audit N-96). Same divergence, same
+         * refusal -- for a delta that ADDS free blocks only: one that
+         * takes some away moves an already-wrong count toward the
+         * truth, and refusing it would freeze the error in place. */
+        if (ctx->value > 0 && (u64) want > cetrafs_le64(bg->data_block_count)) {
+            pr_err("BG %u free delta %lld would take the count above the group's %llu blocks (%llu)\n", ctx->bg_id,
+                   (long long) ctx->value, (unsigned long long) cetrafs_le64(bg->data_block_count),
+                   (unsigned long long) cetrafs_le64(bg->free_data_blocks));
+            ctx->refused = true;
+            return -EINVAL;
+        }
         if (want < 0) {
             /* A count, never negative -- same refusal as the ZG
              * aggregate's mutator: fsck cross-checks these.
