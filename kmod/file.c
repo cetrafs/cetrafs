@@ -10112,6 +10112,13 @@ static unsigned int cetrafs_setattr_guard_stall_ms;
 cetrafs_test_param(setattr_guard_stall_ms, cetrafs_setattr_guard_stall_ms, uint, 0644);
 MODULE_PARM_DESC(setattr_guard_stall_ms, "TEST ONLY: pause a setattr between its foreign-user check and its swap");
 
+/* TEST ONLY: a grow-truncate whose publish is refused keeps the grown
+ * size in-core, as before audit 2026-11-22 N-74 -- the control of
+ * tests/kernel/setattr_rollback.sh. */
+static bool cetrafs_setattr_grow_kept_on_fail;
+cetrafs_test_param(setattr_grow_kept_on_fail, cetrafs_setattr_grow_kept_on_fail, bool, 0644);
+MODULE_PARM_DESC(setattr_grow_kept_on_fail, "TEST ONLY: a refused grow-truncate keeps its grown size in-core");
+
 /* TEST ONLY: refuse setattr's next namespace publish, as a CAS the
  * device refused would (tests/kernel/setattr_rollback.sh). */
 static bool cetrafs_setattr_ns_fail_once;
@@ -10127,6 +10134,7 @@ static int cetrafs_setattr_locked(struct mnt_idmap *idmap, struct dentry *dentry
         struct timespec64 atime, mtime, ctime;
     } saved;
     struct inode *inode = d_inode(dentry);
+    loff_t grown_from = -1; /* the size before a grow-truncate, to put back if the publish is refused */
     u32 judged_owner = CETRAFS_NODE_ID_NONE, guard_node = 0;
     u64 judged_readers = 0;
     bool guard = false;
@@ -10235,6 +10243,7 @@ static int cetrafs_setattr_locked(struct mnt_idmap *idmap, struct dentry *dentry
             if (attr->ia_size < i_size_read(inode))
                 ret = cetrafs_truncate_shrink(inode, attr->ia_size);
             else {
+                grown_from = i_size_read(inode);
                 cetrafs_zero_post_eof(inode, i_size_read(inode), attr->ia_size);
                 truncate_setsize(inode, attr->ia_size);
             }
@@ -10344,6 +10353,16 @@ static int cetrafs_setattr_locked(struct mnt_idmap *idmap, struct dentry *dentry
             inode_set_atime_to_ts(inode, saved.atime);
             inode_set_mtime_to_ts(inode, saved.mtime);
             inode_set_ctime_to_ts(inode, saved.ctime);
+            /* A grow is in-core only until write_vfs_inode() below: put
+             * the size back too, or the dirty inode publishes it at its
+             * next writeback and a truncate that reported failure
+             * happens after all (audit 2026-11-22 N-74). A shrink has
+             * published before this point and stays. */
+            if (grown_from >= 0 && !READ_ONCE(cetrafs_setattr_grow_kept_on_fail)) {
+                filemap_invalidate_lock(inode->i_mapping);
+                truncate_setsize(inode, grown_from);
+                filemap_invalidate_unlock(inode->i_mapping);
+            }
             return ret;
         }
     }

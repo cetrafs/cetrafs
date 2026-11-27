@@ -12,7 +12,8 @@
 # setattr_ns_fail_once refuses one publish, as a device error would.
 #
 # DISCRIMINATION: without the rollback the failed chmod shows through
-# the descriptor, and a futimens on it makes the mode durable.
+# the descriptor, and a futimens on it makes the mode durable; with
+# setattr_grow_kept_on_fail=1 a refused grow-truncate becomes durable.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -56,6 +57,34 @@ ct_mount "$DEV" "$MNT"
 M="$(stat -c %a "$MNT/f")"
 [ "$M" = 644 ] && pass "and a later futimens did not publish it (mode 644 after a remount)" ||
     fail "the failed chmod became durable through a later futimens: mode $M after a remount"
+# A grow-truncate is in-core until the record is written after the CAS:
+# a refused one must put the size back, or the inode's writeback
+# publishes it later (audit 2026-11-22 N-74). <kept 0|1> -> size after
+# a remount.
+grow_refused() {
+    ct_param_set setattr_grow_kept_on_fail "$1"
+    ct_param_set setattr_ns_fail_once 1
+    truncate -s 1M "$MNT/f" 2>/dev/null && echo "grow-succeeded"
+    ct_param_set setattr_ns_fail_once 0
+    ct_param_set setattr_grow_kept_on_fail 0
+    stat -c 'incore=%s' "$MNT/f"
+    sync
+    ct_umount "$MNT"
+    ct_mount "$DEV" "$MNT"
+    stat -c 'durable=%s' "$MNT/f"
+}
+[ -w /sys/module/cetrafs/parameters/setattr_grow_kept_on_fail ] || { fail "setattr_grow_kept_on_fail is missing"; ct_exit; }
+S0="$(stat -c %s "$MNT/f")"
+G="$(grow_refused 0 | tr '\n' ' ')"
+GC="$(grow_refused 1 | tr '\n' ' ')"
+log "refused grow from $S0: $G; control (size kept): $GC"
+grep -q grow-succeeded <<<"$G$GC" && { fail "setup: a grow succeeded although its publish was to be refused"; ct_exit; }
+grep -q "incore=$S0 durable=$S0" <<<"$G" && pass "a grow whose publish was refused leaves the size at $S0" ||
+    fail "the refused grow shows or became durable: $G"
+grep -q "durable=1048576" <<<"$GC" &&
+    pass "control: with the size kept in-core, the refused grow became durable ($GC)" ||
+    fail "control: $GC -- the suite does not reach the kept size"
+
 ct_umount "$MNT"
 OUT="$(ct_fsck "$DEV" 2>&1 || true)"
 grep -qE '^ERR' <<<"$OUT" && fail "fsck: $(grep '^ERR' <<<"$OUT" | head -3)" || pass "fsck clean"
