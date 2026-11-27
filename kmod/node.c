@@ -1151,6 +1151,26 @@ static unsigned int cetrafs_row_watch_secs;
 cetrafs_test_param(row_watch_secs, cetrafs_row_watch_secs, uint, 0644);
 MODULE_PARM_DESC(row_watch_secs, "TEST ONLY: watch a row with our identity this many seconds, not the stale window");
 
+/*
+ * Sleep 'ms' for a mount-time registry watch, ending early only for a
+ * FATAL signal (-EINTR). msleep_interruptible() returned on any pending
+ * signal, so a mount from a process that merely caught one -- a
+ * SIGCHLD, a SIGWINCH, a handler's SIGUSR1 -- abandoned the watch and
+ * failed the mount (audit N-199). A killable sleep is not woken by a
+ * non-fatal signal at all, so it does not spin with one pending either.
+ */
+static int cetrafs_node_watch_sleep(unsigned int ms)
+{
+    unsigned long until = jiffies + msecs_to_jiffies(ms);
+
+    while (time_before(jiffies, until)) {
+        if (fatal_signal_pending(current))
+            return -EINTR;
+        schedule_timeout_killable(until - jiffies);
+    }
+    return fatal_signal_pending(current) ? -EINTR : 0;
+}
+
 static int cetrafs_node_row_quiet(struct super_block *sb, u32 idx, const cetrafs_node_entry_t *ne)
 {
     u32 pi = min_t(u32, cetrafs_le32(ne->hb_interval_secs), CETRAFS_HB_INTERVAL_MAX_SECS);
@@ -1186,7 +1206,7 @@ static int cetrafs_node_row_quiet(struct super_block *sb, u32 idx, const cetrafs
         "node registration: row %u carries this machine's identity and was not left cleanly -- watching it "
         "%us to be sure no other machine is using it\n",
         idx, window_test ? window_test : window);
-    if (msleep_interruptible((window_test ? window_test : window) * 1000))
+    if (cetrafs_node_watch_sleep((window_test ? window_test : window) * 1000))
         return -EINTR;
     ret = cetrafs_read_node_entry(sb, idx, &now);
     if (ret)
@@ -2172,7 +2192,7 @@ int cetrafs_node_repair_claim_exists(struct super_block *sb, bool *out_exists, c
             "alive\n",
             window);
     for (waited = 0; waited < window && !*out_exists; waited++) {
-        if (msleep_interruptible(1000)) {
+        if (cetrafs_node_watch_sleep(1000)) {
             ret = -EINTR;
             goto out;
         }
