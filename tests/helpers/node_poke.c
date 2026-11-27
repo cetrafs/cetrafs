@@ -368,6 +368,16 @@ int main(int argc, char **argv)
     uint64_t last_seen = strtoull(argv[5], NULL, 0);
 
     memset(&ne, 0, sizeof(ne));
+    /* FREE is written as every writer that gives a row back writes it:
+     * all zeros, no checksum. A FREE row with anything in it is a
+     * damaged live row (fsck says so, audit 2026-11-22 N-165); plant
+     * one with NODE_POKE_FREE_DIRTY=1 in the environment. */
+    if (state == CETRAFS_NODE_STATE_FREE && !getenv("NODE_POKE_FREE_DIRTY")) {
+        pwrite_all(fd, &ne, sizeof(ne), row_off);
+        close(fd);
+        printf("node_poke: row=%u state=0 (blank)\n", row);
+        return 0;
+    }
     memset(ne.node_uuid, uuid_byte, sizeof(ne.node_uuid));
     ne.state = cetrafs_cpu_to_le32(state);
     ne.hb_seq = cetrafs_cpu_to_le64(1);

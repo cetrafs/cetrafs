@@ -4952,14 +4952,27 @@ int main(int argc, char **argv)
         /* one row per block as of v0x0007 */
         pread_all(fd, &ne, sizeof(ne), (off_t) (cetrafs_le64(sb.node_table_start) + n) * CETRAFS_BLOCK_SIZE);
         /* A damaged row stopped every mount and this check (B-14).
-         * A FREE row is either blank or verifies, as the kernel reads
-         * it; any other row verifies. */
-        if ((int) n != repair_row && !cetrafs_node_row_crc_ok(&ne) &&
-            !(cetrafs_le32(ne.state) == CETRAFS_NODE_STATE_FREE && cetrafs_node_entry_blank(&ne))) {
+         * A FREE row is blank: every writer that gives a row back writes
+         * zeros (mkfs, a release, a retire), so a FREE row with anything
+         * in it is a live row whose state reads FREE -- damaged, whether
+         * or not its checksum verifies, and the repair-claim borrow
+         * already refuses it (devutil.h, BM-36). It was accepted here as
+         * free when it verified (audit 2026-11-22 N-165). Any other row
+         * verifies. */
+        int free_not_blank = cetrafs_le32(ne.state) == CETRAFS_NODE_STATE_FREE && !cetrafs_node_entry_blank(&ne) &&
+                             !getenv("CETRAFS_FSCK_FREE_ROW_ANY"); /* test-only: the old answer */
+        if ((int) n != repair_row &&
+            (free_not_blank ||
+             (!cetrafs_node_row_crc_ok(&ne) &&
+              !(cetrafs_le32(ne.state) == CETRAFS_NODE_STATE_FREE && cetrafs_node_entry_blank(&ne))))) {
             int claim = cetrafs_le32(ne.state) == CETRAFS_NODE_STATE_REPAIR;
 
-            fprintf(stderr, "ERR: node slot %u fails its checksum (state %u)%s\n", n, cetrafs_le32(ne.state),
-                    repair_mode ? "" : " -- fsck.cetra -r rebuilds it");
+            if (free_not_blank && cetrafs_node_row_crc_ok(&ne))
+                fprintf(stderr, "ERR: node slot %u reads FREE but is not blank -- a damaged live row%s\n", n,
+                        repair_mode ? "" : " -- fsck.cetra -r rebuilds it");
+            else
+                fprintf(stderr, "ERR: node slot %u fails its checksum (state %u)%s\n", n, cetrafs_le32(ne.state),
+                        repair_mode ? "" : " -- fsck.cetra -r rebuilds it");
             early_problems++;
             /* The state a crash leaves: a dead node to reclaim, or no claim. */
             if (repair_mode && !repair_blocked) { /* class 45: rebuild */
