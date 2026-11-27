@@ -15,7 +15,9 @@
 # owned group is filled and a write spills into the pool:
 #   setup: the spill claimed Block Group 3 (the pool debit was tried);
 #   1. the mount is not stopped and the write landed;
-#   2. the damage is reported as a pool update on a damaged record.
+#   2. the damage is reported once -- by whichever read met it first,
+#      the mount's or the pool update's -- and the debit is refused as
+#      damaged (-EBADMSG), not swapped.
 #
 # DISCRIMINATION: with the refusal read as volume corruption again, the
 # claim stops the mount (STOPPED in the log, the write fails).
@@ -53,14 +55,16 @@ rc=0
 dd if=/dev/urandom of="$MNT/spill" bs=1M count=16 conv=fsync status=none 2>/dev/null || rc=$?
 msgs="$(dmesg_since "$mark")"
 stopped="$(grep -c 'STOPPED' <<<"$msgs" || true)"
-pool="$(grep -c 'ZG 3: its record failed its checksum on a pool update' <<<"$msgs" || true)"
-log "spill rc=$rc stopped=$stopped pool_report=$pool"
+claimed="$(grep -c 'claimed free BG 3 ' <<<"$msgs" || true)"
+report="$(grep -c 'ZG 3: its record' <<<"$msgs" || true)"
+refused="$(grep -c 'BG 3: its pool shard debit .*(-74)' <<<"$msgs" || true)"
+log "spill rc=$rc stopped=$stopped claimed=$claimed report=$report debit_refused=$refused"
 grep -E 'BG 3|ZG 3' <<<"$msgs" | head -5 | sed 's/^/  /' >&2 || true
-[ "$pool" -ge 1 ] || [ "$stopped" -ge 1 ] ||
-    { fail "setup: the spill never tried Block Group 3's pool debit"; ct_umount "$MNT"; ct_exit; }
+[ "$claimed" -ge 1 ] || [ "$stopped" -ge 1 ] ||
+    { fail "setup: the spill never claimed Block Group 3"; ct_umount "$MNT"; ct_exit; }
 [ "$stopped" = 0 ] && [ "$rc" = 0 ] && pass "1: the mount ran on and the write landed" ||
     fail "1: stopped=$stopped write rc=$rc -- a damaged shard of another group stopped the mount"
-[ "$pool" = 1 ] && pass "2: reported once, as a pool update on a damaged record" ||
-    fail "2: reported $pool times"
+[ "$report" = 1 ] && [ "$refused" -ge 1 ] && pass "2: reported once; the debit refused as damaged" ||
+    fail "2: reported $report times, debit refused as damaged $refused times"
 ct_umount "$MNT"
 ct_exit
