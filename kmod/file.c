@@ -8175,6 +8175,16 @@ static bool cetrafs_fail_extent_record_write;
 cetrafs_test_param(fail_extent_record_write, cetrafs_fail_extent_record_write, bool, 0644);
 MODULE_PARM_DESC(fail_extent_record_write, "TEST ONLY: fail the record write in truncate/punch-hole");
 
+/* TEST ONLY: the next shrink's tail zeroing fails; _err_returned
+ * returns that error from the published truncate, as before audit
+ * 2026-11-22 N-275 -- the control of tests/kernel/truncate_tail_zero_fail.sh. */
+static bool cetrafs_truncate_tail_zero_fail;
+cetrafs_test_param(truncate_tail_zero_fail, cetrafs_truncate_tail_zero_fail, bool, 0644);
+MODULE_PARM_DESC(truncate_tail_zero_fail, "TEST ONLY: the next truncate's tail zeroing fails");
+static bool cetrafs_truncate_tail_err_returned;
+cetrafs_test_param(truncate_tail_err_returned, cetrafs_truncate_tail_err_returned, bool, 0644);
+MODULE_PARM_DESC(truncate_tail_err_returned, "TEST ONLY: a published truncate returns its tail-zeroing error");
+
 static int __cetrafs_truncate_shrink(struct inode *inode, loff_t new_size)
 {
     /* Extents are about to go away under us. */
@@ -8332,10 +8342,19 @@ static int __cetrafs_truncate_shrink(struct inode *inode, loff_t new_size)
      * error, but the truncate itself is done and durable: stopping here
      * would leak the dropped blocks without making the tail any better.
      */
-    zret = block_truncate_page(inode->i_mapping, new_size, cetrafs_get_block);
+    if (unlikely(xchg(&cetrafs_truncate_tail_zero_fail, false)))
+        zret = -EIO; /* test-only; see the parameter */
+    else
+        zret = block_truncate_page(inode->i_mapping, new_size, cetrafs_get_block);
     if (zret)
         pr_warn_ratelimited("cetrafs: inode %llu: truncated to %lld but its tail was not zeroed (%d)\n",
                             (unsigned long long) inode->i_ino, (long long) new_size, zret);
+    /* Logged, not returned: the truncate is durable, and an error here
+     * made setattr return before the rest of the same change -- the
+     * times, a mode -- was applied and published, reporting a truncate
+     * that happened as failed (audit 2026-11-22 N-275). */
+    if (!READ_ONCE(cetrafs_truncate_tail_err_returned))
+        zret = 0;
     truncate_pagecache(inode, new_size);
     /* The dropped blocks leave the pending set with the tree: a stale
      * entry would make a NEW preallocated block at that offset read as
