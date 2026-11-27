@@ -2499,6 +2499,14 @@ static inline void cetrafs_ee_set_lblk(cetrafs_extent_t *e, u64 lblk)
     e->ee_block_hi = cetrafs_cpu_to_le16((u16) (lblk >> 32));
 }
 
+/* sort()/qsort() comparator over cetrafs_extent_t: by first logical block. */
+static inline int cetrafs_ee_lblk_cmp(const void *a, const void *b)
+{
+    u64 x = cetrafs_ee_lblk((const cetrafs_extent_t *) a), y = cetrafs_ee_lblk((const cetrafs_extent_t *) b);
+
+    return x < y ? -1 : x > y;
+}
+
 /* Length in blocks, without the uninit flag. */
 static inline u32 cetrafs_ee_len(const cetrafs_extent_t *e)
 { return cetrafs_extent_len(e->ee_len); }

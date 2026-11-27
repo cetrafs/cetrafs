@@ -820,13 +820,6 @@ static int cetrafs_dir_extents_get(struct inode *dir, const cetrafs_inode_t *raw
     return ret;
 }
 
-static int cetrafs_dir_ext_cmp(const void *a, const void *b)
-{
-    u64 x = cetrafs_ee_lblk(a), y = cetrafs_ee_lblk(b);
-
-    return x < y ? -1 : x > y;
-}
-
 static int cetrafs_dir_extents_get_unchecked(struct inode *dir, const cetrafs_inode_t *raw,
                                              struct cetrafs_dir_extents *de)
 {
@@ -893,7 +886,7 @@ static int cetrafs_dir_extents_get_unchecked(struct inode *dir, const cetrafs_in
     }
     /* By logical block: readdir resumes at a position, so it must meet
      * the blocks in position order, and a tree's arrays are unordered. */
-    sort(de->arr, de->entries, sizeof(*de->arr), cetrafs_dir_ext_cmp, NULL);
+    sort(de->arr, de->entries, sizeof(*de->arr), cetrafs_ee_lblk_cmp, NULL);
     return 0;
 }
 

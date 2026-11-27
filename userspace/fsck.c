@@ -3700,13 +3700,6 @@ static const struct cetrafs_utw_ops fsck_flat_ops = {
     .in_data = fsck_tree_in_data,
 };
 
-static int fsck_ext_lblk_cmp(const void *a, const void *b)
-{
-    uint64_t x = cetrafs_ee_lblk(a), y = cetrafs_ee_lblk(b);
-
-    return x < y ? -1 : x > y;
-}
-
 /* free() the result. The caller has checked the root header's magic and
  * depth (<= CETRAFS_EXT_MAX_DEPTH). */
 static cetrafs_extent_t *fsck_tree_extents(int fd, uint64_t total_blocks, const cetrafs_inode_t *in, uint32_t *n,
@@ -3718,7 +3711,7 @@ static cetrafs_extent_t *fsck_tree_extents(int fd, uint64_t total_blocks, const 
     (void) cetrafs_utw_walk(&w, in);
     fsck_tree_reads += w.reads;
     if (f.n)
-        qsort(f.arr, f.n, sizeof(*f.arr), fsck_ext_lblk_cmp);
+        qsort(f.arr, f.n, sizeof(*f.arr), cetrafs_ee_lblk_cmp);
     *n = f.n;
     *whole = f.whole;
     return f.arr;

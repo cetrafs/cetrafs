@@ -8728,14 +8728,6 @@ struct cetrafs_falloc_map {
     u32 n;
 };
 
-static int cetrafs_falloc_map_cmp(const void *a, const void *b)
-{
-    u64 ea = cetrafs_ee_lblk((const cetrafs_extent_t *) a);
-    u64 eb = cetrafs_ee_lblk((const cetrafs_extent_t *) b);
-
-    return ea < eb ? -1 : ea > eb;
-}
-
 static u64 cetrafs_falloc_map_start(const cetrafs_extent_t *e)
 {
     return cetrafs_ee_lblk(e);
@@ -8800,7 +8792,7 @@ static int cetrafs_falloc_map_build(struct inode *inode, const cetrafs_inode_t *
         m->v[k++] = *e;
     }
     m->n = k;
-    sort(m->v, k, sizeof(*m->v), cetrafs_falloc_map_cmp, NULL);
+    sort(m->v, k, sizeof(*m->v), cetrafs_ee_lblk_cmp, NULL);
     ret = 0;
 out:
     cetrafs_inode_extents_put(&ex);

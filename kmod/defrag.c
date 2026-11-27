@@ -308,14 +308,6 @@ cetrafs_test_param(defrag_extents_unsorted, cetrafs_defrag_extents_unsorted, boo
 MODULE_PARM_DESC(defrag_extents_unsorted, "TEST ONLY: the defragmenter reads the extent array unsorted");
 
 /* Logical order of two extent records, for the sort in read_extents(). */
-static int cetrafs_defrag_ext_cmp(const void *a, const void *b)
-{
-    u64 ea = cetrafs_ee_lblk((const cetrafs_extent_t *) a);
-    u64 eb = cetrafs_ee_lblk((const cetrafs_extent_t *) b);
-
-    return (ea > eb) - (ea < eb);
-}
-
 static u64 cetrafs_defrag_run_end(const struct cetrafs_ext_list *el, u32 i)
 {
     return (u64) cetrafs_ee_lblk(&el->arr[i]) + cetrafs_ee_len(&el->arr[i]);
@@ -412,7 +404,7 @@ static int cetrafs_defrag_read_extents(struct inode *inode, const cetrafs_inode_
      * 64 MiB random fill (16,384 extents) was declined as "interior holes"
      * forever, and the janitor could never heal it (audit P11). */
     if (el->count > 1 && !READ_ONCE(cetrafs_defrag_extents_unsorted))
-        sort(el->arr, el->count, sizeof(el->arr[0]), cetrafs_defrag_ext_cmp, NULL);
+        sort(el->arr, el->count, sizeof(el->arr[0]), cetrafs_ee_lblk_cmp, NULL);
 
     el->dense = true;
     el->has_uninit = false;
