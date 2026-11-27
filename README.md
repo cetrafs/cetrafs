@@ -61,18 +61,19 @@ shared, CAW-capable LUN. The on-disk format, the cluster protocol and the
 recovery paths are complete, and the open-defect list is empty.
 
 That claim rests on the test effort, which is larger than the
-filesystem: 868 regression suites and ~6,900 assertions per gate, a
+filesystem: 936 regression suites and ~7,350 assertions per gate, a
 negative control in five suites of six proving each fails without the
 fix it guards, 70 two-node scenarios on real Fibre Channel and iSCSI
 storage,
 crash replay at arbitrary cuts, hostile-image fuzzing of both `fsck` and
-the mount path, a KASAN build, and 59 catalogued bug classes each audited
+the mount path, a KASAN build, and 60 catalogued bug classes each audited
 across the whole tree. **[How cetrafs is tested](docs/QUALITY.md)** is the
 one-page summary.
 
-Built and tested on Linux `7.0.14` and `7.1.8+deb13` (Debian, Proxmox VE),
-on arm64 and amd64. As with any storage system, run it with backups to
-other storage and with host fencing in a multi-node cluster.
+Built and tested on Linux 7.0 to 7.3 -- `7.0.14` and `7.3.6` (Proxmox VE),
+`7.1.8+deb13` (Debian) and `7.2.11` -- on arm64 and amd64. As with any
+storage system, run it with backups to other storage and with host
+fencing in a multi-node cluster.
 
 Before a first deployment, read
 [Project status](https://cetrafs.com/docs/intro/status/) and validate the
@@ -122,10 +123,9 @@ In this repo:
 ## Requirements
 
 - A Linux kernel with matching headers to build the module. Supported:
-  `7.0.14` and `7.1.8+deb13` (Debian; the Proxmox VE `7.0.14-*-pve`
-  build is the same family); older
-  kernels are not supported, and the code is new enough that other kernels
-  are untested.
+  7.0 to 7.3, tested on `7.0.14` and `7.3.6` (Proxmox VE `-pve`),
+  `7.1.8+deb13` (Debian) and `7.2.11`; older kernels are not supported,
+  and the code is new enough that other kernels are untested.
 - **A 4 KiB kernel page size**, which is every x86-64 kernel and nearly
   every arm64 one. The filesystem block is fixed at 4 KiB, so on a 4K
   page the block index and the page-cache index are the same number;

@@ -15,18 +15,18 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
 
 | | |
 |---|---|
-| Automated regression suites (`make check`) | **868** -- 794 against a mounted kernel module, 74 against the tools alone |
-| Assertions per full gate | **~6,900**, every one of which must pass; a suite that aborts without failing an assertion also fails the gate |
-| Suites with a negative control | about **five in six** of the 794 kernel suites name the protection they test and prove the test fails without it |
-| Test-only fault switches in the module | **699** -- each removes exactly one protection, so a suite can show *that* protection is what prevents the damage |
-| Two-node scenarios on real shared storage (`ctest/`) | **70**; the release suite runs 48 of them, ~480 cross-node assertions, on Fibre Channel and iSCSI LUNs with real COMPARE AND WRITE |
-| Mechanical checks on the source itself | **159** -- locking order, sleeping under spinlocks, allocator families, async drains, signal handlers, one per bug class where a grep can decide it |
-| Bug classes on file | **59**, each with the question an audit must ask, a sweep of the tree, and a mechanical check or instrument |
+| Automated regression suites (`make check`) | **936** -- 851 against a mounted kernel module, 85 against the tools alone |
+| Assertions per full gate | **~7,350**, every one of which must pass; a suite that aborts without failing an assertion also fails the gate |
+| Suites with a negative control | about **five in six** of the 851 kernel suites name the protection they test and prove the test fails without it |
+| Test-only fault switches in the module | **767** -- each removes exactly one protection, so a suite can show *that* protection is what prevents the damage |
+| Two-node scenarios on real shared storage (`ctest/`) | **70**; the release suite runs 48 of them, ~500 cross-node assertions, on Fibre Channel and iSCSI LUNs with real COMPARE AND WRITE |
+| Mechanical checks on the source itself | **166** -- locking order, sleeping under spinlocks, allocator families, async drains, signal handlers, one per bug class where a grep can decide it |
+| Bug classes on file | **60**, each with the question an audit must ask, a sweep of the tree, and a mechanical check or instrument |
 | Distinct faults `fsck.cetra` names | **118** errors (131 findings with warnings); the image suites inject faults one at a time and require `fsck` to name the one injected |
 | Fuzz campaigns per release | 4: hostile images against `fsck` and against the mount path, blind and field-aware |
 | Crash-consistency scenarios | 8, replaying every write the filesystem made up to an arbitrary cut |
 | Performance invariants | **22**, each measured on real SAN hardware and guarded by a test |
-| Lines of test code | **~133,000** -- 1.4x the kernel module and tools combined |
+| Lines of test code | **~169,000** -- 1.7x the kernel module and tools combined |
 | Known open defects | **none** (`docs/internal/OPEN-DEFECTS.md` is kept empty by fixing, not by moving things out of it) |
 
 ---
@@ -37,12 +37,12 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
    reproduces the fault. The fix is then removed -- or its test-only switch
    flipped -- and the suite must fail. A check that has never been seen to
    fail is not counted as coverage.
-2. **The full gate.** All 868 suites on loop-backed volumes, sharded across
+2. **The full gate.** All 936 suites on loop-backed volumes, sharded across
    three machines. Nothing ships on a red gate, and a
    change to the userspace tools gets the whole gate too: almost every kernel
    suite runs `mkfs` and `fsck`.
 3. **The source invariants.** `image/source_invariants.sh` reads the code,
-   not its behaviour: 159 checks that hold the tree to rules learned from
+   not its behaviour: 166 checks that hold the tree to rules learned from
    real bugs (below).
 4. **The two-node suite on real hardware.** `ctest/` drives two or three
    machines against one shared LUN. It is the only tier that exercises the
@@ -95,7 +95,7 @@ no test**, because it reads as coverage. So:
 
 ## Bugs are filed by class
 
-A fixed bug is one instance. The project keeps a registry of **59 bug
+A fixed bug is one instance. The project keeps a registry of **60 bug
 classes** (`docs/internal/BUG-CLASSES.md`), each phrased as the question
 that would have found it:
 
@@ -198,24 +198,26 @@ counts the operations rather than timing them.
 
 ## The last validation run
 
-The 0.10.1 release tree, 2026-11-21:
+The 0.10.4 release tree, 2026-11-26/27, on Proxmox VE 7.3.6:
 
 | stage | result |
 |---|---|
-| full gate, 868 suites | **6,937 assertions passed, 0 failed** |
-| two-node release suite, three nodes on an iSCSI LUN | 46 of 46 passed (one rerun on a fresh volume after the earlier scenarios had filled the small test LUN) |
-| live grow, three nodes on an FC multipath LUN | `grow-twice` and `grow-unrescanned` passed |
-| crash rig, every phase and its negative control | passed; every torn journaled block restored by replay |
+| full gate, 936 suites | **7,346 assertions passed**; one negative-control round missed its timing on a loaded machine and passed three of three when run again |
+| two-node release suite, three nodes on an FC multipath LUN | passed, 505 cross-node assertions |
+| crash rig, every phase and its negative control | passed |
 | fuzz: `fsck` blind / field-aware | 3,000 / 3,000 iterations, 0 findings |
 | fuzz: mount blind / field-aware | 300 / 300 hostile images, 0 findings, no kernel warning |
-| soak, a full `fsck` after every round | 200 rounds clean; content oracle 6 rounds, every block byte-exact |
-| sparse (endianness) | clean |
-| KASAN build, full gate | 0 reports (on the 2026-11-19 tree; not repeated for this release) |
+| soak, a full `fsck` after every round | 200 rounds clean |
+| configuration matrix: `nofilelock`, other geometries, a small journal | passed |
+| KASAN build (7.2.11) | the namespace-lock, lock, create and multipath families, 92 suites: 0 reports |
+| COMPARE AND WRITE through multipath, per kernel | path found on 7.0, 7.1, 7.2 and 7.3; on the FC array on 7.0 and 7.3 |
 
-The run found no filesystem defect. Four test-harness faults it exposed
--- a timing window in one suite, two time limits sized too short, and a
-crash-rig phase whose target no longer changes in place -- were fixed
-and their stages run again.
+The first run on 7.3 found one defect: on that kernel the search for the
+SCSI path under a multipath device failed, so a multipath volume would
+have mounted for one node only. It was fixed (0.10.4) and every stage was
+run again on the fixed tree. The full gate under KASAN and the
+endianness check were not repeated for this release; the on-disk format
+did not change.
 
 ---
 
