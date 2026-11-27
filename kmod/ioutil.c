@@ -2885,19 +2885,45 @@ static bool cetrafs_tear_awaits_replay(struct super_block *sb, u64 ino, u64 gene
     return false;
 }
 
-/* cetrafs_read_stable()'s judge for a tail-checksummed block: kept. */
+struct cetrafs_sr_tail {
+    u32 magic;
+    int (*copy)(struct buffer_head *bh, void *ctx);
+    void *ctx;
+    int copies_torn;
+};
+
+/* cetrafs_read_stable()'s judge for a tail-checksummed block: kept --
+ * or, for a reader that parses a private copy, copied, and the COPY
+ * judged: the buffer can be re-read torn under it between the check and
+ * the copy (audit 2026-11-06 L3). */
 static int cetrafs_sr_blk_tail(struct buffer_head *bh, void *ctx)
 {
-    const u32 *magic = ctx;
+    struct cetrafs_sr_tail *t = ctx;
+    int v;
 
-    return cetrafs_blk_read_accepts(bh, *magic) ? CETRAFS_SR_KEEP : CETRAFS_SR_TORN;
+    if (!cetrafs_blk_read_accepts(bh, t->magic))
+        return CETRAFS_SR_TORN;
+    if (!t->copy)
+        return CETRAFS_SR_KEEP;
+    v = t->copy(bh, t->ctx);
+    if (v == CETRAFS_SR_TORN)
+        t->copies_torn++;
+    return v;
 }
 
-static struct buffer_head *__cetrafs_blk_tail_bread(struct super_block *sb, u64 ino, u64 generation, u64 lba,
-                                                   u32 magic, const char *what, bool *unjudged)
+/*
+ * 0 with the block in *keep (copy NULL) or copied (copy set); -EAGAIN
+ * when some read was whole but no copy of it was (copy set only): a
+ * block in motion, not damage; the copy's errno; -EIO otherwise,
+ * *unjudged as below.
+ */
+static int __cetrafs_blk_tail_read(struct super_block *sb, u64 ino, u64 generation, u64 lba, u32 magic,
+                                   const char *what, bool *unjudged, int (*copy)(struct buffer_head *bh, void *ctx),
+                                   void *cctx, struct buffer_head **keep)
 {
+    struct cetrafs_sr_tail t = {.magic = magic, .copy = copy, .ctx = cctx};
     struct buffer_head *bh = NULL;
-    int nread, chk;
+    int nread, chk, v;
 
     /* The block is its file's: marking inode 0 counted the damage and
      * refused nothing, so writes went on through a tree that had just
@@ -2913,17 +2939,23 @@ static struct buffer_head *__cetrafs_blk_tail_bread(struct super_block *sb, u64 
      * the one check now sits where all of them pass. */
     chk = cetrafs_lba_run_check(sb, lba, 1);
     if (chk == -EAGAIN)
-        return NULL; /* past a layout this node cannot catch up with: refused, not damage */
+        return -EIO; /* past a layout this node cannot catch up with: refused, not damage */
     if (chk) {
         pr_err_ratelimited("%s block %llu is not a data address -- refusing it (fsck)\n", what,
                            (unsigned long long) lba);
         cetrafs_sb_corrupt_owner(sb, ino, generation);
-        return NULL;
+        return -EIO;
     }
 
-    if (!cetrafs_read_stable(sb, lba, CETRAFS_BLK_TAIL_READ_RETRIES, CETRAFS_SR_FRESH, true, cetrafs_sr_blk_tail,
-                             &magic, &bh, &nread))
-        return bh;
+    v = cetrafs_read_stable(sb, lba, CETRAFS_BLK_TAIL_READ_RETRIES, CETRAFS_SR_FRESH, true, cetrafs_sr_blk_tail, &t,
+                            &bh, &nread);
+    if (!v) {
+        if (keep)
+            *keep = bh;
+        return 0;
+    }
+    if (v != -EAGAIN)
+        return v; /* the copy's own error */
 
     /* Corrupt only if every attempt READ the block and every one failed
      * its checks. A read that failed is the device's error, not the
@@ -2933,16 +2965,21 @@ static struct buffer_head *__cetrafs_blk_tail_bread(struct super_block *sb, u64 
         pr_err_ratelimited("%s block %llu could not be read (%d of %d attempts failed) -- I/O error\n", what,
                            (unsigned long long) lba, CETRAFS_BLK_TAIL_READ_RETRIES - nread,
                            CETRAFS_BLK_TAIL_READ_RETRIES);
-        return NULL;
+        return -EIO;
     }
+    /* A read that came back whole is not damage, whatever its copy did:
+     * that is a block being rewritten under the reader, and the caller
+     * gives up on it as such. */
+    if (t.copies_torn)
+        return -EAGAIN;
     if (cetrafs_tear_awaits_replay(sb, ino, generation, lba, what)) {
         cetrafs_invalidate_block(sb, lba); /* the next read checks again */
-        return NULL;
+        return -EIO;
     }
     if (unjudged) {
         *unjudged = true;
         cetrafs_invalidate_block(sb, lba);
-        return NULL;
+        return -EIO;
     }
     pr_err("%s block %llu failed its tail checksum %d times -- corrupted, not just a torn concurrent read\n", what,
            (unsigned long long) lba, CETRAFS_BLK_TAIL_READ_RETRIES);
@@ -2952,13 +2989,15 @@ static struct buffer_head *__cetrafs_blk_tail_bread(struct super_block *sb, u64 
      * uptodate block as already verified -- so the read that this call
      * just refused would be served, unchecked, by the next one. */
     cetrafs_invalidate_block(sb, lba);
-    return NULL;
+    return -EIO;
 }
 
 struct buffer_head *cetrafs_blk_tail_bread(struct super_block *sb, u64 ino, u64 generation, u64 lba, u32 magic,
                                           const char *what)
 {
-    return __cetrafs_blk_tail_bread(sb, ino, generation, lba, magic, what, NULL);
+    struct buffer_head *bh = NULL;
+
+    return __cetrafs_blk_tail_read(sb, ino, generation, lba, magic, what, NULL, NULL, NULL, &bh) ? NULL : bh;
 }
 
 /*
@@ -2974,8 +3013,27 @@ struct buffer_head *cetrafs_blk_tail_bread(struct super_block *sb, u64 ino, u64 
 struct buffer_head *cetrafs_blk_tail_bread_unjudged(struct super_block *sb, u64 ino, u64 generation, u64 lba,
                                                    u32 magic, const char *what, bool *bad)
 {
+    struct buffer_head *bh = NULL;
+
     *bad = false;
-    return __cetrafs_blk_tail_bread(sb, ino, generation, lba, magic, what, bad);
+    return __cetrafs_blk_tail_read(sb, ino, generation, lba, magic, what, bad, NULL, NULL, &bh) ? NULL : bh;
+}
+
+/*
+ * The same read for a reader that parses a private COPY of the block:
+ * 'copy' takes it from each read whose block checks pass, and judges the
+ * copy as cetrafs_read_stable() judges a block -- CETRAFS_SR_TORN reads
+ * again, 0 accepts, an errno ends it. 'bad' NULL judges a block that
+ * never read whole here, as cetrafs_blk_tail_bread(); else as the
+ * _unjudged read. 0, -EAGAIN when no copy came out whole (a block in
+ * motion: never damage), the copy's errno, or -EIO.
+ */
+int cetrafs_blk_tail_read_copy(struct super_block *sb, u64 ino, u64 generation, u64 lba, u32 magic, const char *what,
+                               bool *bad, int (*copy)(struct buffer_head *bh, void *ctx), void *ctx)
+{
+    if (bad)
+        *bad = false;
+    return __cetrafs_blk_tail_read(sb, ino, generation, lba, magic, what, bad, copy, ctx, NULL);
 }
 
 void cetrafs_blk_tail_judge(struct super_block *sb, u64 ino, u64 generation, u64 lba, const char *what)

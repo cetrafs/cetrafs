@@ -169,9 +169,11 @@ rm -f /tmp/ct_audit_missing.$$
 # copies had drifted in budget and pause (audit 2026-11-22 section 5,
 # item 1). Every other function that paces with cetrafs_tear_backoff() is
 # listed with why it is not that loop.
-#   xattr.c: re-reads the RECORD around a block cetrafs_blk_tail_bread()
-#     already read through the shared loop; the pause waits for a peer's
-#     setxattr, not for a tear.
+#   xattr.c: re-reads the RECORD around a block, and its private copy,
+#     that cetrafs_blk_tail_read_copy() read and judged through the shared
+#     loop; the pause waits for a peer's setxattr, not for a tear. Checked
+#     below: one pause, and no image check of its own (audit N-281 -- the
+#     copy's tear retry used to live here too).
 #   leafdefer.c: raw device reads (bdev_rw_virt) retried on an I/O error.
 #   dmpath.c: two images compared, not one validated.
 TEAR_OK='
@@ -214,6 +216,22 @@ while IFS= read -r row; do
     grep -qxF "$row" <<<"$TSEEN" || TBAD="$TBAD stale-entry:$row"
 done <<<"$TEAR_OK"
 grep -q 'cetrafs_tear_backoff(attempt)' "$K/kmod.h" || TBAD="$TBAD kmod.h:cetrafs_read_stable-has-no-backoff"
+# The xattr exemption covers the record re-check alone: a second pause,
+# or an image validated in that function, is a tear retry grown back.
+# <file> -> "<backoffs> <image checks>" in cetrafs_xattr_read_block()
+xattr_read_shape() {
+    awk '/^static int cetrafs_xattr_read_block\(/ { f = 1 } f && /^}/ { f = 0 }
+        f && !/^[[:space:]]*(\/\*|\*)/ { b += gsub(/cetrafs_tear_backoff\(/, "&"); i += gsub(/cetrafs_blk_image_valid\(|cetrafs_blk_tail_valid\(|cetrafs_blk_read_accepts\(/, "&") }
+        END { print b + 0, i + 0 }' "$1"
+}
+XPL="$(mktemp)"
+sed 's/^\(static int cetrafs_xattr_read_block(.*\)$/\1\n    if (!cetrafs_blk_image_valid(copy, 0)) cetrafs_tear_backoff(attempt);/' "$K/xattr.c" >"$XPL"
+[ "$(xattr_read_shape "$XPL")" = "2 1" ] &&
+    pass "record readers: control -- a copy check grown back into the xattr read is seen" ||
+    fail "record readers: control -- the planted xattr copy check gave '$(xattr_read_shape "$XPL")'"
+rm -f "$XPL"
+[ "$(xattr_read_shape "$K/xattr.c")" = "1 0" ] ||
+    TBAD="$TBAD xattr.c:cetrafs_xattr_read_block-retries-more-than-the-record($(xattr_read_shape "$K/xattr.c"))"
 [ -z "$TBAD" ] && pass "record readers: the torn-read retry loop is cetrafs_read_stable() alone" ||
     fail "record readers: an open-coded torn-read retry outside cetrafs_read_stable():$TBAD -- use the helper, or list it in TEAR_OK with why"
 

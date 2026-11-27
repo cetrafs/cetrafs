@@ -159,6 +159,51 @@ static bool cetrafs_xattr_read_dead_judges;
 cetrafs_test_param(xattr_read_dead_judges, cetrafs_xattr_read_dead_judges, bool, 0644);
 MODULE_PARM_DESC(xattr_read_dead_judges, "TEST ONLY: a lockless xattr read judges a dead record's bad block as damage");
 
+struct cetrafs_xattr_copy {
+    void *img;
+    u64 lba;
+    bool first; /* the first copy of the first attempt: the test pause */
+};
+
+/*
+ * cetrafs_blk_tail_read_copy()'s judge: the block passed its checks, so
+ * take the private copy and check THAT. The buffer was validated, then
+ * copied: another reader's forced-fresh re-read of the same block can
+ * land in between and put a peer's half-written image in the buffer.
+ * The copy is what gets parsed, so the copy is what is checked (audit
+ * 2026-11-06 L3); a torn one is read again like any other tear, in the
+ * shared loop (audit 2026-11-22 N-281).
+ */
+static int cetrafs_xattr_take_copy(struct buffer_head *bh, void *ctx)
+{
+    struct cetrafs_xattr_copy *c = ctx;
+    bool locked;
+
+    if (c->first && READ_ONCE(cetrafs_xattr_copy_pause_ms))
+        msleep(READ_ONCE(cetrafs_xattr_copy_pause_ms)); /* TEST ONLY: see the parameter */
+    c->first = false;
+    /* A whole image: this node's own xattr writers edit the cached
+     * block in place under the buffer lock (cetrafs_bh_read_lock()). */
+    /* The knob is read once: two reads could unbalance the lock. */
+    locked = likely(!READ_ONCE(cetrafs_xattr_copy_unlocked));
+    if (locked)
+        cetrafs_bh_read_lock(bh);
+    memcpy(c->img, bh->b_data, CETRAFS_BLOCK_SIZE);
+    if (locked)
+        cetrafs_bh_read_unlock(bh);
+    if (unlikely(cetrafs_xattr_tear_copy_once) && xchg(&cetrafs_xattr_tear_copy_once, false))
+        ((u8 *) c->img)[offsetof(cetrafs_xattr_entry_t, value)] ^= 0xff; /* TEST ONLY: see the parameter */
+    if (unlikely(READ_ONCE(cetrafs_xattr_tear_copies) > 0)) {
+        WRITE_ONCE(cetrafs_xattr_tear_copies, cetrafs_xattr_tear_copies - 1);
+        ((u8 *) c->img)[offsetof(cetrafs_xattr_entry_t, value)] ^= 0xff; /* TEST ONLY: see the parameter */
+    }
+    if (unlikely(READ_ONCE(cetrafs_xattr_copy_probe)) && !cetrafs_blk_image_valid(c->img, CETRAFS_XATTR_TAIL_MAGIC))
+        pr_info("xattr copy probe: block %llu copied torn\n", (unsigned long long) c->lba);
+    if (cetrafs_tear_injected() || !cetrafs_blk_image_valid(c->img, CETRAFS_XATTR_TAIL_MAGIC))
+        return CETRAFS_SR_TORN; /* a peer's write in flight: milliseconds (X1) */
+    return 0;
+}
+
 static int cetrafs_xattr_read_block(struct inode *inode, void **out)
 {
     struct super_block *sb = inode->i_sb;
@@ -168,8 +213,8 @@ static int cetrafs_xattr_read_block(struct inode *inode, void **out)
 
     *out = NULL;
     for (attempt = 0; attempt < CETRAFS_XATTR_READ_RETRIES; attempt++) {
-        struct buffer_head *bh;
-        bool locked, bad = false;
+        struct cetrafs_xattr_copy c;
+        bool bad = false;
         u64 lba, seq;
 
         cetrafs_invalidate_raw_inode(sb, inode->i_ino);
@@ -194,17 +239,24 @@ static int cetrafs_xattr_read_block(struct inode *inode, void **out)
             goto out;
         }
 
+        if (!copy) {
+            copy = kmalloc(CETRAFS_BLOCK_SIZE, GFP_NOFS);
+            if (!copy) {
+                ret = -ENOMEM;
+                goto out;
+            }
+        }
         if (!attempt)
             cetrafs_xattr_read_pause(inode->i_ino);
-        if (READ_ONCE(cetrafs_xattr_read_judges)) { /* test-only: the verdict before the record re-read */
-            bh = cetrafs_blk_tail_bread(sb, inode->i_ino, cetrafs_inode_get_generation(inode), lba,
-                                        CETRAFS_XATTR_TAIL_MAGIC, "xattr");
-            bad = false;
-        } else {
-            bh = cetrafs_blk_tail_bread_unjudged(sb, inode->i_ino, cetrafs_inode_get_generation(inode), lba,
-                                                 CETRAFS_XATTR_TAIL_MAGIC, "xattr", &bad);
-        }
-        if (!bh && bad) {
+        c = (struct cetrafs_xattr_copy){.img = copy, .lba = lba, .first = !attempt};
+        /* test-only: the verdict before the record re-read (bad NULL) */
+        ret = cetrafs_blk_tail_read_copy(sb, inode->i_ino, cetrafs_inode_get_generation(inode), lba,
+                                         CETRAFS_XATTR_TAIL_MAGIC, "xattr",
+                                         READ_ONCE(cetrafs_xattr_read_judges) ? NULL : &bad, cetrafs_xattr_take_copy,
+                                         &c);
+        if (ret == -EAGAIN)
+            break; /* every read whole, no copy of it: the block keeps changing */
+        if (ret && bad) {
             /* Not this block's kind: damage only if the record still
              * names it for this file at the same stamp (N-51). */
             cetrafs_invalidate_raw_inode(sb, inode->i_ino);
@@ -229,47 +281,9 @@ static int cetrafs_xattr_read_block(struct inode *inode, void **out)
             }
             continue; /* the record moved: read what it names now */
         }
-        if (!bh) {
+        if (ret) {
             ret = -EIO;
             goto out;
-        }
-        if (!copy) {
-            copy = kmalloc(CETRAFS_BLOCK_SIZE, GFP_NOFS);
-            if (!copy) {
-                brelse(bh);
-                ret = -ENOMEM;
-                goto out;
-            }
-        }
-        if (!attempt && READ_ONCE(cetrafs_xattr_copy_pause_ms))
-            msleep(READ_ONCE(cetrafs_xattr_copy_pause_ms)); /* TEST ONLY: see the parameter */
-        /* A whole image: this node's own xattr writers edit the cached
-         * block in place under the buffer lock (cetrafs_bh_read_lock()). */
-        /* The knob is read once: two reads could unbalance the lock. */
-        locked = likely(!READ_ONCE(cetrafs_xattr_copy_unlocked));
-        if (locked)
-            cetrafs_bh_read_lock(bh);
-        memcpy(copy, bh->b_data, CETRAFS_BLOCK_SIZE);
-        if (locked)
-            cetrafs_bh_read_unlock(bh);
-        brelse(bh);
-        /* The buffer was validated, then copied: another reader's
-         * forced-fresh re-read of the same block can land in between and
-         * put a peer's half-written image in the buffer. The copy is
-         * what gets parsed, so the copy is what is checked (audit
-         * 2026-11-06 L3); a torn one is retried like any other tear. */
-        if (unlikely(cetrafs_xattr_tear_copy_once) && xchg(&cetrafs_xattr_tear_copy_once, false))
-            ((u8 *) copy)[offsetof(cetrafs_xattr_entry_t, value)] ^= 0xff; /* TEST ONLY: see the parameter */
-        if (unlikely(READ_ONCE(cetrafs_xattr_tear_copies) > 0)) {
-            WRITE_ONCE(cetrafs_xattr_tear_copies, cetrafs_xattr_tear_copies - 1);
-            ((u8 *) copy)[offsetof(cetrafs_xattr_entry_t, value)] ^= 0xff; /* TEST ONLY: see the parameter */
-        }
-        if (unlikely(READ_ONCE(cetrafs_xattr_copy_probe)) && !cetrafs_blk_image_valid(copy, CETRAFS_XATTR_TAIL_MAGIC))
-            pr_info("xattr copy probe: block %llu copied torn\n", (unsigned long long) lba);
-        if (cetrafs_tear_injected() || !cetrafs_blk_image_valid(copy, CETRAFS_XATTR_TAIL_MAGIC)) {
-            if (attempt + 1 < CETRAFS_XATTR_READ_RETRIES) /* no sleep after the last */
-                cetrafs_tear_backoff(attempt); /* a peer's write in flight: milliseconds (X1) */
-            continue;
         }
 
         if (!attempt && READ_ONCE(cetrafs_xattr_recheck_pause_ms))
