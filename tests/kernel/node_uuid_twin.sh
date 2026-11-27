@@ -84,6 +84,7 @@ log "D: a twin whose paths stall longer than two beats, inside the stale window"
 # watch was two advertised beats + 5 s (7 s here) and re-attached over
 # it (audit L1). Stale window 20 s; the twin beats once, at 12 s.
 ct_param_set stale_secs 20
+ct_real_watch # D is about the watch lasting the whole stale window
 # The twin runs that window too, and advertises it: a row advertising an
 # illegal one (the compressed 3 s an earlier mount here wrote) is watched
 # for the maximum, 240 s (cetrafs_row_stale_window()).

@@ -42,6 +42,7 @@ done
 # As on a CAW device: on a loop device the no-CAW gate watches and fences
 # the peer row before either mode walk could see it.
 ct_param_set mount_assume_caw 1
+ct_real_watch # it measures the watches themselves
 ct_param_set row_silent_forget 0
 ct_param_set election_silent_unfenced 0
 ct_param_set stale_secs 20

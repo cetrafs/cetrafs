@@ -1129,6 +1129,17 @@ static bool cetrafs_twin_watch_short;
 cetrafs_test_param(twin_watch_short, cetrafs_twin_watch_short, bool, 0644);
 MODULE_PARM_DESC(twin_watch_short, "TEST ONLY: watch a row with our identity for two beats + 5 s only");
 
+/* TEST ONLY: watch a row with our identity for this many seconds instead
+ * of the stale window (0 = the real window). The suites set it by default
+ * (tests/lib/harness.sh, CT_ROW_WATCH_SECS): every suite that stops or
+ * crashes a mount and mounts again otherwise sleeps out the full window,
+ * up to 240 s, for a twin it is not testing. A suite whose subject IS the
+ * watch opts out (ct_real_watch). Not a window of its own -- the source
+ * check on liveness windows still sees only the real one. */
+static unsigned int cetrafs_row_watch_secs;
+cetrafs_test_param(row_watch_secs, cetrafs_row_watch_secs, uint, 0644);
+MODULE_PARM_DESC(row_watch_secs, "TEST ONLY: watch a row with our identity this many seconds, not the stale window");
+
 static int cetrafs_node_row_quiet(struct super_block *sb, u32 idx, const cetrafs_node_entry_t *ne)
 {
     u32 pi = min_t(u32, cetrafs_le32(ne->hb_interval_secs), CETRAFS_HB_INTERVAL_MAX_SECS);
@@ -1158,6 +1169,8 @@ static int cetrafs_node_row_quiet(struct super_block *sb, u32 idx, const cetrafs
      * source check on liveness windows still sees only the real one. */
     if (READ_ONCE(cetrafs_twin_watch_short))
         window_test = 2 * pi + 5;
+    else if (READ_ONCE(cetrafs_row_watch_secs))
+        window_test = READ_ONCE(cetrafs_row_watch_secs);
     pr_info(
         "node registration: row %u carries this machine's identity and was not left cleanly -- watching it "
         "%us to be sure no other machine is using it\n",

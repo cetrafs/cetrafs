@@ -669,14 +669,22 @@ suite() { log "$*"; }
 # interval, which either flakes or wastes the difference.
 # Lived in heartbeat_tick_work.sh; promoted when a second suite needed
 # it rather than copied.
+# Under run.sh every call is logged to CT_WAIT_LOG ("<waited> <rc> <limit>"),
+# so the batch can say how much of a suite's time was spent polling and how
+# many polls ran out. The locals carry a prefix: $2 is eval'd here, and
+# names like "rc" in it belong to the caller.
 wait_for() { # <seconds> <shell-expression>
-    local deadline=$((SECONDS + $1))
+    local _ctw_end=$((SECONDS + $1)) _ctw_t0=$SECONDS _ctw_rc=1
 
-    while [ "$SECONDS" -lt "$deadline" ]; do
-        if eval "$2"; then return 0; fi
+    while [ "$SECONDS" -lt "$_ctw_end" ]; do
+        if eval "$2"; then
+            _ctw_rc=0
+            break
+        fi
         sleep 1
     done
-    return 1
+    [ -z "${CT_WAIT_LOG:-}" ] || echo "$((SECONDS - _ctw_t0)) $_ctw_rc $1" >>"$CT_WAIT_LOG" 2>/dev/null || true
+    return $_ctw_rc
 }
 
 # ct_beat_row <device> <row> -- make a planted registry row beat like a
@@ -872,6 +880,22 @@ require_root() {
 # Never rmmod -f: forcing removal while a superblock object is still
 # alive leaves a dangling shrinker entry that Oopses on a later reclaim
 # pass and corrupts the running kernel until reboot.
+# The test parameters every module load carries.
+#   cas_selftest=1: see require_module().
+#   handback_grace_off=1: no 150 s hand-back grace on a loop volume.
+#   row_watch_secs: an unclean re-attach watches its row for this long,
+#     not the stale window (up to 240 s). A suite that stops or crashes a
+#     mount and mounts again otherwise sleeps that out for a twin it is
+#     not testing -- ~1.5-2 h of a serial gate. 5 s still sees a planted
+#     row beating once a second (ct_beat_row). A suite whose subject is
+#     the watch calls ct_real_watch. CT_ROW_WATCH_SECS=0 runs everything
+#     with the real window.
+CT_INSMOD_TEST_ARGS="cas_selftest=1 handback_grace_off=1 row_watch_secs=${CT_ROW_WATCH_SECS:-5}"
+
+# ct_real_watch: this suite's subject is the re-attach watch itself, so it
+# runs with the real window (row_watch_secs=0), restored at ct_exit.
+ct_real_watch() { ct_param_set row_watch_secs 0; }
+
 require_module() {
     # "|| true": crc32c may be built into vmlinux rather than a module, and
     # scsi_mod may already be resident. Neither is a reason to abort, and
@@ -910,7 +934,7 @@ require_module() {
         # loop device there is no atomic CAW, so this covers the no-CAW
         # fallback -- the path real hardware never takes, and therefore the
         # one nothing else exercises.
-        if ! insmod "$ROOT/kmod/cetrafs.ko" cas_selftest=1 handback_grace_off=1 "$@" 2>/dev/null; then
+        if ! insmod "$ROOT/kmod/cetrafs.ko" $CT_INSMOD_TEST_ARGS "$@" 2>/dev/null; then
             # "File exists" here is the previous suite's rmmod still
             # settling: delete_module can return before the module is fully
             # out of the kernel's list, so this insmod races it. Wait for
@@ -934,7 +958,7 @@ require_module() {
             why=""
             for _try in $(seq 1 30); do
                 lsmod | grep -q '^cetrafs ' && { sleep 1; continue; }
-                why="$(insmod "$ROOT/kmod/cetrafs.ko" cas_selftest=1 handback_grace_off=1 "$@" 2>&1)" && { loaded=1; break; }
+                why="$(insmod "$ROOT/kmod/cetrafs.ko" $CT_INSMOD_TEST_ARGS "$@" 2>&1)" && { loaded=1; break; }
                 # "File exists" is not a failure to diagnose, it is the
                 # kernel telling us a module of this name IS present --
                 # whatever lsmod says. ADOPT it: proceed, and leave
@@ -960,7 +984,7 @@ require_module() {
                                 [ -d /sys/module/cetrafs ] || break
                                 sleep 0.2
                             done
-                            why="$(insmod "$ROOT/kmod/cetrafs.ko" cas_selftest=1 handback_grace_off=1 "$@" 2>&1)" &&
+                            why="$(insmod "$ROOT/kmod/cetrafs.ko" $CT_INSMOD_TEST_ARGS "$@" 2>&1)" &&
                                 { loaded=1; break; }
                         fi
                         # Could not take it over (in use, or it will not

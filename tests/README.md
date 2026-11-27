@@ -27,6 +27,8 @@ make -C tests kernel           # everything needing the module
 make -C tests list             # every suite with its one-line purpose
 make check-one SUITE=kernel/nslock.sh
 ./tests/run.sh kernel/nslock.sh kernel/dir_growth.sh
+make check-share N=3 K=1       # share 1 of 3 of the regression set, by time
+make check-crash-a             # the crash rig's first half (-b the rest)
 
 make check-caw DEV=/dev/sdX    # DESTRUCTIVE: reformats that device
 make check-slow                # slow sparse/s_maxbytes test (loop-backed)
@@ -52,6 +54,33 @@ longer says so in a `# ct-timeout: <seconds>` line of its own header
 
 `device/` and `stress/` are never part of a group run: they take
 arguments, and one of them reformats whatever you name.
+
+### Sharing a run between boxes
+
+`tests/split.sh N K` prints share K of N of the image/ and kernel/ suites,
+balanced by the time each took in the run recorded in
+`tests/suite-times.txt` (longest first onto the least-loaded share). N
+boxes running K=1..N on the same tree cover every suite exactly once;
+`split.sh -s N` shows the shares, `split.sh -r <run.sh log>...`
+re-records the times from a full run's results table. A suite missing
+from the record weighs the median.
+
+### Where the time goes
+
+After the results, `run.sh` prints the suites that spent 30 s or more
+waiting -- in registry-row watches the module logged, or in `wait_for`
+polls -- and every suite with a `wait_for` that ran out.
+`CT_PROFILE=<file>` writes the figures for every suite.
+
+### The re-attach watch is 5 s
+
+A mount re-attaching a row with this machine's identity that was not
+left cleanly watches it for the stale window first, up to 240 s. The
+harness loads the module with `row_watch_secs=5` (override:
+`CT_ROW_WATCH_SECS`), because most suites leave such a row as a side
+effect. A suite whose subject is the watch, or that depends on its
+length, calls `ct_real_watch` first. `kernel/row_watch_test_param.sh`
+asserts both.
 
 ### Clean up after a killed run, before starting the next one
 

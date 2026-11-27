@@ -127,7 +127,35 @@ TOTAL_PASS=0
 TOTAL_FAIL=0
 FAILED_SUITES=()
 RESULTS=()
+PROFILE=()
 BATCH_START=$SECONDS
+
+# Where a suite's time goes, for the "time spent waiting" table and for
+# CT_PROFILE=<file> ("path took watch wait_for timeouts", one per suite):
+#   watch     seconds the module said it would spend watching registry
+#             rows ("watching it [up to] Ns", and the no-CAW gate's
+#             "waiting Ns to see whether" -- an upper bound, the gate ends
+#             early on a verdict); the re-attach watch is 5 s under the
+#             harness unless a suite asks for the real one (ct_real_watch)
+#   wait_for  seconds spent inside wait_for polls (lib/harness.sh)
+#   timeouts  wait_for polls that ran out; a passing suite with these is
+#             one that waits for something that never comes
+# The kernel figure is read past a marker written to /dev/kmsg: if the ring
+# wraps during a suite the marker is gone and the figure reads 0.
+CT_WAIT_LOG="$(mktemp /tmp/ct-wait.XXXXXX)" || exit 2
+export CT_WAIT_LOG
+ct_track cmd "rm -f '$CT_WAIT_LOG'"
+watch_secs() { # <marker>
+    dmesg 2>/dev/null | awk -v m="$1" '
+        index($0, m) { on = 1; next }
+        on && /watching it (up to )?[0-9]+s/ {
+            x = $0; sub(/.*watching it (up to )?/, "", x); sub(/s.*/, "", x); s += x
+        }
+        on && /waiting [0-9]+s to see whether/ {
+            x = $0; sub(/.*waiting /, "", x); sub(/s.*/, "", x); s += x
+        }
+        END { print s + 0 }'
+}
 
 for s in "${SUITES[@]}"; do
     echo
@@ -147,10 +175,16 @@ for s in "${SUITES[@]}"; do
     # CT_SUITE_TIMEOUT overrides both.
     LIMIT="$(sed -n 's/^# ct-timeout: *\([0-9][0-9]*\) *$/\1/p' "$s" | head -1)"
     LIMIT="${CT_SUITE_TIMEOUT:-${LIMIT:-300}}"
+    : >"$CT_WAIT_LOG"
+    KMARK="CTRUN-$$-$RANDOM-$RANDOM"
+    echo "$KMARK" >/dev/kmsg 2>/dev/null || true
     OUT="$(timeout -k 10 "$LIMIT" bash "$s" 2>&1)"
     RC=$?
     echo "$OUT"
     TOOK=$((SECONDS - START))
+    WATCH="$(watch_secs "$KMARK")"
+    read -r WAITED WTO < <(awk '{ s += $1; if ($2 != 0) n++ } END { print s + 0, n + 0 }' "$CT_WAIT_LOG")
+    PROFILE+=("$s $TOOK $WATCH $WAITED $WTO")
     P="$(grep -c '^PASS:' <<<"$OUT")"
     F="$(grep -c '^FAIL:' <<<"$OUT")"
     TOTAL_PASS=$((TOTAL_PASS + P))
@@ -221,6 +255,19 @@ if [ "${CT_MODULE_LOADED:-0}" = "1" ]; then
     TOTAL_PASS=$((TOTAL_PASS + PASSES))
     TOTAL_FAIL=$((TOTAL_FAIL + FAILURES))
     [ "$FAILURES" -gt 0 ] && FAILED_SUITES+=("module unload")
+fi
+
+if [ -n "${CT_PROFILE:-}" ]; then
+    { echo "# path took watch wait_for timeouts"; printf '%s\n' "${PROFILE[@]}"; } >"$CT_PROFILE"
+fi
+WAITING="$(printf '%s\n' "${PROFILE[@]}" | awk '$3 + $4 >= 30 || $5 > 0' | sort -k3,3nr -k4,4nr | head -20)"
+if [ -n "$WAITING" ]; then
+    echo
+    echo "===== time spent waiting (watch + wait_for >= 30s, or a wait_for that timed out) ====="
+    printf '%-44s %8s %8s %8s %8s\n' "suite" "took" "watch" "wait_for" "timeouts"
+    while read -r p t w wf to; do
+        printf '%-44s %8s %8s %8s %8d\n' "$p" "$(fmt_dur "$t")" "$(fmt_dur "$w")" "$(fmt_dur "$wf")" "$to"
+    done <<<"$WAITING"
 fi
 
 echo
