@@ -36,9 +36,11 @@ unclean() {
     blockdev --flushbufs "$DEV"
 }
 
-# mount(2) from a process with a SIGUSR1 handler; prints "ok" or the errno name
+# mount(2) from a process with a SIGUSR1 handler; prints "ok" or the errno name.
+# exec: run in the background, the function is a subshell, and the signal
+# must reach the process doing the mount, not a bash that dies of it.
 pymount() {
-    python3 -I - "$DEV" "$MNT" <<'EOF'
+    exec python3 -I - "$DEV" "$MNT" <<'EOF'
 import ctypes, errno, os, signal, sys
 signal.signal(signal.SIGUSR1, lambda s, f: None)
 libc = ctypes.CDLL(None, use_errno=True)
