@@ -5349,8 +5349,15 @@ int main(int argc, char **argv)
                             FSCK_PF_DROP();
                             continue;
                         }
+                        uint64_t pe_last;
                         FSCK_BG_FOR_LBA((uint64_t) cetrafs_le64(pe.lba), fbg);
-                        FSCK_BG_FOR_LBA((uint64_t) cetrafs_le64(pe.lba) + cetrafs_le32(pe.count) - 1, lbg);
+                        /* A last block past 2^64 is outside every region,
+                         * not the wrapped number's group. */
+                        if (__builtin_add_overflow((uint64_t) cetrafs_le64(pe.lba),
+                                                   (uint64_t) cetrafs_le32(pe.count) - 1, &pe_last))
+                            lbg = -1;
+                        else
+                            FSCK_BG_FOR_LBA(pe_last, lbg);
                         if (fbg < 0 || lbg < 0) {
                             fprintf(stderr,
                                     "ERR: ZG%u pending-free entry %u names blocks %" PRIu64 "..%" PRIu64
@@ -5996,22 +6003,33 @@ int main(int argc, char **argv)
                                 continue;
                             }
                         }
+                        /* One group lookup per entry, not per block (a
+                         * count is up to 2^32): an entry that leaves
+                         * its first block's data region, or wraps, was
+                         * reported -- and under -r dropped -- by the
+                         * queue check above, and is not counted here. */
+                        uint64_t pe_ix0 = 0, pe_end;
+                        int pe_bg = fsck_bg_lookup(bg_data_start, bg_data_cnt, cetrafs_le32(sb.block_group_count),
+                                                   cetrafs_le64(pe.lba), &pe_ix0);
+
+                        if (pe_bg < 0 ||
+                            __builtin_add_overflow((uint64_t) cetrafs_le64(pe.lba),
+                                                   (uint64_t) cetrafs_le32(pe.count) - 1, &pe_end) ||
+                            fsck_bg_lookup(bg_data_start, bg_data_cnt, cetrafs_le32(sb.block_group_count), pe_end,
+                                           NULL) != pe_bg)
+                            continue;
+                        pe_ix0 += cetrafs_le64(pe.lba) - bg_data_start[pe_bg];
                         /* Pass 1: does any block of this entry already
                          * have an owner -- a file, or an earlier entry? */
                         for (uint32_t k = 0; k < cetrafs_le32(pe.count) && !live; ++k) {
-                            uint64_t lba = cetrafs_le64(pe.lba) + k, ix = 0;
-                            int b = fsck_bg_lookup(bg_data_start, bg_data_cnt, cetrafs_le32(sb.block_group_count),
-                                                   lba, &ix);
+                            uint64_t ix = pe_ix0 + k;
 
-                            if (b >= 0) {
-                                ix += lba - bg_data_start[b];
-                                /* A deleted record's claim does not make a
-                                 * block live: freeing it is what the queue
-                                 * is for. */
-                                if ((FSCK_GET(refd, ix) && !FSCK_GET(weakd, ix)) || FSCK_GET(queued, ix)) {
-                                    live = 1;
-                                    live_lba = lba;
-                                }
+                            /* A deleted record's claim does not make a
+                             * block live: freeing it is what the queue
+                             * is for. */
+                            if ((FSCK_GET(refd, ix) && !FSCK_GET(weakd, ix)) || FSCK_GET(queued, ix)) {
+                                live = 1;
+                                live_lba = cetrafs_le64(pe.lba) + k;
                             }
                         }
                         if (live) {
@@ -6032,17 +6050,12 @@ int main(int argc, char **argv)
                         }
                         /* Pass 2: count it as queued. */
                         for (uint32_t k = 0; k < cetrafs_le32(pe.count); ++k) {
-                            uint64_t lba = cetrafs_le64(pe.lba) + k, ix = 0;
-                            int b = fsck_bg_lookup(bg_data_start, bg_data_cnt, cetrafs_le32(sb.block_group_count),
-                                                   lba, &ix);
+                            uint64_t ix = pe_ix0 + k;
 
-                            if (b >= 0) {
-                                ix += lba - bg_data_start[b];
-                                FSCK_SET(queued, ix);
-                                if (!FSCK_GET(refd, ix)) {
-                                    FSCK_SET(refd, ix); /* queued, not leaked */
-                                    pending++;
-                                }
+                            FSCK_SET(queued, ix);
+                            if (!FSCK_GET(refd, ix)) {
+                                FSCK_SET(refd, ix); /* queued, not leaked */
+                                pending++;
                             }
                         }
                     }
