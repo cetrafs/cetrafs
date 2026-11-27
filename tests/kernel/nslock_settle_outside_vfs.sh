@@ -17,7 +17,14 @@
 # Meanwhile an ls of the directory: fixed, at once; and the operation
 # still succeeds, restarted exactly once.
 #
-# DISCRIMINATION: nslock_settle_in_vfs=1 -- ls waits behind the work.
+# And in R's control, where the recount cannot be deferred and runs in
+# the call: the flag the call set to defer it is cleared once it has
+# recounted, so the next create in that directory does not recount again
+# (audit N-142).
+#
+# DISCRIMINATION: nslock_settle_in_vfs=1 -- ls waits behind the work. For
+# the flag: with only an inherited flag cleared after the recount, the
+# next create recounts a second time.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -87,6 +94,11 @@ log "R fixed: $R"
 round R 1 r2 2
 RC="$RES"
 log "R control (recount under the VFS lock): $RC"
+n0="$(info ns_recounts)"
+touch "$MNT/r2/again"
+again=$(($(info ns_recounts) - n0))
+[ "$again" = 0 ] && pass "R control: the next create in r2 did not recount again" ||
+    fail "R control: the next create in r2 recounted ($again) -- the in-call recount left its flag set"
 round S 0 s1 3
 S="$RES"
 log "S fixed: $S"

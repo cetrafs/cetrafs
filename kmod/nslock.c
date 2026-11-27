@@ -613,19 +613,24 @@ static int cetrafs_nslock_acquire_tries(struct inode *inode, int max_tries, bool
                 owed = false; /* test-only, see the knob */
             if ((took_over || owed) && !READ_ONCE(cetrafs_nslock_reconcile_off)) {
                 u64 gen = cetrafs_inode_get_generation(inode);
+                bool flagged = owed;
 
                 /* Under the VFS's locks: recount outside them instead,
                  * the record flagged so that acquire does (BM-27). A
                  * lock taken over carries no flag yet; it gets one
                  * while still held, or the recount stays here. */
-                if (vfs && (owed || !cetrafs_ns_set_unverified(sb, inode->i_ino, gen, true)) &&
-                    !cetrafs_nslock_defer(inode, CETRAFS_SETTLE_RECOUNT)) {
+                if (vfs && !flagged)
+                    flagged = !cetrafs_ns_set_unverified(sb, inode->i_ino, gen, true);
+                if (vfs && flagged && !cetrafs_nslock_defer(inode, CETRAFS_SETTLE_RECOUNT)) {
                     cetrafs_nslock_release(inode);
                     return -ERESTARTNOINTR;
                 }
 
+                /* Recounted here: clear the flag whoever set it -- this
+                 * call too, when the deferral was refused, or the next
+                 * acquirer recounted a second time (audit N-142). */
                 ret = cetrafs_nslock_recount(sb, inode->i_ino, gen, inode);
-                if (!ret && owed && cetrafs_ns_set_unverified(sb, inode->i_ino, gen, false))
+                if (!ret && flagged && cetrafs_ns_set_unverified(sb, inode->i_ino, gen, false))
                     pr_warn("nslock: ino=%llu recounted, but its unverified flag could not be cleared -- the next "
                             "acquirer recounts again\n",
                             (unsigned long long) inode->i_ino);
