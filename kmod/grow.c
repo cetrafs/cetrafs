@@ -161,6 +161,11 @@ int cetrafs_grow_check_bg_header(struct super_block *sb, u32 bg_id, u64 start, u
      * region that was never written is refused here, the same as a
      * header that does not verify. Forced-fresh, one block at a time.
      */
+    /* data - bmap bounds a device-read loop over u32s: an inverted pair
+     * (a degenerate length) is refused here, not walked for 4 billion
+     * blocks (audit N-125). */
+    if (!rc && data <= bmap)
+        rc = -EUCLEAN;
     for (i = 0; !rc && i < data - bmap; i++) {
         struct buffer_head *bbh = cetrafs_bread_uncached(sb, start + bmap + i);
 
