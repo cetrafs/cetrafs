@@ -2796,6 +2796,7 @@ heartbeat.c:cetrafs_heartbeat_maint:alive -> leave its journal alone (keep)
 inode.c:cetrafs_write_vfs_inode:alive -> drop our own dirt (keep the record)
 journal.c:cetrafs_journal_claim_replay:alive -> leave the replay to it (keep)
 lock.c:cetrafs_foreign_claim_from_raw:alive -> a live claim (keep)
+xattr.c:cetrafs_xattr_rec_dead:alive -> the lock stops evict, the block is read as belonging to the file; a read, it frees and marks nothing (N-286)
 lock.c:cetrafs_foreign_reader_from_raw_mode:alive -> keep its reader bit; a stale one on the data path (DEFER) is counted present and queued for the heartbeat, never cleared there (keep)
 lock.c:cetrafs_lock_ask_mover:alive -> ask its move back and wait, bounded; a dead mover judged alive costs the wait and then the old refusal (keep)
 lock.c:cetrafs_lock_explicit_acquire:alive -> keep waiting; the runtime watch converges

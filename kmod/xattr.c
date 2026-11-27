@@ -153,11 +153,54 @@ static bool cetrafs_xattr_read_judges;
 cetrafs_test_param(xattr_read_judges, cetrafs_xattr_read_judges, bool, 0644);
 MODULE_PARM_DESC(xattr_read_judges, "TEST ONLY: a lockless xattr read judges a bad block before re-reading the record");
 
-/* TEST ONLY: a dead record's bad xattr block is judged damage, as before
- * audit N-193 (tests/kernel/xattr_read_dead_record.sh). */
+/* TEST ONLY: a dead record is read as a live one -- its bad xattr block
+ * judged damage (as before audit N-193) and a good one returned (as
+ * before N-286). tests/kernel/xattr_read_dead_record.sh. */
 static bool cetrafs_xattr_read_dead_judges;
 cetrafs_test_param(xattr_read_dead_judges, cetrafs_xattr_read_dead_judges, bool, 0644);
-MODULE_PARM_DESC(xattr_read_dead_judges, "TEST ONLY: a lockless xattr read judges a dead record's bad block as damage");
+MODULE_PARM_DESC(xattr_read_dead_judges, "TEST ONLY: a lockless xattr read takes a dead record for a live one");
+/* TEST ONLY: dead means nlink 0 alone, as N-193 had it: an unlinked file
+ * still open reads as dead, and its damage is not counted (N-286). */
+static bool cetrafs_xattr_read_dead_nlink_only;
+cetrafs_test_param(xattr_read_dead_nlink_only, cetrafs_xattr_read_dead_nlink_only, bool, 0644);
+MODULE_PARM_DESC(xattr_read_dead_nlink_only, "TEST ONLY: a lockless xattr read takes nlink 0 alone for a dead record");
+
+/*
+ * May the record's blocks already be freed? Evict frees them once the
+ * record reads nlink 0 and no live node shows in read_open_nodes or the
+ * lock (super_ops.c, cetrafs_lock_foreign_user_exists()), and leaves the
+ * record naming them. So the question is evict's, not nlink's: an
+ * unlinked file somebody still has open keeps its blocks -- a bad block
+ * there is damage -- and one nobody has open may name a block that is
+ * another file's now, valid or not (audit 2026-11-22 N-286).
+ * A reader bit stops the free; a dead node's bit is cleared by the evict
+ * that judges it, before it frees. A lock is not cleared, so a held one
+ * stops the free only while its holder is live.
+ */
+static int cetrafs_xattr_rec_dead(struct super_block *sb, const cetrafs_inode_t *raw, bool *dead)
+{
+    bool stale = false;
+    int ret;
+
+    *dead = false;
+    if (READ_ONCE(cetrafs_xattr_read_dead_judges) || cetrafs_le32(raw->nlink) != 0)
+        return 0;
+    if (READ_ONCE(cetrafs_xattr_read_dead_nlink_only)) {
+        *dead = true;
+        return 0;
+    }
+    if (cetrafs_le64(raw->read_open_nodes))
+        return 0;
+    if (cetrafs_lock_mode_held(cetrafs_le32(raw->lock_mode))) {
+        ret = cetrafs_node_is_stale(sb, cetrafs_le32(raw->lock_owner_node), &stale);
+        if (ret)
+            return ret;
+        if (!stale)
+            return 0;
+    }
+    *dead = true;
+    return 0;
+}
 
 struct cetrafs_xattr_copy {
     void *img;
@@ -283,7 +326,12 @@ static int cetrafs_xattr_read_block(struct inode *inode, void **out)
                  * whose cwd it is -- does not stop a peer's evict. The
                  * block can be anybody's now: no xattrs, and no damage
                  * (audit N-193). */
-                if (cetrafs_le32(raw.nlink) == 0 && !READ_ONCE(cetrafs_xattr_read_dead_judges)) {
+                bool dead;
+
+                ret = cetrafs_xattr_rec_dead(sb, &raw, &dead);
+                if (ret)
+                    goto out;
+                if (dead) {
                     ret = -ENODATA;
                     goto out;
                 }
@@ -307,6 +355,19 @@ static int cetrafs_xattr_read_block(struct inode *inode, void **out)
         /* The stamp as well as the number: the number cycles (X4). */
         if (cetrafs_le64(raw.generation) == cetrafs_inode_get_generation(inode) &&
             cetrafs_le64(raw.xattr_block) == lba && cetrafs_le64(raw.xattr_seq) == seq) {
+            bool dead;
+
+            /* A whole block is not this file's because the record still
+             * names it: a dead record names freed blocks, and one reused
+             * as another file's xattr block reads valid (N-286). Asked
+             * of this read, the one the copy is judged against. */
+            ret = cetrafs_xattr_rec_dead(sb, &raw, &dead);
+            if (ret)
+                goto out;
+            if (dead) {
+                ret = -ENODATA;
+                goto out;
+            }
             *out = copy;
             return 0;
         }
