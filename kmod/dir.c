@@ -1388,6 +1388,7 @@ int cetrafs_dir_add_entry(struct inode *dir, const struct qstr *name, u64 ino, u
     unsigned int slot_idx = 0;
     bool have_slot = false;
     bool new_block = false;
+    bool staged;
     bool fresh;
     int ret;
 
@@ -1405,7 +1406,8 @@ int cetrafs_dir_add_entry(struct inode *dir, const struct qstr *name, u64 ino, u
      * source and destination are the same directory). The staged image
      * is the current one; the device still holds the pre-operation
      * record, by design. */
-    if (!cetrafs_inode_peek_staged_record(dir, &raw)) {
+    staged = cetrafs_inode_peek_staged_record(dir, &raw);
+    if (!staged) {
         cetrafs_invalidate_raw_inode(dir->i_sb, dir->i_ino);
         ret = cetrafs_read_raw_inode(dir->i_sb, dir->i_ino, &raw);
         if (ret)
@@ -1506,6 +1508,18 @@ int cetrafs_dir_add_entry(struct inode *dir, const struct qstr *name, u64 ino, u
         u64 next_logical = cetrafs_dir_extents_nblocks(&dx);
 
         cetrafs_dir_extents_put(&dx);
+        /* Growing writes the record on the device and re-reads it below,
+         * which would discard what an earlier step staged -- and the
+         * staged image, written at the release, would then put the old
+         * extent list back over the block just added. No caller reaches
+         * this today (the only staging step before an add is a remove
+         * from the same directory, which leaves a free slot), so it fails
+         * loudly rather than lose either (audit N-188). */
+        if (staged) {
+            WARN_ONCE(1, "cetrafs: dir ino=%llu: growing a directory whose record is staged\n",
+                      (unsigned long long) dir->i_ino);
+            return -EIO;
+        }
         /* The cap every reader enforces (cetrafs_dir_extents_addr_ok()). */
         /* Either limit names the directory in the log
          * (docs/internal/LIMITATIONS.md): an ENOSPC on a create in a
