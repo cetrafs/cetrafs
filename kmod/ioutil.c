@@ -992,8 +992,9 @@ done:
  * node whose lease lapsed in that wait submitted its newer image anyway,
  * after a peer may have taken the block over (audit 2026-11-15 BM-24).
  * Asked here, nothing is submitted once the fence is known: the buffer
- * keeps its dirt for the fence's sweep to discard, and the caller gets
- * -ESHUTDOWN, which cetrafs_meta_write_result() reports as -EIO without
+ * loses its dirt there and then -- left for the fence's sweep, writeback
+ * could write it in between (BC-8; every gate-shut path below, N-251) --
+ * and the caller gets -ESHUTDOWN, which cetrafs_meta_write_result() reports as -EIO without
  * calling it a device error.
  */
 static bool cetrafs_meta_gate_unlocked_only;
@@ -1093,6 +1094,7 @@ static int __cetrafs_keep_submit(struct super_block *sb, struct buffer_head *bh,
 {
     lock_buffer(bh); /* also waits out a writeback already in flight */
     if (cetrafs_meta_gate_shut(sb)) {
+        clear_buffer_dirty(bh); /* a stopped mount writes nothing, writeback included */
         unlock_buffer(bh);
         return -ESHUTDOWN;
     }
@@ -1485,7 +1487,8 @@ void cetrafs_write_bhs_status(struct super_block *sb, struct buffer_head **bhs, 
         st[i] = 0;
         lock_buffer(bh);
         if (cetrafs_meta_gate_shut(sb)) {
-            st[i] = -ESHUTDOWN; /* not sent; the fence's sweep discards the dirt */
+            st[i] = -ESHUTDOWN; /* not sent, and no dirt left for writeback to send */
+            clear_buffer_dirty(bh);
             unlock_buffer(bh);
             continue;
         }
@@ -1732,7 +1735,9 @@ int cetrafs_sync_new_buffers(struct super_block *sb, struct buffer_head **bhs, u
         io[i].status = 0;
         lock_buffer(bh);
         if (cetrafs_meta_gate_shut(sb)) {
-            /* not sent: completes as refused, never reaches the device */
+            /* not sent: completes as refused, never reaches the device --
+             * writeback included */
+            clear_buffer_dirty(bh);
             io[i].status = -ESHUTDOWN;
             if (atomic_dec_and_test(&left))
                 complete(&all);
@@ -1970,6 +1975,7 @@ static int __cetrafs_sync_buffers_keep(struct super_block *sb, struct buffer_hea
             lock_buffer(bh); /* also waits out a writeback already in flight; alone, or test-only */
         }
         if (cetrafs_meta_gate_shut(sb)) {
+            clear_buffer_dirty(bh); /* a stopped mount writes nothing, writeback included */
             unlock_buffer(bh);
             io[i].state = -ESHUTDOWN;
             continue;
@@ -2037,7 +2043,10 @@ static int __cetrafs_sync_buffers_keep(struct super_block *sb, struct buffer_hea
             /* still locked: the verdict is applied before anyone else
              * can look at the buffer */
             r = io[i].b.status;
-            if (r) {
+            if (r == -ESHUTDOWN) {
+                /* the gate at the send: a stopped mount retries nothing,
+                 * and its dirt is not handed back to writeback */
+            } else if (r) {
                 /* still uptodate: the next boundary retries it -- held
                  * again if it was held, never handed to writeback (A-15) */
                 if (io[i].was_held && !io[i].was_dirty)
