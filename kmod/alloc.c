@@ -981,6 +981,16 @@ static void cetrafs_reclaim_give_back(struct super_block *sb, u64 ino, u64 gener
     }
 }
 
+/* TEST ONLY: the heartbeat's next give-back retry finds the record
+ * damaged (-EUCLEAN); _no_terminal requeues it anyway, as before audit
+ * 2026-11-22 N-102 -- tests/kernel/reclaim_giveback_retry.sh. */
+static bool cetrafs_reclaim_retry_damaged_once;
+cetrafs_test_param(reclaim_retry_damaged_once, cetrafs_reclaim_retry_damaged_once, bool, 0644);
+MODULE_PARM_DESC(reclaim_retry_damaged_once, "TEST ONLY: the next heartbeat give-back retry finds the record damaged");
+static bool cetrafs_reclaim_retry_no_terminal;
+cetrafs_test_param(reclaim_retry_no_terminal, cetrafs_reclaim_retry_no_terminal, bool, 0644);
+MODULE_PARM_DESC(reclaim_retry_no_terminal, "TEST ONLY: a give-back retry that can never succeed is requeued anyway");
+
 /* The heartbeat's half of cetrafs_reclaim_give_back(). */
 void cetrafs_alloc_retry_reclaim(struct super_block *sb)
 {
@@ -1002,13 +1012,26 @@ void cetrafs_alloc_retry_reclaim(struct super_block *sb)
                         (unsigned long long) pend[i].ino);
             continue;
         }
-        ret = cetrafs_inode_reclaim_claim(sb, pend[i].ino, pend[i].generation, pend[i].mode, &seq);
+        if (unlikely(xchg(&cetrafs_reclaim_retry_damaged_once, false)))
+            ret = -EUCLEAN; /* test-only; see the parameter */
+        else
+            ret = cetrafs_inode_reclaim_claim(sb, pend[i].ino, pend[i].generation, pend[i].mode, &seq);
 
-        if (!ret || ret == -ESTALE)
+        if (!ret || ret == -ESTALE) {
             pr_info("inode ino=%llu: reclaim claim given back by the heartbeat%s\n",
                     (unsigned long long) pend[i].ino, ret ? " (no longer ours)" : "");
-        else
+        } else if ((ret == -EUCLEAN || ret == -EINVAL) && !READ_ONCE(cetrafs_reclaim_retry_no_terminal)) {
+            /* A record that fails its checks, or a number outside the
+             * table, will refuse every retry: requeued, it took a slot
+             * and a CAS every heartbeat for ever (audit 2026-11-22
+             * N-102). Counted as damage and left claimed for fsck. */
+            pr_err("inode ino=%llu: reclaim claim cannot be given back (%d) -- the record is damaged; left for "
+                   "fsck\n",
+                   (unsigned long long) pend[i].ino, ret);
+            cetrafs_sb_corrupt(sb, pend[i].ino);
+        } else {
             cetrafs_sb_reclaim_defer(sb, &pend[i]);
+        }
     }
 }
 

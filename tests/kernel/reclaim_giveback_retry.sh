@@ -16,8 +16,12 @@
 # Each: the record must still be claimed right after, and released a few
 # heartbeats later.
 #
+# C: the heartbeat's retry finds the record damaged
+#    (reclaim_retry_damaged_once): given up once and counted as damage.
+#
 # DISCRIMINATION: with the give-backs fire-and-forget, both records still
-# read ns_owner=<this node> when the wait ends.
+# read ns_owner=<this node> when the wait ends; reclaim_retry_no_terminal=1
+# requeues C's entry, which a later retry releases.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -72,7 +76,50 @@ fi
 ct_param_set birth_check_fail 0
 ct_param_set reclaim_giveback_fail 0
 
+# --- C: a retry that can never succeed (the record fails its checks) is
+# given up and counted as damage, not requeued every heartbeat for ever
+# (audit 2026-11-22 N-102). <no_terminal 0|1> -> "given_up=N released=N"
+retry_damaged() {
+    local mark log
+    echo "$1" >/sys/module/cetrafs/parameters/reclaim_retry_no_terminal
+    echo c >"$MNT/c$1"
+    sync
+    mark="$(dmesg_mark)"
+    echo 1 >/sys/module/cetrafs/parameters/reclaim_giveback_fail
+    echo 1 >/sys/module/cetrafs/parameters/reclaim_retry_damaged_once
+    rm "$MNT/c$1"
+    sync
+    for _ in $(seq 1 15); do
+        log="$(dmesg_since "$mark")"
+        grep -qE 'cannot be given back|given back by the heartbeat' <<<"$log" && break
+        sleep 1
+    done
+    sleep 5 # a few more heartbeats: a requeued entry would retry
+    log="$(dmesg_since "$mark")"
+    echo 0 >/sys/module/cetrafs/parameters/reclaim_retry_no_terminal
+    echo 0 >/sys/module/cetrafs/parameters/reclaim_retry_damaged_once
+    echo "given_up=$(grep -c 'cannot be given back' <<<"$log" || true) released=$(grep -c 'given back by the heartbeat' <<<"$log" || true)"
+}
+if [ -w /sys/module/cetrafs/parameters/reclaim_retry_damaged_once ]; then
+    ct_param_set reclaim_retry_no_terminal 0
+    ct_param_set reclaim_retry_damaged_once 0
+    RC="$(retry_damaged 0)"
+    RCC="$(retry_damaged 1)"
+    log "C: damaged on retry: $RC; control (requeued): $RCC"
+    [ "$RC" = "given_up=1 released=0" ] && pass "C: a retry the record refuses for damage is given up, once ($RC)" ||
+        fail "C: $RC"
+    [ "$RCC" = "given_up=0 released=1" ] &&
+        pass "C control: requeued, the entry was retried and released later ($RCC)" ||
+        fail "C control: $RCC -- the knob does not reach the retry"
+else
+    fail "C: reclaim_retry_damaged_once is missing"
+fi
+
 ct_umount "$MNT"
+# C marked the volume as needing fsck, as it must; nothing else may be wrong.
 OUT="$(ct_fsck "$DEV" 2>&1 || true)"
-grep -qE '^ERR' <<<"$OUT" && fail "fsck: $(grep '^ERR' <<<"$OUT" | head -3)" || pass "fsck clean"
+ERRS="$(grep '^ERR' <<<"$OUT" | grep -v 'is marked as needing fsck' || true)"
+grep -q 'is marked as needing fsck' <<<"$OUT" && pass "fsck: C's damage left the volume marked for fsck" ||
+    fail "fsck: C's damage did not mark the volume for fsck"
+[ -z "$ERRS" ] && pass "fsck: nothing else is wrong" || fail "fsck: $(head -3 <<<"$ERRS")"
 ct_exit
