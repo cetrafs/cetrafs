@@ -2862,6 +2862,60 @@ out:
     return rc;
 }
 
+/* TEST ONLY: every refresh takes layout_mutex, as before audit
+ * 2026-11-22 N-62 -- the control of tests/kernel/grow_refresh_unlocked.sh. */
+static bool cetrafs_layout_refresh_always_locked;
+cetrafs_test_param(layout_refresh_always_locked, cetrafs_layout_refresh_always_locked, bool, 0644);
+MODULE_PARM_DESC(layout_refresh_always_locked, "TEST ONLY: every layout refresh takes layout_mutex");
+static atomic64_t cetrafs_layout_refresh_calls = ATOMIC64_INIT(0);
+
+u64 cetrafs_layout_refresh_calls_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_layout_refresh_calls);
+}
+
+/*
+ * The common answer, without layout_mutex: block 0, read fresh, names
+ * the layout this node has published. True only then; anything else
+ * (moved, torn so that it reads moved, unreadable, a behind-the-device
+ * episode to close) is the locked refresh's to judge. The mutex is held
+ * by a live grow across its whole walk and commit, and every refresh
+ * caller -- the address check in writeback, the heartbeat, a claim --
+ * slept uninterruptibly behind it while nothing had moved (audit
+ * 2026-11-22 N-62). Nothing is missed by not waiting: until the grow's
+ * superblock swap lands the device still names this layout, and once
+ * it has, the read here sees it moved and waits for the local publish
+ * under the mutex, as before. 'cur' is taken before the read, so a
+ * publish between the two reads as moved, never as current.
+ */
+static bool cetrafs_layout_current_unlocked(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+    struct cetrafs_bg_layout *cur = cetrafs_sb_layout_of(sbi);
+    struct buffer_head *bh;
+    cetrafs_superblock_t *raw;
+    bool same = false;
+
+    if (READ_ONCE(sbi->layout_behind_at))
+        return false;
+    raw = kmalloc(sizeof(*raw), GFP_KERNEL);
+    if (!raw)
+        return false;
+    bh = cetrafs_bread_uncached(sb, CETRAFS_SB_BLOCK_NR);
+    if (bh) {
+        memcpy(raw, bh->b_data, sizeof(*raw));
+        brelse(bh);
+        if (raw->layout_gen == cur->raw.layout_gen) {
+            same = true;
+            /* As the locked path: the mark only from a read that verifies. */
+            if (!cetrafs_check_sb_crc(raw, sizeof(*raw), raw->checksum))
+                cetrafs_sb_note_status(sbi, raw);
+        }
+    }
+    kfree(raw);
+    return same;
+}
+
 int cetrafs_sb_layout_refresh(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb ? sb->s_fs_info : NULL;
@@ -2873,9 +2927,14 @@ int cetrafs_sb_layout_refresh(struct super_block *sb)
     /* Reached from writeback (get_block's address check): nothing this
      * allocates may recurse into the filesystem for reclaim. */
     nofs = memalloc_nofs_save();
-    mutex_lock(&sbi->layout_mutex);
-    rc = cetrafs_layout_refresh_locked(sb);
-    mutex_unlock(&sbi->layout_mutex);
+    if (!READ_ONCE(cetrafs_layout_refresh_always_locked) && cetrafs_layout_current_unlocked(sb)) {
+        rc = 0;
+    } else {
+        mutex_lock(&sbi->layout_mutex);
+        rc = cetrafs_layout_refresh_locked(sb);
+        mutex_unlock(&sbi->layout_mutex);
+    }
+    atomic64_inc(&cetrafs_layout_refresh_calls);
     memalloc_nofs_restore(nofs);
     return rc;
 }
