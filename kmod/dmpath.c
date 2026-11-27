@@ -154,6 +154,24 @@ static int cetrafs_init_root(struct path *root)
     return ret;
 }
 
+/* TEST ONLY: while set to N+1, every open of /sys/block/dm-N/slaves
+ * fails -ENOMEM -- a failure that is not an absence
+ * (tests/kernel/dmpath_sysfs_unreachable.sh, audit 2026-11-22 N-284). */
+static unsigned int cetrafs_dmpath_slaves_fail_dm;
+cetrafs_test_param(dmpath_slaves_fail_dm, cetrafs_dmpath_slaves_fail_dm, uint, 0644);
+MODULE_PARM_DESC(dmpath_slaves_fail_dm, "TEST ONLY: N+1: opening dm-N's slaves directory fails -ENOMEM");
+
+static bool cetrafs_dmpath_slaves_fail_now(const char *path)
+{
+    unsigned int k = READ_ONCE(cetrafs_dmpath_slaves_fail_dm);
+    char want[48];
+
+    if (!k)
+        return false;
+    snprintf(want, sizeof(want), "/sys/block/dm-%u/slaves", k - 1);
+    return !strcmp(path, want);
+}
+
 static struct file *cetrafs_sysfs_open(const char *path, int flags)
 {
     struct nameidata *outer = current->nameidata;
@@ -165,6 +183,8 @@ static struct file *cetrafs_sysfs_open(const char *path, int flags)
 
     if (READ_ONCE(cetrafs_dmpath_sysfs_hidden))
         return ERR_PTR(-ENOENT);
+    if (cetrafs_dmpath_slaves_fail_now(path))
+        return ERR_PTR(-ENOMEM); /* test-only; see the parameter */
     ret = cetrafs_init_root(&root);
     if (ret)
         return ERR_PTR(ret);
@@ -214,7 +234,9 @@ static int cetrafs_dm_collect(const char *disk_name, dev_t *out, unsigned int ma
 
 /* Does /sys/block/<name>/slaves/ hold anything? If so this device is
  * itself stacked (dm on dm, e.g. a partition or a mirror over the
- * multipath map) and is worth descending into. */
+ * multipath map) and is worth descending into. Only a directory that is
+ * not there is "no": any other failure to open it descends, and the
+ * walk below says whether it can tell (audit 2026-11-22 N-284). */
 static bool cetrafs_dm_has_slaves(const char *disk_name)
 {
     /* On the heap like cetrafs_dm_collect()'s, and for the same reason:
@@ -237,7 +259,7 @@ static bool cetrafs_dm_has_slaves(const char *disk_name)
     f = cetrafs_sysfs_open(path, O_RDONLY | O_DIRECTORY);
     if (IS_ERR(f)) {
         kfree(d);
-        return false;
+        return f != ERR_PTR(-ENOENT);
     }
     iterate_dir(f, &d->ctx);
     filp_close(f, NULL);
@@ -288,8 +310,19 @@ static int cetrafs_dm_collect(const char *disk_name, dev_t *out, unsigned int ma
     f = cetrafs_sysfs_open(path, O_RDONLY | O_DIRECTORY);
     if (IS_ERR(f)) {
         ret = PTR_ERR(f);
-        if (depth > 0)
-            goto out_free; /* a slave of ours without a slaves directory: nothing under it */
+        /*
+         * Only a directory that is NOT THERE can mean "nothing under
+         * it". Any other failure (-ENOMEM from the credentials or the
+         * file, at any depth) learned nothing, and reading it as "not
+         * stacked" put a multipath LUN on the no-CAW fallback over one
+         * transient error (audit 2026-11-22 N-284).
+         */
+        if (ret != -ENOENT)
+            goto cannot_tell;
+        if (depth > 0) {
+            ret = 0; /* a slave of ours without a slaves directory: nothing under it */
+            goto out_free;
+        }
         /*
          * The device asked about. "No slaves directory" is an answer only
          * if the device itself is visible: a kernel built without holder
@@ -308,6 +341,7 @@ static int cetrafs_dm_collect(const char *disk_name, dev_t *out, unsigned int ma
                 goto out_free;
             }
         }
+cannot_tell:
         pr_err("dm path: /sys/block/%s cannot be read (%d) -- cannot tell whether a SCSI path with atomic CAW "
                "is underneath; refusing rather than assuming there is none\n",
                disk_name, ret);
@@ -325,14 +359,31 @@ static int cetrafs_dm_collect(const char *disk_name, dev_t *out, unsigned int ma
 
     for (i = 0; i < d->n && *n < max; i++) {
         dev_t dev;
+        int dr;
 
         if (snprintf(path, sizeof(path), "/sys/block/%s/slaves/%s/dev", disk_name, d->names[i]) >= (int) sizeof(path))
             continue;
-        if (cetrafs_sysfs_devt(path, &dev) == 0)
+        dr = cetrafs_sysfs_devt(path, &dev);
+        if (dr == 0) {
             out[(*n)++] = dev;
+        } else if (dr != -ENOENT) {
+            /* Listed and not readable: it may be the one path with
+             * CAW. Gone since the listing (-ENOENT) is an answer. */
+            pr_err("dm path: %s cannot be read (%d) -- cannot tell whether it is the SCSI path with atomic "
+                   "CAW; refusing rather than assuming it is not\n",
+                   path, dr);
+            ret = -EIO;
+            goto out_free;
+        }
 
-        if (cetrafs_dm_has_slaves(d->names[i]))
-            cetrafs_dm_collect(d->names[i], out, max, n, depth + 1);
+        /* A level below that could not be read is this walk's answer
+         * too: dropped, a 1:1 stack over multipath whose lower level
+         * failed once read as having no SCSI path (N-284). */
+        if (cetrafs_dm_has_slaves(d->names[i])) {
+            ret = cetrafs_dm_collect(d->names[i], out, max, n, depth + 1);
+            if (ret)
+                goto out_free;
+        }
     }
     ret = 0;
 
