@@ -130,6 +130,10 @@ struct cetrafs_journal {
      * is held, a writer fails instead of waiting for one to come free.
      */
     u64 *stuck_lba;
+    /* Of those, the ones whose target is durable and only the consume's
+     * zero did not land: spent, retried at a sync or the unmount
+     * (cetrafs_journal_drain_retiring()). Taking the slot over clears it. */
+    unsigned long *spent;
     u64 held;
     wait_queue_head_t slot_wq; /* a slot was given back */
     /* One multi-slot batch at a time (cetrafs_journal_write_deferred()):
@@ -667,6 +671,7 @@ void cetrafs_journal_free(struct cetrafs_journal *j)
     kvfree(j->stuck_lba);
     kvfree(j->retire_slot);
     kvfree(j->retire_lba);
+    kvfree(j->spent);
     kfree(j);
 }
 
@@ -821,15 +826,18 @@ int cetrafs_journal_attach_node(struct super_block *sb, u32 node_id)
     j->stuck_lba = kvcalloc(j->slots, sizeof(*j->stuck_lba), GFP_KERNEL);
     j->retire_slot = kvcalloc(j->slots, sizeof(*j->retire_slot), GFP_KERNEL);
     j->retire_lba = kvcalloc(j->slots, sizeof(*j->retire_lba), GFP_KERNEL);
-    if (!j->busy || !j->stuck_lba || !j->retire_slot || !j->retire_lba) {
+    j->spent = kvcalloc(BITS_TO_LONGS(j->slots), sizeof(unsigned long), GFP_KERNEL);
+    if (!j->busy || !j->stuck_lba || !j->retire_slot || !j->retire_lba || !j->spent) {
         kvfree(j->busy);
         kvfree(j->stuck_lba);
         kvfree(j->retire_slot);
         kvfree(j->retire_lba);
+        kvfree(j->spent);
         j->busy = NULL;
         j->stuck_lba = NULL;
         j->retire_slot = NULL;
         j->retire_lba = NULL;
+        j->spent = NULL;
         j->area_start = 0;
         j->slots = 0;
         return -ENOMEM;
@@ -930,6 +938,18 @@ int cetrafs_journal_attach_node(struct super_block *sb, u32 node_id)
 static bool cetrafs_journal_skip_consume;
 cetrafs_test_param(journal_skip_consume, cetrafs_journal_skip_consume, bool, 0644);
 MODULE_PARM_DESC(journal_skip_consume, "test-only: do not consume journal entries after the target write");
+
+/* TEST ONLY, one-shot: the next consume's zero after a durable target is
+ * lost, as a device error would (tests/kernel/journal_spent_retired.sh). */
+static bool cetrafs_journal_consume_zero_fail_once;
+cetrafs_test_param(journal_consume_zero_fail_once, cetrafs_journal_consume_zero_fail_once, bool, 0644);
+MODULE_PARM_DESC(journal_consume_zero_fail_once, "TEST ONLY: the next write path's consume does not reach the device");
+
+/* TEST ONLY: a spent entry stays held until its block is written again,
+ * as before audit N-196 (the control of journal_spent_retired.sh). */
+static bool cetrafs_journal_spent_kept;
+cetrafs_test_param(journal_spent_kept, cetrafs_journal_spent_kept, bool, 0644);
+MODULE_PARM_DESC(journal_spent_kept, "TEST ONLY: a sync does not retry a consume that did not land");
 
 /* Test-only: replay as it behaved BEFORE the prev_checksum guard --
  * apply every valid entry unconditionally. This is the negative control
@@ -1123,6 +1143,7 @@ static int cetrafs_journal_take_slot(struct super_block *sb, struct cetrafs_jour
                     break;
             if (slot < j->slots) {
                 j->stuck_lba[slot] = 0;
+                clear_bit(slot, j->spent);
                 j->held--;
                 clear_bit(slot, j->busy); /* re-set below, still under j->lock */
                 reused = true;
@@ -1564,7 +1585,10 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
         if (ferr)
             cetrafs_sb_fatal(sb, "journal: cache flush after the write of block %llu failed (%d)",
                              (unsigned long long) bh->b_blocknr, ferr);
-        if (ferr || cetrafs_journal_zero_header(sb, header_lba)) {
+        bool zero_lost = !ferr && READ_ONCE(cetrafs_journal_consume_zero_fail_once) &&
+                         xchg(&cetrafs_journal_consume_zero_fail_once, false); /* test-only */
+
+        if (ferr || zero_lost || cetrafs_journal_zero_header(sb, header_lba)) {
             /* Not consumed: the entry stays live, which the replay guard
              * makes harmless -- the target is durable, so a replay finds
              * the after-image (or, once the block has legitimately changed
@@ -1580,6 +1604,13 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
                    (unsigned long long) slot);
             mutex_lock(&j->lock);
             cetrafs_journal_hold_slot(j, slot, bh->b_blocknr);
+            /* The target is durable (the flush above succeeded): only the
+             * zero is owed, and a sync or the unmount retries it. It used
+             * to wait for a later write of the same block, which a block
+             * never written again never brings -- the slot held for good,
+             * and its block refused a hand-back (audit N-196). */
+            if (!ferr)
+                set_bit(slot, j->spent);
             mutex_unlock(&j->lock);
             return 0;
         }
@@ -1870,6 +1901,7 @@ int cetrafs_journal_drain_retiring(struct super_block *sb)
 {
     struct cetrafs_journal *j = cetrafs_sb_get_journal(sb);
     int ret = 0;
+    u64 slot;
 
     if (!j || !j->area_start)
         return 0;
@@ -1879,6 +1911,22 @@ int cetrafs_journal_drain_retiring(struct super_block *sb)
         if (!ret)
             cetrafs_journal_drain_locked(sb, j);
     }
+    /* Spent entries whose consume did not land: their targets are
+     * durable, so the zero is all that is owed. One that fails again
+     * stays for the next sync. */
+    mutex_lock(&j->lock);
+    for (slot = 0; !READ_ONCE(cetrafs_journal_spent_kept) && slot < j->slots; slot++) {
+        if (!test_bit(slot, j->spent))
+            continue;
+        if (cetrafs_journal_zero_header(sb, cetrafs_journal_header_lba(j, slot)))
+            continue;
+        clear_bit(slot, j->spent);
+        j->stuck_lba[slot] = 0;
+        j->held--;
+        clear_bit(slot, j->busy);
+        wake_up(&j->slot_wq);
+    }
+    mutex_unlock(&j->lock);
     mutex_unlock(&j->batch_mutex);
     return ret;
 }
