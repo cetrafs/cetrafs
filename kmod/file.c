@@ -5945,6 +5945,16 @@ static int cetrafs_idx_insert_keep_last(struct inode *inode, struct buffer_head 
 static bool cetrafs_leaf_split_fail_shrink;
 cetrafs_test_param(leaf_split_fail_shrink, cetrafs_leaf_split_fail_shrink, bool, 0644);
 MODULE_PARM_DESC(leaf_split_fail_shrink, "TEST ONLY: the next leaf split fails after naming its new leaf");
+/* TEST ONLY: a split that named its new leaf in ANOTHER interior fails
+ * to narrow the old leaf's range in its own (step 1b); _unmarked leaves
+ * the file unmarked, as before audit 2026-11-22 N-273 -- the control of
+ * tests/kernel/split_range_fail_marks_damaged.sh. */
+static bool cetrafs_leaf_split_fail_range;
+cetrafs_test_param(leaf_split_fail_range, cetrafs_leaf_split_fail_range, bool, 0644);
+MODULE_PARM_DESC(leaf_split_fail_range, "TEST ONLY: the next split into another interior fails narrowing the old leaf");
+static bool cetrafs_leaf_split_range_unmarked;
+cetrafs_test_param(leaf_split_range_unmarked, cetrafs_leaf_split_range_unmarked, bool, 0644);
+MODULE_PARM_DESC(leaf_split_range_unmarked, "TEST ONLY: a failed narrowing of the old leaf leaves the file unmarked");
 
 static int cetrafs_tree_split_leaf(struct inode *inode,
                                    cetrafs_inode_t *raw,
@@ -6076,11 +6086,27 @@ static int cetrafs_tree_split_leaf(struct inode *inode,
         ret = cetrafs_idx_insert_keep_last(inode, dbh, blo, bhi, nleaf);
         /* 1b. Then the old leaf's range in its own interior. */
         if (!ret && !append_target) {
-            const u32 iprev = cetrafs_bh_begin_update_crc(ibh);
+            if (unlikely(xchg(&cetrafs_leaf_split_fail_range, false))) {
+                pr_info("TEST leaf_split_fail_range: ino=%llu\n", (unsigned long long) inode->i_ino);
+                ret = -EIO; /* test-only; see the parameter: refused, the interior as it was */
+            } else {
+                const u32 iprev = cetrafs_bh_begin_update_crc(ibh);
 
-            cetrafs_ei_set_range(&iarr[li], ulo, uhi);
-            cetrafs_blk_tail_stamp(ibh, CETRAFS_INDEX_TAIL_MAGIC);
-            ret = cetrafs_tree_hold_back(inode, ibh, iprev, false);
+                cetrafs_ei_set_range(&iarr[li], ulo, uhi);
+                cetrafs_blk_tail_stamp(ibh, CETRAFS_INDEX_TAIL_MAGIC);
+                ret = cetrafs_tree_hold_back(inode, ibh, iprev, false);
+            }
+            /* The new leaf is named in the other interior, and the old
+             * leaf still holds the entries it took over: as in step 2's
+             * failure below, a delete would free them twice (audit
+             * 2026-11-22 N-273). */
+            if (ret) {
+                pr_err("ino=%llu: a leaf split named its new leaf but could not narrow the old one's range (%d) -- "
+                       "the file is marked damaged\n",
+                       (unsigned long long) inode->i_ino, ret);
+                if (!READ_ONCE(cetrafs_leaf_split_range_unmarked))
+                    cetrafs_sb_corrupt_inode(inode);
+            }
         }
     }
     raw->blocks = cetrafs_cpu_to_le64(cetrafs_le64(raw->blocks) + (CETRAFS_BLOCK_SIZE / 512)); /* the new leaf */
