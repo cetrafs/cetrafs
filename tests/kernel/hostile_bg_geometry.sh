@@ -44,7 +44,7 @@ attempt() { # <label> -> mounts, writes, syncs; passes only if the geometry was 
         fail "$1: an impossible BG geometry was used (write rc=$rc)"
 }
 
-for case in A B C; do
+for case in A B C D; do
     ct_mkfs_small "$DEV" >/dev/null
     ITS="$(field inode_table_start)"
     BMAP="$(field off_data_bmap)"
@@ -66,6 +66,13 @@ for case in A B C; do
     C)
         "$BG_POKE" "$IMG" 0 --geom=data_block_count $(((REGION - BMAP) * 4096 * 8 + 1)) >/dev/null
         attempt "C (more data blocks than the bitmap describes)"
+        ;;
+    D)
+        # An owner past every Zone Group indexes past every per-ZG table
+        # (audit N-174). 300: not FREE (0xFFFF), and bg_poke books its
+        # free space to the pool rather than to a ZG record that is not there.
+        "$BG_POKE" "$IMG" 0 --owner 300 >/dev/null
+        attempt "D (owned by a Zone Group that does not exist)"
         ;;
     esac
 done

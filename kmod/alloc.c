@@ -1882,6 +1882,11 @@ static bool cetrafs_bg_geom_sane(const cetrafs_superblock_t *raw_sb, u32 bg_id, 
           len <= data_end - regions && start <= data_end - len && bmap >= 1 && bmap < region && region <= len &&
           count <= len - region && count <= (region - bmap) * CETRAFS_BMAP_BLOCK_BITS))
         return false;
+    /* The owner is an index into every per-ZG table: free, or a Zone
+     * Group that exists -- what fsck requires (audit N-174). */
+    if (cetrafs_le16(bg->owner_zg) != CETRAFS_BG_OWNER_FREE &&
+        cetrafs_le16(bg->owner_zg) >= le32_to_cpu(raw_sb->zone_group_count))
+        return false;
     /*
      * ...and exactly the layout its length gives: the one definition
      * mkfs, growfs and fsck use (cetrafs_calc_bg_layout()). In bounds is
