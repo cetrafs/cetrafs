@@ -981,6 +981,36 @@ void cetrafs_nslock_release(struct inode *inode)
 }
 
 /*
+ * The set in lock order: NULLs and duplicates (the same inode named
+ * twice) dropped, ascending inode number. n <= CETRAFS_NSLOCK_MAX_SET.
+ * Acquire and release both order through here, so they can never
+ * disagree on what the set is.
+ */
+static int cetrafs_nslock_order_set(struct inode **inodes, int n, struct inode **ordered)
+{
+    int count = 0, i, j;
+
+    for (i = 0; i < n; i++) {
+        if (!inodes[i])
+            continue;
+        for (j = 0; j < count; j++)
+            if (ordered[j]->i_ino == inodes[i]->i_ino)
+                break;
+        if (j == count)
+            ordered[count++] = inodes[i];
+    }
+    /* Insertion sort by inode number: count is at most CETRAFS_NSLOCK_MAX_SET. */
+    for (i = 1; i < count; i++) {
+        struct inode *key = ordered[i];
+
+        for (j = i - 1; j >= 0 && ordered[j]->i_ino > key->i_ino; j--)
+            ordered[j + 1] = ordered[j];
+        ordered[j + 1] = key;
+    }
+    return count;
+}
+
+/*
  * Acquire the namespace lock on a SET of inodes -- every inode whose
  * on-disk record the operation is about to mutate.
  *
@@ -1007,29 +1037,11 @@ void cetrafs_nslock_release(struct inode *inode)
 static int __cetrafs_nslock_acquire_set(struct inode **inodes, int n, int rounds, int tries, bool vfs)
 {
     struct inode *ordered[CETRAFS_NSLOCK_MAX_SET];
-    int count = 0, i, j, ret, round;
+    int count, i, ret, round;
 
     if (n > CETRAFS_NSLOCK_MAX_SET)
         return -EINVAL;
-
-    for (i = 0; i < n; i++) {
-        if (!inodes[i])
-            continue;
-        for (j = 0; j < count; j++)
-            if (ordered[j]->i_ino == inodes[i]->i_ino)
-                break;
-        if (j == count)
-            ordered[count++] = inodes[i];
-    }
-
-    /* Insertion sort by inode number: count is at most CETRAFS_NSLOCK_MAX_SET. */
-    for (i = 1; i < count; i++) {
-        struct inode *key = ordered[i];
-
-        for (j = i - 1; j >= 0 && ordered[j]->i_ino > key->i_ino; j--)
-            ordered[j + 1] = ordered[j];
-        ordered[j + 1] = key;
-    }
+    count = cetrafs_nslock_order_set(inodes, n, ordered);
 
     for (round = 0; round < rounds; round++) {
         for (i = 0; i < count; i++) {
@@ -1684,28 +1696,11 @@ int cetrafs_nslock_acquire_set_vfs(struct inode **inodes, int n)
 void cetrafs_nslock_release_set(struct inode **inodes, int n)
 {
     struct inode *ordered[CETRAFS_NSLOCK_MAX_SET];
-    int count = 0, i, j;
+    int count, i;
 
     if (n > CETRAFS_NSLOCK_MAX_SET)
         return;
-
-    for (i = 0; i < n; i++) {
-        if (!inodes[i])
-            continue;
-        for (j = 0; j < count; j++)
-            if (ordered[j]->i_ino == inodes[i]->i_ino)
-                break;
-        if (j == count)
-            ordered[count++] = inodes[i];
-    }
-
-    for (i = 1; i < count; i++) {
-        struct inode *key = ordered[i];
-
-        for (j = i - 1; j >= 0 && ordered[j]->i_ino > key->i_ino; j--)
-            ordered[j + 1] = ordered[j];
-        ordered[j + 1] = key;
-    }
+    count = cetrafs_nslock_order_set(inodes, n, ordered);
 
     /* Reverse order, mirroring acquire. */
     for (i = count - 1; i >= 0; i--)
