@@ -2279,7 +2279,9 @@ static uint32_t fsck_dir_nblocks(const cetrafs_inode_t *dir, uint64_t total_bloc
             continue;
         n += len;
     }
-    return n > total_blocks ? (uint32_t) total_blocks : (uint32_t) n;
+    /* Bounded by what a directory may hold, not by the volume: a volume
+     * past 2^32 blocks truncated the bound itself to 32 bits. */
+    return n > CETRAFS_DIR_MAX_BLOCKS ? CETRAFS_DIR_MAX_BLOCKS : (uint32_t) n;
 }
 
 /* State for one repair run's lost+found: resolved or created lazily, on
@@ -4352,7 +4354,7 @@ int main(int argc, char **argv)
             fprintf(stderr,
                     "ERR: layout: node_table_count %u exceeds CETRAFS_MAX_READER_NODES (%u) -- row %u would "
                     "alias row 0 in the read-presence mask\n",
-                    sb.node_table_count, CETRAFS_MAX_READER_NODES, CETRAFS_MAX_READER_NODES);
+                    cetrafs_le32(sb.node_table_count), CETRAFS_MAX_READER_NODES, CETRAFS_MAX_READER_NODES);
             return 1;
         }
     }
@@ -5005,7 +5007,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (cetrafs_le32(ne.state) != CETRAFS_NODE_STATE_REGISTERED) {
-            fprintf(stderr, "ERR: node slot %u has unrecognized state %u\n", n, ne.state);
+            fprintf(stderr, "ERR: node slot %u has unrecognized state %u\n", n, cetrafs_le32(ne.state));
             return 1;
         }
         node_registered[n] = 1;
