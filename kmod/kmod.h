@@ -1213,6 +1213,14 @@ struct buffer_head *cetrafs_read_tree_bh(struct inode *inode, u64 lba, u32 tail_
 struct buffer_head *cetrafs_read_index_bh(struct inode *inode, u64 lba);
 bool cetrafs_tree_cache_trusted(struct inode *inode, bool reader);
 struct buffer_head *cetrafs_read_tree_bh_for(struct inode *inode, u64 lba, u32 tail_magic, const char *what, bool reader);
+
+/* What an extent-tree block at 'level' is: an index above 0, a leaf at 0. */
+static inline u32 cetrafs_tree_level_magic(int level)
+{ return level ? CETRAFS_INDEX_TAIL_MAGIC : CETRAFS_LEAF_TAIL_MAGIC; }
+static inline const char *cetrafs_tree_level_what(int level)
+{ return level ? "extent index" : "extent leaf"; }
+static inline u32 cetrafs_tree_level_cap(int level)
+{ return level ? CETRAFS_EXT_BLOCK_MAX_IDX : CETRAFS_EXT_BLOCK_MAX_LEAVES; }
 struct buffer_head *cetrafs_read_leaf_bh_for(struct inode *inode, u64 lba, bool reader);
 struct buffer_head *cetrafs_read_index_bh_for(struct inode *inode, u64 lba, bool reader);
 int cetrafs_flush_tree_blocks(struct inode *inode, const cetrafs_inode_t *raw, bool mapping_locked);

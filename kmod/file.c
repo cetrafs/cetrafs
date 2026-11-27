@@ -3895,7 +3895,7 @@ u64 cetrafs_tree_block_count(void)
  */
 static int cetrafs_write_new_node(struct super_block *sb, u64 lba, int level, const void *ent, u32 n)
 {
-    const u32 cap = level ? CETRAFS_EXT_BLOCK_MAX_IDX : CETRAFS_EXT_BLOCK_MAX_LEAVES;
+    const u32 cap = cetrafs_tree_level_cap(level);
     const size_t esz = level ? sizeof(cetrafs_extent_idx_t) : sizeof(cetrafs_extent_t);
     struct buffer_head *bh;
     cetrafs_extent_hdr_t *hdr;
@@ -3914,7 +3914,7 @@ static int cetrafs_write_new_node(struct super_block *sb, u64 lba, int level, co
     hdr->eh_max = cetrafs_cpu_to_le16(cap);
     hdr->eh_entries = cetrafs_cpu_to_le16(n);
     memcpy(bh->b_data + sizeof(*hdr), ent, n * esz);
-    cetrafs_blk_tail_stamp(bh, level ? CETRAFS_INDEX_TAIL_MAGIC : CETRAFS_LEAF_TAIL_MAGIC);
+    cetrafs_blk_tail_stamp(bh, cetrafs_tree_level_magic(level));
     ret = cetrafs_journal_write_new_block(sb, bh);
     brelse(bh);
     return ret;
@@ -4895,7 +4895,7 @@ static int cetrafs_patch_open(struct inode *inode, struct cetrafs_tree_patch_ws 
         return -EIO;
     }
     ws->n[l] = min_t(u32, cetrafs_le16(((const cetrafs_extent_hdr_t *) bh->b_data)->eh_entries),
-                     l ? CETRAFS_EXT_BLOCK_MAX_IDX : CETRAFS_EXT_BLOCK_MAX_LEAVES);
+                     cetrafs_tree_level_cap(l));
     if (l)
         memcpy(ws->idx[l], bh->b_data + sizeof(cetrafs_extent_hdr_t), ws->n[l] * sizeof(ws->idx[l][0]));
     else
@@ -5824,7 +5824,7 @@ static int cetrafs_tpath_find_in(struct inode *inode, struct cetrafs_tpath *p, i
             return -EIO;
         }
         cn = cetrafs_le16(((const cetrafs_extent_hdr_t *) bh->b_data)->eh_entries);
-        cn = min_t(u32, cn, cl ? CETRAFS_EXT_BLOCK_MAX_IDX : CETRAFS_EXT_BLOCK_MAX_LEAVES);
+        cn = min_t(u32, cn, cetrafs_tree_level_cap(cl));
         p->bh[cl] = bh;
         p->slot[cl] = i;
         p->n[cl] = cn;

@@ -181,8 +181,8 @@ struct buffer_head *cetrafs_scrub_tree_bread(struct super_block *sb, u64 lba, u3
 /* Read the n children of one index node, all at 'level'. */
 static void cetrafs_tw_read(struct cetrafs_tw *w, const sector_t *lbas, u32 n, int level, struct buffer_head **bhs)
 {
-    u32 magic = level ? CETRAFS_INDEX_TAIL_MAGIC : CETRAFS_LEAF_TAIL_MAGIC;
-    const char *what = level ? "extent index" : "extent leaf";
+    u32 magic = cetrafs_tree_level_magic(level);
+    const char *what = cetrafs_tree_level_what(level);
     u32 i;
 
     switch (w->read) {
@@ -556,11 +556,10 @@ int cetrafs_tree_last_path(struct inode *inode, const cetrafs_inode_t *raw, int 
     lba = cetrafs_ei_child(&raw->et.idx[n - 1]);
     for (level = depth - 1; level >= upto; level--) {
         p->slot[level] = p->n[level + 1] - 1;
-        struct buffer_head *bh = cetrafs_read_tree_bh_for(inode, lba,
-                                                          level ? CETRAFS_INDEX_TAIL_MAGIC : CETRAFS_LEAF_TAIL_MAGIC,
-                                                          level ? "extent index" : "extent leaf", reader);
+        struct buffer_head *bh = cetrafs_read_tree_bh_for(inode, lba, cetrafs_tree_level_magic(level),
+                                                          cetrafs_tree_level_what(level), reader);
         const cetrafs_extent_hdr_t *h;
-        u32 cap = level ? CETRAFS_EXT_BLOCK_MAX_IDX : CETRAFS_EXT_BLOCK_MAX_LEAVES;
+        u32 cap = cetrafs_tree_level_cap(level);
 
         if (!bh) {
             cetrafs_tpath_put(p);

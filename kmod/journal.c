@@ -4446,7 +4446,7 @@ static int cetrafs_jrefs_payload(struct cetrafs_journal_refs *r, u64 target, con
         return ret;
     /* The format's bound for the block's kind: entries end at the tail. */
     n = min_t(u32, cetrafs_le16(eh->eh_entries),
-              cetrafs_le16(eh->eh_depth) ? CETRAFS_EXT_BLOCK_MAX_IDX : CETRAFS_EXT_BLOCK_MAX_LEAVES);
+              cetrafs_tree_level_cap(cetrafs_le16(eh->eh_depth)));
     for (i = 0; i < n && !ret; i++) {
         if (cetrafs_le16(eh->eh_depth) == 0) {
             const cetrafs_extent_t *e = (const cetrafs_extent_t *) (payload + sizeof(*eh)) + i;
