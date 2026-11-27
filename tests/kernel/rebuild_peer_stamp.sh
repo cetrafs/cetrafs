@@ -12,8 +12,8 @@
 # nofilelock punch has the same one.
 #
 # Now the publish carries the file_seq its plan was read at, and refuses
-# (ETXTBSY; fallocate EOPNOTSUPP) when another node has stamped the file
-# sector since.
+# (truncate ETXTBSY; punch and fallocate EOPNOTSUPP, the errno of their
+# own peer refusals) when another node has stamped the file sector since.
 #
 # The peer's session is the record it would leave behind -- a larger
 # size and a file_seq stamped with its node id -- poked on the device
@@ -26,7 +26,8 @@
 #
 # DISCRIMINATION, run as the last round: with rebuild_plan_unchecked=1
 # (the old publish) the truncate publishes over the peer: the size goes back to the planned one,
-# and the free count moves.
+# and the free count moves. And punch_stamp_etxtbsy=1 (as before audit
+# N-72): the punch's refusal is ETXTBSY, a guest I/O error to qemu.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -93,10 +94,13 @@ PY
             fail "setup: even with rebuild_plan_unchecked=1 the $op did not publish over the peer (rc=$RC size $SIZE) -- this suite proves nothing"
         return
     fi
-    # fallocate answers every peer refusal with EOPNOTSUPP, the errno its
-    # early open check gives (fallocate_peer_opens_late.sh); the others ETXTBSY.
+    # punch and fallocate answer every peer refusal with EOPNOTSUPP, the
+    # errno their early open checks give (punch_foreign_open.sh,
+    # fallocate_peer_opens_late.sh); truncate ETXTBSY. With
+    # punch_stamp_etxtbsy set, the punch's is ETXTBSY again.
     local want=26
     [ "$op" = fallocate ] && want=95
+    [ "$op" = punch ] && [ "${3:-}" != etxtbsy ] && want=95
     [ "$RC" != 0 ] && [ "$ERR" = "$want" ] &&
         pass "$name: the $op refused (errno $want): a peer stamped the file since it was planned" ||
         fail "$name: the $op returned rc=$RC errno=$ERR over a peer's session it never saw"
@@ -111,6 +115,9 @@ PY
 round trunc truncate
 round punch punch
 round falloc fallocate
+ct_param_set punch_stamp_etxtbsy 1
+round punchctl punch etxtbsy
+ct_param_set punch_stamp_etxtbsy 0
 ct_param_set rebuild_plan_unchecked 1
 round ctrl truncate control
 ct_param_set rebuild_plan_unchecked 0

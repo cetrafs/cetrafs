@@ -8151,6 +8151,11 @@ static int cetrafs_writepages(struct address_space *mapping, struct writeback_co
  */
 static unsigned int cetrafs_punch_pagecache_delay_ms;
 cetrafs_test_param(punch_pagecache_delay_ms, cetrafs_punch_pagecache_delay_ms, uint, 0644);
+/* TEST ONLY: a punch refused by its planned swap returns -ETXTBSY, as
+ * before audit 2026-11-22 N-72 (tests/kernel/rebuild_peer_stamp.sh). */
+static bool cetrafs_punch_stamp_etxtbsy;
+cetrafs_test_param(punch_stamp_etxtbsy, cetrafs_punch_stamp_etxtbsy, bool, 0644);
+MODULE_PARM_DESC(punch_stamp_etxtbsy, "TEST ONLY: a punch refused by its planned swap returns ETXTBSY");
 MODULE_PARM_DESC(punch_pagecache_delay_ms, "TEST ONLY: pause inside punch between the page-cache drop and the free");
 
 /* TEST ONLY: pause a punch or truncate just before (_pre) or just after
@@ -10001,6 +10006,12 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
             cetrafs_tree_free_meta_except(inode, &raw, &old_raw);
         kvfree(new_flat);
         kvfree(old_flat);
+        /* A peer that stamped the file since the plan (the planned swap
+         * refused) is the same refusal as one seen open by the recheck,
+         * and gets the same errno: qemu reads ETXTBSY as a guest I/O
+         * error (A-12; fallocate's, N-274). */
+        if (ret == -ETXTBSY && !READ_ONCE(cetrafs_punch_stamp_etxtbsy))
+            ret = -EOPNOTSUPP;
         goto out;
     }
 
