@@ -94,11 +94,19 @@ log "R fixed: $R"
 round R 1 r2 2
 RC="$RES"
 log "R control (recount under the VFS lock): $RC"
-n0="$(info ns_recounts)"
+# A recount that finds the counts right changes nothing a counter sees
+# (ns_recounts counts published changes), so the stall is the witness:
+# every recount sleeps it first, in the call or deferred to its return.
+n0="$(info nslock_settle_deferred)"
+echo 3000 >/sys/module/cetrafs/parameters/nslock_recount_stall_ms
+t0="$(date +%s%N)"
 touch "$MNT/r2/again"
-again=$(($(info ns_recounts) - n0))
-[ "$again" = 0 ] && pass "R control: the next create in r2 did not recount again" ||
-    fail "R control: the next create in r2 recounted ($again) -- the in-call recount left its flag set"
+t1="$(date +%s%N)"
+echo 0 >/sys/module/cetrafs/parameters/nslock_recount_stall_ms
+ams=$(((t1 - t0) / 1000000))
+adef=$(($(info nslock_settle_deferred) - n0))
+[ "$ams" -lt 1500 ] && [ "$adef" = 0 ] && pass "R control: the next create in r2 did not recount again (${ams} ms)" ||
+    fail "R control: the next create in r2 recounted (${ams} ms, deferred $adef) -- the in-call recount left its flag set"
 round S 0 s1 3
 S="$RES"
 log "S fixed: $S"

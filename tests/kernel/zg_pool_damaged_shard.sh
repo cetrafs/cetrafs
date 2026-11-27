@@ -40,6 +40,7 @@ DEV="$(ct_loop "$IMG")"
 ct_mkfs "$DEV" -z 4 -b 512 -J 0 -M 4 -N 1024 -f >/dev/null
 [ "$("$MAP" "$DEV" | grep -c '^bg ')" = 4 ] || { fail "setup: not four Block Groups"; ct_exit; }
 "$BG_POKE" "$DEV" 3 --owner 65535 >/dev/null
+blockdev --flushbufs "$DEV" # its writes on the device before the image is poked under it
 "$POKE" "$IMG" zg-hot 3 >/dev/null
 blockdev --flushbufs "$DEV"
 mark="$(dmesg_mark)"
@@ -62,6 +63,8 @@ log "spill rc=$rc stopped=$stopped claimed=$claimed report=$report debit_refused
 grep -E 'BG 3|ZG 3' <<<"$msgs" | head -5 | sed 's/^/  /' >&2 || true
 [ "$claimed" -ge 1 ] || [ "$stopped" -ge 1 ] ||
     { fail "setup: the spill never claimed Block Group 3"; ct_umount "$MNT"; ct_exit; }
+[ "$report" -ge 1 ] || [ "$stopped" -ge 1 ] ||
+    { fail "setup: Zone Group 3's record was not found damaged"; ct_umount "$MNT"; ct_exit; }
 [ "$stopped" = 0 ] && [ "$rc" = 0 ] && pass "1: the mount ran on and the write landed" ||
     fail "1: stopped=$stopped write rc=$rc -- a damaged shard of another group stopped the mount"
 [ "$report" = 1 ] && [ "$refused" -ge 1 ] && pass "2: reported once; the debit refused as damaged" ||

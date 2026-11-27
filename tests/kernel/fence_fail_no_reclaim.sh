@@ -116,7 +116,7 @@ wait_for 30 "grep -q '^node 2: .*stale=yes' '$(ct_procdir "$DEV")/cluster'" ||
     { fail "setup: node 2 never reads stale"; ct_umount "$MNT"; ct_exit; }
 ct_param_set fence_peer_fail 1
 t0=$SECONDS
-err="$(touch "$MNT/d/new" 2>&1)" && rc=0 || rc=$?
+err="$(timeout -s KILL 30 touch "$MNT/d/new" 2>&1)" && rc=0 || rc=$?
 took=$((SECONDS - t0))
 ct_param_set fence_peer_fail 0
 log "create under a failing fence: rc=$rc after ${took}s ($err)"
