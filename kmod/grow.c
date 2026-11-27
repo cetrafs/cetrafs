@@ -284,6 +284,16 @@ static bool cetrafs_grow_claim_lost_keeps_credit;
 cetrafs_test_param(grow_claim_lost_keeps_credit, cetrafs_grow_claim_lost_keeps_credit, bool, 0644);
 MODULE_PARM_DESC(grow_claim_lost_keeps_credit, "TEST ONLY: a grow that lost its claim keeps its pool credit");
 
+/* TEST ONLY: the next table link lands and then reports -EIO, an
+ * outcome unknown; and its control, which keeps the pool credit there as
+ * before audit 2026-11-22 N-246 (tests/kernel/grow_claim_lost.sh). */
+static bool cetrafs_grow_link_lost_ack;
+cetrafs_test_param(grow_link_lost_ack, cetrafs_grow_link_lost_ack, bool, 0644);
+MODULE_PARM_DESC(grow_link_lost_ack, "TEST ONLY: the next grow table link lands and reports an unknown outcome");
+static bool cetrafs_grow_link_unknown_keeps_credit;
+cetrafs_test_param(grow_link_unknown_keeps_credit, cetrafs_grow_link_unknown_keeps_credit, bool, 0644);
+MODULE_PARM_DESC(grow_link_unknown_keeps_credit, "TEST ONLY: a grow whose link outcome is unknown keeps its pool credit");
+
 /* Point the old tail at a new segment of the 'magic' chain; nothing to
  * do when the superblock names it (the table's first grow, tail 0). */
 static int cetrafs_grow_link(struct super_block *sb, const struct cetrafs_grow_plan *plan, u64 id, u64 tail,
@@ -297,11 +307,19 @@ static int cetrafs_grow_link(struct super_block *sb, const struct cetrafs_grow_p
     rc = cetrafs_cas_record(sb, tail, cetrafs_grow_link_mutate, &lctx);
     if (rc == 1)
         rc = 0;
+    if (!rc && xchg(&cetrafs_grow_link_lost_ack, false))
+        rc = -EIO; /* TEST ONLY: landed, reported as an outcome unknown */
     if (rc == -ETIMEDOUT || rc == -EIO) {
         /* Unknown: the link may be on the device. A link with no
-         * publish is a state mount accepts, and the credits are kept
-         * rather than risk taking back ones a publish needs. */
+         * publish is a state mount accepts, and no publish follows
+         * here: the credits are needed only by a superblock naming the
+         * new groups, which this grow never sends. So they are taken
+         * back as on every other exit before the publish; kept, statfs
+         * counted them until the next grow or mount (audit 2026-11-22
+         * N-246). */
         pr_err("grow: the table link's outcome is unknown (%d) -- run growfs again\n", rc);
+        if (!READ_ONCE(cetrafs_grow_link_unknown_keeps_credit))
+            cetrafs_grow_uncredit(sb, plan, id);
         return -EIO;
     }
     if (rc) {
