@@ -27,6 +27,9 @@ IMG="$(ct_image 560 xbo)"
 DEV="$(ct_loop "$IMG")"
 MNT="$(ct_mnt xbo)"
 ct_mkfs_small "$DEV" >/dev/null
+# The copy's fsck watches the copied row for two of its beats plus 5 s:
+# 15 s at the legal minimum beat, 35 s at the default one.
+ct_param_set hb_interval_secs 5
 ct_mount "$DEV" "$MNT"
 require_cetrafs_mount "$MNT"
 

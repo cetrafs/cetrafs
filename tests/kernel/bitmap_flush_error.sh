@@ -39,6 +39,10 @@ require_module
 # watch such a row for the kernel's whole stale window (120 s), several
 # times over per suite; the test knob shortens the watch to two beats.
 export CETRAFS_PEER_PROBE_SECS=1
+# ...but never less than two of the row's own beats plus 5 s: at the
+# default 15 s beat that is 35 s per copy. The legal minimum beat makes
+# it 15 s; nothing here is about the beat.
+ct_param_set hb_interval_secs 5
 
 DEV="$(ct_dev 560 bmflush)"
 BACK="$(losetup -l -n -O BACK-FILE "$DEV")"

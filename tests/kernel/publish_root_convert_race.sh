@@ -37,6 +37,7 @@ ct_param_set publish_take_stall_ms 0
 ct_param_set publish_take_stall_ino 0
 ct_param_set tree_flush_skip_all 0
 export CETRAFS_PEER_PROBE_SECS=1 # the copy's row looks live: watched two beats, not the window
+ct_param_set hb_interval_secs 5     # two beats + 5 s: 15 s per copy, not 35 at the default beat
 P=/sys/module/cetrafs/parameters
 
 # <early 0|1> -> "raced=<0|1> fsck=<clean|ERR> why=<first ERR>"
