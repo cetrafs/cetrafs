@@ -2328,6 +2328,31 @@ static int fsck_dir_link(int fd,
     }
     nblocks = fsck_dir_nblocks(&dir, cetrafs_le64(sb->total_blocks));
 
+    /* The name must not be there already (audit N-165): two entries of
+     * one name in a directory are what the kernel's add refuses with
+     * -EEXIST, and a lookup finds only one of them. Refused whatever it
+     * names: a 0 here tells the caller a NEW name was written, and it
+     * counts the link. */
+    for (uint32_t n = 0; n < nblocks; ++n) {
+        const cetrafs_dirent_t *de;
+
+        if (fsck_dir_block(&dir, n, cetrafs_le64(sb->total_blocks), &lba))
+            return -1;
+        pread_all(fd, blk, sizeof(blk), (off_t) lba * CETRAFS_BLOCK_SIZE);
+        if (!fsck_dirent_block_sound(blk, sb, n == 0, dir_ino))
+            continue;
+        de = (const cetrafs_dirent_t *) blk;
+        for (unsigned k = 0; k < CETRAFS_DIRENTS_PER_BLOCK; ++k)
+            if (de[k].inode && cetrafs_le16(de[k].name_len) == strlen(name) &&
+                !memcmp(de[k].name, name, strlen(name))) {
+                fprintf(stderr,
+                        "WARN: directory inode %" PRIu64 " already has a '%s' (inode %" PRIu64
+                        "), so inode %" PRIu64 " was not linked under that name\n",
+                        dir_ino, name, (uint64_t) cetrafs_le64(de[k].inode), target_ino);
+                return -1;
+            }
+    }
+
     for (uint32_t n = 0; n < nblocks; ++n) {
         cetrafs_dirent_t *de;
 
