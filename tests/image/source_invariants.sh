@@ -2494,6 +2494,7 @@ cetrafs_lock_clear_dead_claims below:a-live-user-the-scrub-leaves-it
 cetrafs_evict_inode below:a-peer-named-it-evict-frees-nothing
 cetrafs_lock_defrag_begin below:the-file-is-in-use-defrag-declines-and-yields-to-users
 cetrafs_lock_explicit_acquire final:a-peer-is-using-the-file-flock-cannot-promise-exclusivity
+cetrafs_alloc_inode final:eight-numbers-in-a-row-were-being-reclaimed-by-a-scrub-the-create-fails
 cetrafs_fill_super final:a-mount-refused-with-its-reason-repair-running-no-caw-peer-or-a-rewrite
 cetrafs_check_second_mount final:a-second-mount-asking-for-options-the-first-lacks
 cetrafs_node_register final:a-twin-of-this-node-is-mounted

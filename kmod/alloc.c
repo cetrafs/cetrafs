@@ -1072,6 +1072,46 @@ MODULE_PARM_DESC(birth_check_fail, "test-only: fail the next N post-claim inode-
 static bool cetrafs_birth_seed_tear_once;
 cetrafs_test_param(birth_seed_tear_once, cetrafs_birth_seed_tear_once, bool, 0644);
 MODULE_PARM_DESC(birth_seed_tear_once, "TEST ONLY: the next birth claim's seed reads torn once");
+/* TEST ONLY: the next birth claim's seed fails its checksum on every
+ * read, as a damaged record does (tests/kernel/alloc_inode_exits.sh). */
+static bool cetrafs_birth_seed_bad_once;
+cetrafs_test_param(birth_seed_bad_once, cetrafs_birth_seed_bad_once, bool, 0644);
+MODULE_PARM_DESC(birth_seed_bad_once, "TEST ONLY: the next birth claim's seed fails its checksum on every read");
+/* TEST ONLY: every number the next allocations take reads as lost to a
+ * reclaim (the post-claim bit check says clear); _eagain answers the
+ * exhausted retry -EAGAIN, as before audit 2026-11-22 N-103 --
+ * tests/kernel/alloc_inode_exits.sh. */
+static unsigned int cetrafs_alloc_inode_lose;
+cetrafs_test_param(alloc_inode_lose, cetrafs_alloc_inode_lose, uint, 0644);
+MODULE_PARM_DESC(alloc_inode_lose, "TEST ONLY: the next N inode numbers taken read as lost to a reclaim");
+static bool cetrafs_alloc_inode_eagain;
+cetrafs_test_param(alloc_inode_eagain, cetrafs_alloc_inode_eagain, bool, 0644);
+MODULE_PARM_DESC(alloc_inode_eagain, "TEST ONLY: an inode allocation that lost every number returns -EAGAIN");
+
+/* TEST ONLY: the allocator's exits that keep the bit set leave the free
+ * count as it was, and its integrity failures unmarked, as before audit
+ * 2026-11-22 N-95/N-98 -- the control of tests/kernel/alloc_inode_exits.sh. */
+static bool cetrafs_alloc_exit_uncounted;
+cetrafs_test_param(alloc_exit_uncounted, cetrafs_alloc_exit_uncounted, bool, 0644);
+MODULE_PARM_DESC(alloc_exit_uncounted, "TEST ONLY: inode allocator exits that keep the bit leave the counts as before");
+
+/* An exit of cetrafs_alloc_inode() that leaves the bit it set: the number
+ * is used up (a leak fsck or the scrub reclaims) and the cached free count
+ * must say so, as the exits that take another number already do (audit
+ * 2026-11-22 N-95). */
+static void cetrafs_alloc_inode_kept(struct super_block *sb)
+{
+    if (!READ_ONCE(cetrafs_alloc_exit_uncounted))
+        cetrafs_sb_adjust_free_inodes(sb, -1);
+}
+
+/* The bitmap and a record disagree: counted as damage, so it is reported
+ * and fsck is asked for, not only logged (audit 2026-11-22 N-98). */
+static void cetrafs_alloc_inode_damage(struct super_block *sb)
+{
+    if (!READ_ONCE(cetrafs_alloc_exit_uncounted))
+        cetrafs_sb_corrupt(sb, 0);
+}
 
 /* TEST ONLY: every birth finds its record held by a peer's reclaim for
  * this many ms, so the create waits in cetrafs_birth_await_release() for
@@ -1267,6 +1307,7 @@ int cetrafs_alloc_inode(struct super_block *sb, u64 *out_ino)
             msleep(cetrafs_birth_read_gap_ms); /* test-only; see the parameter */
         if (cetrafs_birth_read(sb, *out_ino, &raw, &have)) {
             cetrafs_sb_birth_end(sb, *out_ino);
+            cetrafs_alloc_inode_kept(sb);
             *out_ino = 0;
             return -EIO; /* the bit stays set: a leak, never a second owner */
         }
@@ -1280,6 +1321,8 @@ int cetrafs_alloc_inode(struct super_block *sb, u64 *out_ino)
                 (unsigned long long) cetrafs_le64(raw.generation), (unsigned int) cetrafs_le32(raw.mode),
                 (unsigned long long) cetrafs_le64(raw.size));
             cetrafs_sb_birth_end(sb, *out_ino);
+            cetrafs_alloc_inode_kept(sb);
+            cetrafs_alloc_inode_damage(sb);
             *out_ino = 0;
             return -EIO;
         }
@@ -1315,9 +1358,10 @@ int cetrafs_alloc_inode(struct super_block *sb, u64 *out_ino)
              * write seen torn converges on a re-read; one that does not
              * is damage, and this number is not handed out. */
             int tries;
+            bool bad = READ_ONCE(cetrafs_birth_seed_bad_once) && xchg(&cetrafs_birth_seed_bad_once, false);
 
             ret = 0;
-            if (READ_ONCE(cetrafs_birth_seed_tear_once) && xchg(&cetrafs_birth_seed_tear_once, false))
+            if ((READ_ONCE(cetrafs_birth_seed_tear_once) && xchg(&cetrafs_birth_seed_tear_once, false)) || bad)
                 raw.mode ^= cetrafs_cpu_to_le32(1); /* TEST ONLY: see the parameter */
             for (tries = 0; tries < 5 && cetrafs_inode_crc_ns(&raw) != (u32) cetrafs_le64(raw.ns_checksum); tries++) {
                 usleep_range(200, 800);
@@ -1325,6 +1369,8 @@ int cetrafs_alloc_inode(struct super_block *sb, u64 *out_ino)
                     ret = -EIO;
                     break;
                 }
+                if (bad)
+                    raw.mode ^= cetrafs_cpu_to_le32(1); /* TEST ONLY: see the parameter */
             }
             if (!ret && cetrafs_inode_crc_ns(&raw) != (u32) cetrafs_le64(raw.ns_checksum)) {
                 /* Kept set, like a number lost to a reclaim: a leak fsck
@@ -1334,6 +1380,7 @@ int cetrafs_alloc_inode(struct super_block *sb, u64 *out_ino)
                        (unsigned long long) *out_ino);
                 cetrafs_sb_birth_end(sb, *out_ino);
                 cetrafs_sb_adjust_free_inodes(sb, -1);
+                cetrafs_alloc_inode_damage(sb);
                 continue;
             }
             if (!ret) {
@@ -1343,6 +1390,7 @@ int cetrafs_alloc_inode(struct super_block *sb, u64 *out_ino)
         }
         if (ret) {
             cetrafs_sb_birth_end(sb, *out_ino);
+            cetrafs_alloc_inode_kept(sb);
             *out_ino = 0;
             return ret; /* bit left set: a leaked number, freed by fsck -r if its record was never written */
         }
@@ -1367,6 +1415,10 @@ int cetrafs_alloc_inode(struct super_block *sb, u64 *out_ino)
                 ret = -EIO; /* test-only; see the parameter */
             } else {
                 ret = cetrafs_inode_is_allocated_fresh(sb, *out_ino, &set);
+                if (!ret && READ_ONCE(cetrafs_alloc_inode_lose)) {
+                    WRITE_ONCE(cetrafs_alloc_inode_lose, cetrafs_alloc_inode_lose - 1);
+                    set = false; /* test-only; see the parameter */
+                }
             }
             if (ret) {
                 /* Give the claim back. Kept, it made the number nobody's
@@ -1380,6 +1432,7 @@ int cetrafs_alloc_inode(struct super_block *sb, u64 *out_ino)
                 cetrafs_reclaim_give_back(sb, *out_ino, cetrafs_le64(raw.generation), CETRAFS_RECLAIM_BIRTH_ABORT,
                                           0);
                 cetrafs_sb_birth_end(sb, *out_ino);
+                cetrafs_alloc_inode_kept(sb);
                 *out_ino = 0;
                 return ret;
             }
@@ -1411,7 +1464,11 @@ int cetrafs_alloc_inode(struct super_block *sb, u64 *out_ino)
         return 0;
     }
     *out_ino = 0;
-    return -EAGAIN;
+    /* Every number tried was being reclaimed by a scrub. It reaches the
+     * caller as the errno of creat(2) or mkdir(2), where -EAGAIN reads
+     * as "would block, try again" -- io_uring re-runs it -- for a
+     * contention that is not about blocking (audit 2026-11-22 N-103). */
+    return READ_ONCE(cetrafs_alloc_inode_eagain) ? -EAGAIN : -EBUSY;
 }
 
 /* Release an inode number back to the global inode bitmap. */
