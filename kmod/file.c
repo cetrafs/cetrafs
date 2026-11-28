@@ -137,13 +137,6 @@ static bool cetrafs_buf_convert_skip;
 cetrafs_test_param(buf_convert_skip, cetrafs_buf_convert_skip, bool, 0644);
 MODULE_PARM_DESC(buf_convert_skip, "TEST ONLY: durability boundaries drop buffered and mapped blocks without marking them written");
 
-/* b_private of a DIO mapping that left preallocated blocks for the
- * completion to convert: the write's tracker (lock.c,
- * cetrafs_dio_track_add()). The DIO code copies b_private into the dio
- * after EVERY get_block call and never clears it -- nor resets it before
- * the next call -- so once one segment sets it, every later segment adds
- * to the same tracker and the completion receives it. */
-
 /* Escape hatch and A/B control: off restores DIO_SKIP_HOLES, i.e. the
  * buffered fallback for every O_DIRECT write that is not an overwrite. */
 static bool cetrafs_dio_fill_holes = true;
@@ -227,7 +220,11 @@ u64 cetrafs_dio_convert_count(void)
  * them. buffer_new makes the DIO code zero whatever part of a block the
  * write does not cover (the block's old contents become reachable the
  * moment it is converted); defer_completion runs the completion from a
- * workqueue, since converting takes locks and does I/O. */
+ * workqueue, since converting takes locks and does I/O. b_private is the
+ * write's tracker (cetrafs_dio_track_add()): the DIO code copies it into
+ * the dio after EVERY get_block call and never clears it, nor resets it
+ * before the next call, so once one segment sets it every later segment
+ * adds to the same tracker and the completion receives it. */
 static int cetrafs_dio_mark_convert(struct inode *inode, struct buffer_head *bh, sector_t iblock)
 {
     void *t = cetrafs_dio_track_add(inode, bh->b_private, iblock, (u32) (bh->b_size >> inode->i_blkbits));
@@ -444,12 +441,6 @@ static int cetrafs_file_flush(struct file *file, fl_owner_t id)
     return ret ? ret : ret2;
 }
 
-/*
- * generic_file_write_iter(), with the suspended-lock check inside its
- * inode_lock: write(2), direct I/O and splice all come through here, and
- * a check made before the lock could pass, lose to a suspend, and write
- * after the file was handed to a peer (cetrafs_lock_write_gate()).
- */
 /*
  * An O_DIRECT write that does not cover whole blocks.
  *
@@ -811,6 +802,12 @@ out:
     return ret;
 }
 
+/*
+ * generic_file_write_iter(), with the suspended-lock check inside its
+ * inode_lock: write(2), direct I/O and splice all come through here, and
+ * a check made before the lock could pass, lose to a suspend, and write
+ * after the file was handed to a peer (cetrafs_lock_write_gate()).
+ */
 static ssize_t cetrafs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
     struct inode *inode = file_inode(iocb->ki_filp);
@@ -1060,26 +1057,6 @@ static unsigned int cetrafs_dio_end_io_stall_ms;
 cetrafs_test_param(dio_end_io_stall_ms, cetrafs_dio_end_io_stall_ms, uint, 0644);
 MODULE_PARM_DESC(dio_end_io_stall_ms, "TEST ONLY: the next O_DIRECT completion stalls before converting (one-shot)");
 
-/*
- * A failed O_DIRECT write, asked again whether the device refused it for
- * space (audit BM-15). The old O_DIRECT code (fs/direct-io.c) turns every
- * failed bio into EIO -- a thin pool's "no space" (BLK_STS_NOSPC: SCSI
- * DATA PROTECT 27/07, dm-thin error_if_no_space) included -- and qemu
- * pauses a guest on ENOSPC but hands EIO to it. The write's pages are
- * gone by the completion, so the device is asked with blocks no file
- * uses: the middle of a claimed free run, a whole thin chunk nothing
- * live shares, discarded again after a write the device took
- * (cetrafs_discard_space_probe(), F-57). Never a block of the file:
- * another writer may have written the failed one since, and the probe
- * would land over its data.
- *
- * A miss is safe: a chunk the device has provisioned anyway (space
- * freed without a discard, on a device that cannot discard) takes the
- * write while the pool is full, and the error stays EIO, as before. Only in task context: an async overwrite's completion can run
- * from the bio's end_io (only a write that allocates defers it), and an
- * overwrite of provisioned blocks needs no new space anyway, short of a
- * snapshot on the array.
- */
 static bool cetrafs_dio_nospc_probe_off; /* TEST ONLY: see the parameter */
 cetrafs_test_param(dio_nospc_probe_off, cetrafs_dio_nospc_probe_off, bool, 0644);
 MODULE_PARM_DESC(dio_nospc_probe_off, "TEST ONLY: a failed O_DIRECT write stays EIO, the device not asked (before BM-15)");
@@ -1097,6 +1074,28 @@ u64 cetrafs_dio_nospc_found_count(void)
     return (u64) atomic64_read(&cetrafs_dio_nospc_found);
 }
 
+/*
+ * A failed O_DIRECT write, asked again whether the device refused it for
+ * space (audit BM-15). The old O_DIRECT code (fs/direct-io.c) turns every
+ * failed bio into EIO -- a thin pool's "no space" (BLK_STS_NOSPC: SCSI
+ * DATA PROTECT 27/07, dm-thin error_if_no_space) included -- and qemu
+ * pauses a guest on ENOSPC but hands EIO to it. The write's pages are
+ * gone by the completion, so the device is asked with blocks no file
+ * uses: the middle of a claimed free run, a whole thin chunk nothing
+ * live shares, discarded again after a write the device took
+ * (cetrafs_discard_space_probe(), F-57). Never a block of the file:
+ * another writer may have written the failed one since, and the probe
+ * would land over its data.
+ *
+ * A miss is safe: a chunk the device has provisioned anyway (space
+ * freed without a discard, on a device that cannot discard) takes the
+ * write while the pool is full, and the error stays EIO, as before.
+ *
+ * Only in task context: an async overwrite's completion can run
+ * from the bio's end_io (only a write that allocates defers it), and an
+ * overwrite of provisioned blocks needs no new space anyway, short of a
+ * snapshot on the array.
+ */
 static int cetrafs_dio_nospc_probe(struct super_block *sb)
 {
     unsigned int tries;
@@ -1450,25 +1449,6 @@ static ssize_t cetrafs_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
 /* struct cetrafs_inode_extents lives in kmod.h -- evict holds one
  * across the arbitration, see cetrafs_free_fetched_extents(). */
 
-/*
- * Drop every CACHED external block of this file's extent tree.
- *
- * ONLY safe from a context holding no buffer lock. cetrafs_invalidate_
- * block() takes lock_buffer() unconditionally, and the extent-tree
- * writers hold a leaf locked across their journal write by protocol --
- * so calling this from the per-block freshness gate deadlocked the task
- * against a buffer its own stack already held, in D state, with nothing
- * in dmesg. The callers run where a handoff lands -- the open-time cold
- * reconcile (cetrafs_lock_reconcile_cold(), and its work item
- * cetrafs_inode_cold_work()), cetrafs_lock_resume() and the explicit
- * flock() acquire.
- *
- * The walk must be FRESH (rule 1): a cached interior would enumerate
- * the leaves of the tree we are trying to stop believing in.
- *
- * Bounded by the format: at most 4 root slots, each an interior of at
- * most CETRAFS_EXT_BLOCK_MAX_IDX leaves.
- */
 static int cetrafs_inval_child(struct cetrafs_tw *w, const cetrafs_extent_idx_t *ie, int level)
 {
     u64 lba = cetrafs_ei_child(ie);
@@ -1497,6 +1477,25 @@ static const struct cetrafs_tw_ops cetrafs_inval_ops = {
     .done = cetrafs_inval_done,
 };
 
+/*
+ * Drop every CACHED external block of this file's extent tree.
+ *
+ * ONLY safe from a context holding no buffer lock. cetrafs_invalidate_
+ * block() takes lock_buffer() unconditionally, and the extent-tree
+ * writers hold a leaf locked across their journal write by protocol --
+ * so calling this from the per-block freshness gate deadlocked the task
+ * against a buffer its own stack already held, in D state, with nothing
+ * in dmesg. The callers run where a handoff lands -- the open-time cold
+ * reconcile (cetrafs_lock_reconcile_cold(), and its work item
+ * cetrafs_inode_cold_work()), cetrafs_lock_resume() and the explicit
+ * flock() acquire.
+ *
+ * The walk must be FRESH (rule 1): a cached interior would enumerate
+ * the leaves of the tree we are trying to stop believing in.
+ *
+ * Bounded by the format: the tree's depth (at most 3) and the slots of
+ * each interior, through the shared walk (cetrafs_tree_walk()).
+ */
 void cetrafs_tree_invalidate_cached(struct inode *inode, const cetrafs_inode_t *raw)
 {
     /* Interiors are read forced fresh for the leaves they name; one that
@@ -1514,21 +1513,6 @@ void cetrafs_tree_invalidate_cached(struct inode *inode, const cetrafs_inode_t *
     cetrafs_inode_ext_cache_drop(inode);
     (void) cetrafs_tree_walk(&w, raw);
 }
-
-/* Every extent of a tree, at any depth, in one heap array. Arrays are
- * unordered (append-only), so a full scan is required and that is exactly
- * what the read-side callers (seek, fiemap) do. One walk, growing the
- * buffer, bounded by the format's structural maximum.
- *
- * 'reader': the caller only reports the map (fiemap, SEEK_DATA/HOLE)
- * and frees or writes nothing on the strength of it, so its blocks are
- * read under the data read path's trust rule
- * (cetrafs_lock_read_cache_trusted()), not the write lock's. Asking the
- * write lock's question sent every block of the tree to the device on
- * every call whenever this node did not hold the file for write: a
- * filefrag of one fallocated 16 GiB image on an FC array made ~880
- * FIEMAP calls, re-read its 1,021 tree blocks on each, and held the
- * inode lock for 285 s. */
 
 struct cetrafs_flat_ctx {
     cetrafs_extent_t *arr;
@@ -1632,7 +1616,22 @@ static int cetrafs_tree_extents_max(struct cetrafs_tw *w, const cetrafs_inode_t 
     return 0;
 }
 
-/* 'max': -E2BIG past that many extents (0: the format's ceiling; a
+/* Every extent of a tree, at any depth, in one heap array. Arrays are
+ * unordered (append-only), so a full scan is required and that is exactly
+ * what the read-side callers (seek, fiemap) do. One walk, growing the
+ * buffer, bounded by the format's structural maximum.
+ *
+ * 'reader': the caller only reports the map (fiemap, SEEK_DATA/HOLE)
+ * and frees or writes nothing on the strength of it, so its blocks are
+ * read under the data read path's trust rule
+ * (cetrafs_lock_read_cache_trusted()), not the write lock's. Asking the
+ * write lock's question sent every block of the tree to the device on
+ * every call whenever this node did not hold the file for write: a
+ * filefrag of one fallocated 16 GiB image on an FC array made ~880
+ * FIEMAP calls, re-read its 1,021 tree blocks on each, and held the
+ * inode lock for 285 s.
+ *
+ * 'max': -E2BIG past that many extents (0: the format's ceiling; a
  * directory's is its own, cetrafs_tree_extents()). */
 static int cetrafs_tree_flatten_for(struct inode *inode, const cetrafs_inode_t *raw, cetrafs_extent_t **out_arr,
                                     u32 *out_n, bool reader, u32 max)
@@ -1658,22 +1657,6 @@ int cetrafs_tree_flatten_max(struct inode *inode, const cetrafs_inode_t *raw, u3
     return cetrafs_tree_flatten_for(inode, raw, out_arr, out_n, false, max);
 }
 
-/*
- * The scrub's read of an external tree block.
- *
- * On the deciding pass ('fresh') this is a device read, tail-checked and
- * retried like every lockless reader's: the scrub FREES what the walk
- * does not report, so an older leaf -- a peer appended extents to it in
- * place after this node cached it -- makes live blocks look leaked
- * (CLAUDE.md rule 6, the 2026-10-18 scrub bug one level down). The
- * record was already read fresh; the tree under it was not.
- * cetrafs_bread_uncached() keeps a DIRTY buffer, so a leaf this node is
- * itself still extending is read as this node has it, which is newer.
- *
- * A block that will not verify is "unknown", not corruption: the record
- * naming it may be a dead file whose leaf was since reused, which is
- * nobody's damage. The caller frees nothing on NULL.
- */
 /*
  * An extent-tree edit that MOVES entries between tree blocks, against
  * the readers that hold no invalidate_lock.
@@ -1813,12 +1796,13 @@ static unsigned int cetrafs_scrub_walk_expect_sum;
 cetrafs_test_param(scrub_walk_expect_sum, cetrafs_scrub_walk_expect_sum, uint, 0644);
 MODULE_PARM_DESC(scrub_walk_expect_sum, "TEST ONLY: print the extent-length sum of each leaf walk against this value");
 
-/* Walk one external leaf block's extents (read by LBA). */
 struct cetrafs_owned_ctx {
     void (*cb)(void *ctx, u64 phys, u32 len);
     void *ctx;
 };
 
+/* The walk's leaf callback: report each extent of one external leaf
+ * block to o->cb. */
 static int cetrafs_owned_leaf(struct cetrafs_tw *w, const cetrafs_extent_t *arr, u32 n, u64 lba)
 {
     struct cetrafs_owned_ctx *o = w->ctx;
@@ -2135,23 +2119,11 @@ void cetrafs_inode_extents_put(struct cetrafs_inode_extents *ex)
  * at descending offsets has its extents in the order they were created,
  * not in logical order. Both walks therefore work on a sorted copy
  * (cetrafs_inode_sorted_runs() below), which also drops zero-length
- * (damaged) entries SEEK_DATA used to report as data. Assuming order in the array itself
- * would give confidently wrong answers on exactly the files (randomly
+ * (damaged) entries SEEK_DATA used to report as data. Assuming order in
+ * the array itself would give confidently wrong answers on exactly the files (randomly
  * written VM images) this exists to serve.
  */
-/*
- * The extent array in logical order, for the two walks that need it.
- *
- * The array is unsorted (appends merge only with the last entry), and
- * both SEEK_HOLE and fiemap used to answer "what comes next?" with a
- * fresh scan per step: O(n^2). A deep tree holds millions of extents --
- * a fragmented VM image -- which made one lseek(SEEK_HOLE) tens of
- * seconds of CPU under inode_lock_shared with no signal check: the
- * file's writers blocked behind it and nothing could kill it. Sorted
- * once, both are linear. Zero-length entries are dropped here (they
- * are corruption, and a walk that steps by a length must never see
- * one -- rule 14).
- */
+/* Logical order of two runs, for the sort in cetrafs_inode_sorted_runs(). */
 static int cetrafs_ext_run_cmp(const void *a, const void *b)
 {
     const struct cetrafs_ext_run *x = a, *y = b;
@@ -2422,6 +2394,16 @@ static int cetrafs_smap_window(struct inode *inode, const cetrafs_inode_t *raw, 
  * The extents of 'raw' in logical order, exact for the blocks in
  * [from, (*out)->bound) at least, as a reference the caller puts
  * (cetrafs_smap_put()). Caller holds invalidate_lock, shared at least.
+ *
+ * The array is unsorted (appends merge only with the last entry), and
+ * both SEEK_HOLE and fiemap used to answer "what comes next?" with a
+ * fresh scan per step: O(n^2). A deep tree holds millions of extents --
+ * a fragmented VM image -- which made one lseek(SEEK_HOLE) tens of
+ * seconds of CPU under inode_lock_shared with no signal check: the
+ * file's writers blocked behind it and nothing could kill it. Sorted
+ * once, both are linear. Zero-length entries are dropped here (they
+ * are corruption, and a walk that steps by a length must never see
+ * one -- rule 14).
  *
  * A deep tree's map is kept on the inode between calls and reused
  * while the tree's identity is unchanged (cetrafs_tree_identity()):
@@ -3064,11 +3046,8 @@ static void cetrafs_tree_remember(struct inode *inode, const cetrafs_inode_t *ra
     cetrafs_inode_ext_cache_store(inode, raw, span->block, span->len, span->lba, false, gen);
 }
 
-/* Find the extent covering 'iblock' in a leaf array (inline or external),
- * returning its physical LBA. Shared by both locations an extent array can
- * live in. */
 /*
- * Find iblock's physical LBA, and report how many blocks of the covering
+ * In a leaf array (inline or external), find iblock's physical LBA, and report how many blocks of the covering
  * extent follow it CONTIGUOUSLY (*out_run, always >= 1 on a hit).
  *
  * The run is what lets cetrafs_get_block() answer a multi-block mapping
@@ -3169,34 +3148,6 @@ u64 cetrafs_convert_leaf_full_count(void)
 }
 
 /*
- * Convert the single block 'iblock' of a PREALLOCATED (uninit) extent to
- * initialised, in one leaf array.
- *
- * fallocate(ALLOCATE) reserves blocks whose contents are undefined; the
- * first write to one of them must mark exactly that block initialised
- * and leave the rest preallocated. That means splitting the extent.
- *
- * The naive split is a disaster: one write per block turns a 1 GiB
- * preallocated extent into a quarter-million extents. What saves it is
- * that cetrafs_leaf_array_insert() merges into the LAST entry, so a
- * SEQUENTIAL write collapses -- shrink the uninit extent from the front
- * and append the initialised block, and the appended block merges into
- * the initialised extent the previous write left behind. A full
- * sequential overwrite of a preallocated file therefore ends at exactly
- * two entries, [initialised][preallocated remainder], however long it
- * is. Random writes genuinely do fragment; that is inherent.
- *
- * Three shapes, by where the block sits in the extent:
- *   front  shrink it forward (ee_block++, phys++, len--), drop at len 0
- *   back   shrink it (len--)
- *   middle keep the head, append the tail as a second uninit extent
- * then append the block itself as initialised.
- *
- * Needs up to 2 free slots (middle case). Returns -ENOSPC untouched if
- * they are not there, so the caller can fall back rather than leave a
- * half-split array: nothing is modified until the room is known.
- */
-/*
  * Find the WRITTEN extents a just-converted run [iblock, +count) at 'lba'
  * would continue: 'pred' ends exactly where it starts, 'succ' starts
  * exactly where it ends, both logically AND physically. -1 = none.
@@ -3285,6 +3236,37 @@ struct cetrafs_convert_tail {
     struct inode *ino; /* the file being converted: a damaged extent marks it */
 };
 
+/*
+ * Convert the single block 'iblock' of a PREALLOCATED (uninit) extent to
+ * initialised, in one leaf array.
+ *
+ * fallocate(ALLOCATE) reserves blocks whose contents are undefined; the
+ * first write to one of them must mark exactly that block initialised
+ * and leave the rest preallocated. That means splitting the extent.
+ *
+ * The naive split is a disaster: one write per block turns a 1 GiB
+ * preallocated extent into a quarter-million extents. What saves it is
+ * that cetrafs_leaf_array_insert() merges into the LAST entry, so a
+ * SEQUENTIAL write collapses -- shrink the uninit extent from the front
+ * and append the initialised block, and the appended block merges into
+ * the initialised extent the previous write left behind. A full
+ * sequential overwrite of a preallocated file therefore ends at exactly
+ * two entries, [initialised][preallocated remainder], however long it
+ * is. Random writes genuinely do fragment; that is inherent.
+ *
+ * Three shapes, by where the block sits in the extent:
+ *   front  shrink it forward (ee_block++, phys++, len--), drop at len 0
+ *   back   shrink it (len--)
+ *   middle keep the head, append the tail as a second uninit extent
+ * then append the block itself as initialised.
+ *
+ * Needs up to 2 free slots (middle case). Without them it returns a
+ * positive signal, never an errno: CETRAFS_CONVERT_NEED_ROOM before
+ * anything is modified (the caller reserves the append's blocks and asks
+ * again), or CETRAFS_CONVERT_APPEND once it has shrunk the extent in
+ * place and the caller must append the block through the tree. -ENOENT:
+ * 'iblock' is in no preallocated extent here.
+ */
 static int cetrafs_leaf_array_convert(struct super_block *sb,
                                       cetrafs_extent_t *arr,
                                       __le16 *entries,
@@ -5300,22 +5282,6 @@ static int cetrafs_tree_convert_append(struct inode *inode,
     return ret; /* the written block is mapped; a lost tail is not the write's failure */
 }
 
-
-/*
- * Convert 'iblock' from preallocated to initialised, wherever in the
- * tree it lives. Mirrors cetrafs_tree_append()'s shape: the inline root
- * at depth 0, the single leaf at depth 1, the right leaf under the
- * matching interiors deeper.
- *
- * External leaf blocks go out through the journal, exactly as the
- * append path does -- this rewrites a block the tree already points at,
- * so a torn write would corrupt a live leaf.
- *
- * -ENOENT means the block is not in a preallocated extent here (so the
- * caller's lookup and this disagree -- it falls back rather than
- * guessing). -ENOSPC means the split needs room the array has not got;
- * nothing was modified.
- */
 static bool cetrafs_leaf_data_holds_uninit(const void *data, void *arg)
 {
     const cetrafs_extent_hdr_t *lhdr = data;
@@ -5463,43 +5429,6 @@ static int cetrafs_convert_source_durable(struct inode *inode, struct buffer_hea
     return ret;
 }
 
-/*
- * Split a FULL leaf below an interior by logical range before a convert edits it.
- *
- * A convert that meets a full leaf used to shrink the extent in place and
- * append the converted block (and the preallocated tail) through the
- * tree, to the last leaf. Random writes into a fallocated image fill the
- * leaf holding the preallocation at once and nothing ever empties it, so
- * from then on EVERY convert went to the append leaf, and every leaf that
- * filled that way ended up with a range spanning the whole file: a lookup
- * read about half the leaves (~94 us per lookup on a 4 GiB image, against
- * ~1 us in a written one).
- *
- * Instead the leaf's lower half, by ee_block, moves to a new leaf, and
- * both get the exact range of what they hold, so leaf ranges stay
- * disjoint and a lookup reads about one leaf.
- *
- * Order, in memory: the new leaf is written whole first; then ONE edit of
- * the interior adds its entry and tightens the old leaf's range (a
- * lookup for a moved block now finds it in the new leaf); only then are
- * the moved entries removed from the old leaf. A reader without
- * invalidate_lock (writeback, an O_DIRECT read) finds every extent in at
- * least one of the two at every instant, never in neither. On the
- * device: the new leaf is written synchronously before anything names it
- * (rule 8), and the interior and the old leaf go out in the inode's
- * boundary batch, which is atomic -- so a split runs only when it is
- * (cetrafs_journal_batch_capacity(), as cetrafs_convert_source_durable()).
- * Either crash outcome is consistent: before the batch, the old leaf
- * still holds everything and the new leaf is a leak the scrub reclaims;
- * after it, the split.
- *
- * The interior's last entry stays the leaf it was, so the leaf appends go
- * to (cetrafs_tree_append(), always UNKNOWN) does not change, and its
- * range stays unknown if it is the one split.
- *
- * -ENOSPC: not split (interior full, batch not atomic, the knob) -- the
- * caller goes on to the append path, as before.
- */
 
 /*
  * A file's extent tree has a fixed ceiling (cetrafs_tree_max_extents(),
@@ -5915,8 +5844,9 @@ static bool cetrafs_node_bh_has_room(struct buffer_head *bh, void *except)
 }
 
 /* Add leaf 'nleaf' [lo, hi) to interior 'dbh', keeping its last entry
- * last (the append target, if this is the last interior). Returns the
- * position the previous last entry moved to through *moved_to. */
+ * last (the append target, if this is the last interior): the new entry
+ * takes the last slot's place and the last entry moves up one. Returns
+ * 0 or the error from finishing the edit (cetrafs_tree_edit_end()). */
 static int cetrafs_idx_insert_keep_last(struct inode *inode, struct buffer_head *dbh, u64 lo, u64 hi, u64 nleaf)
 {
     cetrafs_extent_hdr_t *h = (cetrafs_extent_hdr_t *) dbh->b_data;
@@ -5930,14 +5860,7 @@ static int cetrafs_idx_insert_keep_last(struct inode *inode, struct buffer_head 
     return cetrafs_tree_edit_end(inode, dbh, prev, 1, false);
 }
 
-/*
- * Returns 0 (split: walk again), CETRAFS_SPLIT_NONE (nothing changed: the
- * caller converts in place, or appends the piece elsewhere) or an error.
- * "Not split" is not an errno: once step 1 has edited an interior, any
- * failure is an error the caller must return, and an -ENOSPC from there
- * read as "not split" would convert on into a leaf whose moved entries
- * the new one names too.
- */
+/* cetrafs_tree_split_leaf(): not split, nothing changed. */
 #define CETRAFS_SPLIT_NONE 1
 
 /* TEST ONLY: the next leaf split's second step (shrinking the old leaf)
@@ -5957,6 +5880,47 @@ static bool cetrafs_leaf_split_range_unmarked;
 cetrafs_test_param(leaf_split_range_unmarked, cetrafs_leaf_split_range_unmarked, bool, 0644);
 MODULE_PARM_DESC(leaf_split_range_unmarked, "TEST ONLY: a failed narrowing of the old leaf leaves the file unmarked");
 
+/*
+ * Split a FULL leaf below an interior by logical range before a convert edits it.
+ *
+ * Without it a convert that meets a full leaf shrinks the extent in place
+ * and appends the converted block (and the preallocated tail) to the last
+ * leaf. Random writes into a fallocated image fill the leaf holding the
+ * preallocation at once and nothing ever empties it, so every convert
+ * would go to the append leaf, and every leaf filled that way would range
+ * over the whole file: a lookup read about half the leaves (~94 us per
+ * lookup on a 4 GiB image, against ~1 us in a written one).
+ *
+ * Instead the leaf's lower half, by ee_block, moves to a new leaf, and
+ * both get the exact range of what they hold, so leaf ranges stay
+ * disjoint and a lookup reads about one leaf.
+ *
+ * Order, in memory: the new leaf is written whole first; then ONE edit of
+ * the interior adds its entry and tightens the old leaf's range (a
+ * lookup for a moved block now finds it in the new leaf); only then are
+ * the moved entries removed from the old leaf. A reader without
+ * invalidate_lock (writeback, an O_DIRECT read) finds every extent in at
+ * least one of the two at every instant, never in neither. On the
+ * device: the new leaf is written synchronously before anything names it
+ * (rule 8), and the interior and the old leaf go out in the inode's
+ * boundary batch, which is atomic -- so a split runs only when it is
+ * (cetrafs_journal_batch_capacity(), as cetrafs_convert_source_durable()).
+ * Either crash outcome is consistent: before the batch, the old leaf
+ * still holds everything and the new leaf is a leak the scrub reclaims;
+ * after it, the split.
+ *
+ * The interior's last entry stays the leaf it was, so the leaf appends go
+ * to (cetrafs_tree_append(), always UNKNOWN) does not change, and its
+ * range stays unknown if it is the one split.
+ *
+ * Returns 0 (split: walk again), CETRAFS_SPLIT_NONE (not split -- the
+ * interior full, the batch not atomic, the knob: nothing changed, and the
+ * caller converts in place or appends the piece elsewhere) or an error.
+ * "Not split" is not an errno: once step 1 has edited an interior, any
+ * failure is an error the caller must return, and an -ENOSPC from there
+ * read as "not split" would convert on into a leaf whose moved entries
+ * the new one names too.
+ */
 static int cetrafs_tree_split_leaf(struct inode *inode,
                                    cetrafs_inode_t *raw,
                                    struct buffer_head *ibh,
@@ -6364,19 +6328,36 @@ again:
     }
 }
 
-/*
- * The only entry point. Guarantees CETRAFS_CONVERT_APPEND never reaches
- * a caller: any path inside that forgets to act on it is a bug here,
- * caught once and loudly, instead of an errno handed to the VFS.
- */
 /* TEST ONLY: the reserve goes back after every convert, as before
  * (tests/kernel/tree_resv_kept.sh's control). */
 static bool cetrafs_tree_resv_keep_off;
 cetrafs_test_param(tree_resv_keep_off, cetrafs_tree_resv_keep_off, bool, 0644);
 MODULE_PARM_DESC(tree_resv_keep_off, "TEST ONLY: a convert's unused tree reserve is freed after every convert");
 
-/* 'moving': set when the convert moved entries (cetrafs_tree_move_begin());
- * the caller ends the move once the new record is staged. */
+/*
+ * Convert 'iblock' from preallocated to initialised, wherever in the
+ * tree it lives. Mirrors cetrafs_tree_append()'s shape: the inline root
+ * at depth 0, the right leaf under the matching interiors deeper.
+ *
+ * External leaf blocks go out through the journal, exactly as the
+ * append path does -- this rewrites a block the tree already points at,
+ * so a torn write would corrupt a live leaf.
+ *
+ * The only entry point. Guarantees CETRAFS_CONVERT_APPEND never reaches
+ * a caller: any path inside that forgets to act on it is a bug here,
+ * caught once and loudly, instead of an errno handed to the VFS.
+ *
+ * -ENOENT means the block is not in a preallocated extent here (so the
+ * caller's lookup and this disagree -- it falls back rather than
+ * guessing). A full leaf is split or the converted piece appended
+ * elsewhere, not refused. -ENOSPC: the whole tree is full, or the tree
+ * blocks the change needs cannot be reserved -- both asked before
+ * anything is edited (cetrafs_tree_convert_need_room()), so nothing
+ * changed.
+ *
+ * 'moving': set when the convert moved entries (cetrafs_tree_move_begin());
+ * the caller ends the move once the new record is staged.
+ */
 static int cetrafs_tree_convert(struct inode *inode, cetrafs_inode_t *raw, u64 iblock, u64 lba, u32 want, u32 *done,
                                 bool *moving)
 {
@@ -7548,7 +7529,8 @@ relookup:
              * has terabytes free, and the write returns ENOSPC. On a VM
              * image that is qemu latching "I/O status: nospace" and
              * Proxmox pausing the guest, with nothing in dmesg and a
-             * plain dd to the same filesystem working fine (* caught by a kretprobe: cetrafs_get_block returning -28 to
+             * plain dd to the same filesystem working fine (caught by a
+             * kretprobe: cetrafs_get_block returning -28 to
              * __block_write_begin_int, with bg_pick_scan still at 0 --
              * proof the cursor never once fell through to the scan).
              *
@@ -10473,8 +10455,6 @@ int cetrafs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr
     return ret;
 }
 
-/* generic_file_open() first (standard large-file/maxbytes check), then
- * the cross-node exclusive lock gate (lock.c, an earlier phase). */
 /*
  * The tree blocks of a regular file wait in core for the boundary
  * (leafdefer.c) and are written here, through the journal, in one batch.
@@ -10740,6 +10720,8 @@ static int cetrafs_open_adopt_identity(struct inode *inode)
     return ret;
 }
 
+/* generic_file_open() first (standard large-file/maxbytes check), then
+ * the cross-node exclusive lock gate (cetrafs_lock_open()). */
 static int cetrafs_open(struct inode *inode, struct file *file)
 {
     int ret = cetrafs_read_gate(inode->i_sb);

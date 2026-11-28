@@ -165,6 +165,22 @@ static int cetrafs_sr_scrub_tree(struct buffer_head *bh, void *ctx)
     return ok ? CETRAFS_SR_KEEP : CETRAFS_SR_TORN;
 }
 
+/*
+ * The scrub's read of an external tree block.
+ *
+ * On the deciding pass ('fresh') this is a device read, tail-checked and
+ * retried like every lockless reader's: the scrub FREES what the walk
+ * does not report, so an older leaf -- a peer appended extents to it in
+ * place after this node cached it -- makes live blocks look leaked
+ * (CLAUDE.md rule 6, the 2026-10-18 scrub bug one level down). The
+ * record was already read fresh; the tree under it was not.
+ * cetrafs_bread_uncached() keeps a DIRTY buffer, so a leaf this node is
+ * itself still extending is read as this node has it, which is newer.
+ *
+ * A block that will not verify is "unknown", not corruption: the record
+ * naming it may be a dead file whose leaf was since reused, which is
+ * nobody's damage. The caller frees nothing on NULL.
+ */
 struct buffer_head *cetrafs_scrub_tree_bread(struct super_block *sb, u64 lba, u32 magic, bool fresh)
 {
     struct buffer_head *bh = NULL;
