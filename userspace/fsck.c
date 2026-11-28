@@ -3157,6 +3157,10 @@ struct fsck_salvage {
     struct fsck_lrun *lruns; /* the file's other logical runs */
     size_t nlruns;
     int has_lruns;
+    /* The block count: what the rest of the walk held (this leaf block
+     * included), known only for a whole walk; and what the salvage kept. */
+    uint64_t held_base, kept_len;
+    int base_known, done;
 };
 static struct fsck_salvage *fsck_salv;
 static size_t fsck_nsalv, fsck_salv_cap;
@@ -3186,7 +3190,20 @@ static void fsck_salvage_note(uint64_t ino, uint64_t lba, uint64_t rlo, uint64_t
             exit(FSCK_EXIT_NOEXAM);
         }
     }
-    fsck_salv[fsck_nsalv++] = (struct fsck_salvage) {ino, lba, rlo, rhi, NULL, 0, 0};
+    fsck_salv[fsck_nsalv++] = (struct fsck_salvage) {ino, lba, rlo, rhi, NULL, 0, 0, 0, 0, 0, 0};
+}
+
+static void repair_set_blocks(int fd, uint64_t ino, uint64_t sectors);
+
+/* At the end of an inode's walk: what the rest of it holds, for the count
+ * the salvage sets (fsck_salvage_leaves()). */
+static void fsck_salvage_set_base(uint64_t ino, uint64_t held, int known)
+{
+    for (size_t s = 0; s < fsck_nsalv; s++)
+        if (fsck_salv[s].ino == ino) {
+            fsck_salv[s].held_base = held;
+            fsck_salv[s].base_known = known;
+        }
 }
 
 /* At the end of an inode's walk: its candidates learn its other runs. */
@@ -3275,6 +3292,7 @@ static uint64_t fsck_salvage_leaves(int fd, const uint64_t *bg_start, const uint
                 FSCK_CLR(leakd, idx0 + k);
             *leak_deferred -= len;
             kept[nk] = *x;
+            c->kept_len += len;
             kr[nk].lo = eb;
             kr[nk].hi = eb + len;
             nk++;
@@ -3292,10 +3310,32 @@ static uint64_t fsck_salvage_leaves(int fd, const uint64_t *bg_start, const uint
             continue;
         }
         pwrite_all(fd, blk, sizeof(blk), (off_t) c->lba * CETRAFS_BLOCK_SIZE);
+        c->done = 1;
         rewritten++;
         printf("  salvaged inode %" PRIu64 "'s extent leaf (block %" PRIu64 "): kept %u of %u extent(s); %" PRIu64
                " logical block(s) of it now read as holes\n",
                c->ino, c->lba, nk, n, holes);
+    }
+    /* A salvage changes what the record holds: its block count is set
+     * from what is left, once per file, and only when the rest of its
+     * walk was whole and every torn leaf of it was rewritten. */
+    for (size_t s = 0; s < fsck_nsalv; s++) {
+        uint64_t total = fsck_salv[s].held_base;
+        int ok = fsck_salv[s].base_known, first = 1;
+
+        for (size_t t = 0; t < fsck_nsalv; t++) {
+            if (fsck_salv[t].ino != fsck_salv[s].ino)
+                continue;
+            if (t < s)
+                first = 0;
+            ok = ok && fsck_salv[t].done;
+            total += fsck_salv[t].kept_len;
+        }
+        if (!first || !ok)
+            continue;
+        repair_set_blocks(fd, fsck_salv[s].ino, total * (CETRAFS_BLOCK_SIZE / 512));
+        printf("  set inode %" PRIu64 "'s block count to %" PRIu64 " after the salvage\n", fsck_salv[s].ino,
+               total * (CETRAFS_BLOCK_SIZE / 512));
     }
     return rewritten;
 }
@@ -3587,6 +3627,7 @@ struct fsck_walkctx {
     uint64_t *extents_seen;
     int tree_ok;
     uint64_t held; /* blocks the record holds: every extent's length and every tree block */
+    int salvaging; /* a torn leaf is to be salvaged: its extents are not in 'held' yet */
 };
 
 static void fsck_walk_read(struct cetrafs_utw *w, uint64_t lba, uint8_t *blk)
@@ -3623,6 +3664,7 @@ static int fsck_walk_bad(struct cetrafs_utw *w, uint64_t lba, int level, enum ce
             fsck_salvage_note(c->ino, lba, rlo, rhi);
             fsck_mark_run(c->rc, lba, 1, c->ino); /* the leaf block itself */
             c->held++;
+            c->salvaging = 1;
             c->tree_ok = 1;
             return 1;
         }
@@ -5997,19 +6039,24 @@ int main(int argc, char **argv)
                 continue;
             }
             uint64_t held = 0;
+            int salvaging = 0;
             {
-                struct fsck_walkctx wc = {fd, ino, &in, &rc, &problems, &extents_seen, 1, 0};
+                struct fsck_walkctx wc = {fd, ino, &in, &rc, &problems, &extents_seen, 1, 0, 0};
                 struct cetrafs_utw w = {&fsck_walk_ops, cetrafs_le64(sb.total_blocks), &wc, NULL, 0};
 
                 (void) cetrafs_utw_walk(&w, &in);
                 fsck_tree_reads += w.reads;
                 tree_ok = wc.tree_ok;
                 held = wc.held;
+                salvaging = wc.salvaging;
             }
 
             if (!tree_ok)
                 continue; /* a bad tail already reported; its blocks look leaked, repair refused */
-            fsck_check_block_count(fd, ino, &in, held, whole, &problems);
+            if (salvaging)
+                fsck_salvage_set_base(ino, held, whole && !live_mode);
+            else
+                fsck_check_block_count(fd, ino, &in, held, whole, &problems);
             problems += fsck_lruns_overlap(ino) && !fsck_dead_walk;
             fsck_salvage_attach_lruns(ino);
 
