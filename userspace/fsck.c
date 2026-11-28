@@ -1363,7 +1363,13 @@ static int fsck_sb_same_layout(const cetrafs_superblock_t *a, const cetrafs_supe
 }
 
 /* Write 'sb', status fields cleared, to block 'lba': the copy, or block 0
- * restored from the copy. The rest of the block is zero, as mkfs leaves it. */
+ * restored from the copy. The rest of the block is zero, as mkfs leaves it.
+ * The G-6 stamp is written as 0, not moved: an offline write runs with no
+ * node mounted, so no swap is undecided across it (a late command cannot
+ * outlive the stale window a repair waits out -- cetrafs.h,
+ * CETRAFS_NODE_STALE_SECS), and the next mount's first swap judges from
+ * the image it reads. A zero stamp makes that mount's first UNDECIDED
+ * swap undecidable rather than misjudged (caw.c's stamp judge). */
 static void fsck_write_sb_at(int fd, const cetrafs_superblock_t *sb, uint64_t lba)
 {
     uint8_t blk[CETRAFS_BLOCK_SIZE];
@@ -2004,6 +2010,13 @@ static int fsck_rebuild_bg_desc(int fd, const cetrafs_superblock_t *sb, uint64_t
     bg.off_data_region = hdr.off_data_region;
     bg.data_block_count = hdr.data_block_count;
     bg.free_data_blocks = cetrafs_cpu_to_le64(cnt - used);
+    /* Both stamps may go BACKWARDS here, and nothing can act on the old
+     * values: the image they were in fails its checksum, so no CAS can
+     * compare against it, and no node is mounted (the repair claim and
+     * the live-peer check) -- a node's cached epoch dies with its mount,
+     * and one that stopped beating fenced itself before the stale window
+     * a repair waits out. The next claim recounts from 1; free_gen is
+     * above every queued stamp, so no queued free applies (that leaks). */
     bg.reconcile_seq = cetrafs_cpu_to_le64(1);
     bg.free_gen = cetrafs_cpu_to_le64(max_stamp + 1);
     bg.checksum = cetrafs_cpu_to_le64(
