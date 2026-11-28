@@ -1166,6 +1166,7 @@ static int cetrafs_dio_end_io(struct kiocb *iocb, loff_t offset, ssize_t size, v
  * refused SYNCHRONIZE CACHE would (tests/kernel/pending_flush_error.sh). */
 static bool cetrafs_pending_flush_fail;
 cetrafs_test_param(pending_flush_fail, cetrafs_pending_flush_fail, bool, 0644);
+MODULE_PARM_DESC(pending_flush_fail, "TEST ONLY: the device cache flush before a pending conversion fails");
 
 /* TEST ONLY: the conversion's device flush runs under inode_lock and
  * invalidate_lock, as it did before the flush moved out of them (the
@@ -1173,7 +1174,6 @@ cetrafs_test_param(pending_flush_fail, cetrafs_pending_flush_fail, bool, 0644);
 static bool cetrafs_convert_flush_under_lock;
 cetrafs_test_param(convert_flush_under_lock, cetrafs_convert_flush_under_lock, bool, 0644);
 MODULE_PARM_DESC(convert_flush_under_lock, "TEST ONLY: an fsync's conversion flushes the device under the file's locks");
-MODULE_PARM_DESC(pending_flush_fail, "TEST ONLY: the device cache flush before a pending conversion fails");
 
 /*
  * The conversion core, under inode_lock and invalidate_lock (held by the
