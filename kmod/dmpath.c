@@ -559,6 +559,12 @@ static unsigned int cetrafs_dmpath_read_fail;
 cetrafs_test_param(dmpath_read_fail, cetrafs_dmpath_read_fail, uint, 0644);
 MODULE_PARM_DESC(dmpath_read_fail, "TEST ONLY: fail the next N passthrough READs of a dm path's block 0");
 
+/* TEST ONLY: a path is identified by block 0 alone, never its copy, as
+ * before B-15 (tests/kernel/dmpath_block0_wiped.sh's control). */
+static bool cetrafs_dmpath_no_sb_copy;
+cetrafs_test_param(dmpath_no_sb_copy, cetrafs_dmpath_no_sb_copy, bool, 0644);
+MODULE_PARM_DESC(dmpath_no_sb_copy, "TEST ONLY: identify a dm path by block 0 alone, never its copy");
+
 /*
  * One block of the STACKED device, read from the device itself. Not the
  * buffer cache: a cached copy is what a peer's write leaves behind (the
@@ -566,16 +572,21 @@ MODULE_PARM_DESC(dmpath_read_fail, "TEST ONLY: fail the next N passthrough READs
  * bdev_rw_virt() goes straight to the device and does not touch the
  * cache at all, which is the only freshness this one-off read needs.
  */
-/* TEST ONLY: a path is identified by block 0 alone, never its copy, as
- * before B-15 (tests/kernel/dmpath_block0_wiped.sh's control). */
-static bool cetrafs_dmpath_no_sb_copy;
-cetrafs_test_param(dmpath_no_sb_copy, cetrafs_dmpath_no_sb_copy, bool, 0644);
-MODULE_PARM_DESC(dmpath_no_sb_copy, "TEST ONLY: identify a dm path by block 0 alone, never its copy");
-
 static int cetrafs_dmpath_dev_read(struct block_device *bdev, u64 byte_off, void *buf)
 {
     return bdev_rw_virt(bdev, byte_off >> SECTOR_SHIFT, buf, CETRAFS_BLOCK_SIZE, REQ_OP_READ) ? -EIO : 0;
 }
+
+/* TEST ONLY: the last block's first N reads through the map come back
+ * different each time, as a block being written does; and the old
+ * compare -- three immediate tries, any mismatch not 1:1 -- the control
+ * (tests/kernel/dmpath_last_block_hot.sh). */
+static unsigned int cetrafs_dmpath_last_hot;
+cetrafs_test_param(dmpath_last_hot, cetrafs_dmpath_last_hot, uint, 0644);
+MODULE_PARM_DESC(dmpath_last_hot, "TEST ONLY: the identity check's last block reads changed for N attempts");
+static bool cetrafs_dmpath_last_quick;
+cetrafs_test_param(dmpath_last_quick, cetrafs_dmpath_last_quick, bool, 0644);
+MODULE_PARM_DESC(dmpath_last_quick, "TEST ONLY: the identity check gives the last block three immediate tries");
 
 /*
  * 0: the path is a 1:1 map of the device, as far as it can be proven
@@ -598,17 +609,6 @@ static int cetrafs_dmpath_dev_read(struct block_device *bdev, u64 byte_off, void
  * block between the two reads would look like a different device, so the
  * compare is retried before it is believed.
  */
-/* TEST ONLY: the last block's first N reads through the map come back
- * different each time, as a block being written does; and the old
- * compare -- three immediate tries, any mismatch not 1:1 -- the control
- * (tests/kernel/dmpath_last_block_hot.sh). */
-static unsigned int cetrafs_dmpath_last_hot;
-cetrafs_test_param(dmpath_last_hot, cetrafs_dmpath_last_hot, uint, 0644);
-MODULE_PARM_DESC(dmpath_last_hot, "TEST ONLY: the identity check's last block reads changed for N attempts");
-static bool cetrafs_dmpath_last_quick;
-cetrafs_test_param(dmpath_last_quick, cetrafs_dmpath_last_quick, bool, 0644);
-MODULE_PARM_DESC(dmpath_last_quick, "TEST ONLY: the identity check gives the last block three immediate tries");
-
 static int cetrafs_dmpath_identical(struct block_device *dm_bdev, struct scsi_device *sdev, const char *pname)
 {
     unsigned int lbs = bdev_logical_block_size(dm_bdev);

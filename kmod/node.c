@@ -260,6 +260,12 @@ static u32 cetrafs_node_new_incarnation(u32 prev)
     return v;
 }
 
+/* TEST ONLY: the node row mutators restamp a row that fails its checksum
+ * (the negative control of tests/kernel/cas_refuses_bad_image_mutators.sh). */
+static bool cetrafs_node_cas_skip_crc;
+cetrafs_test_param(node_cas_skip_crc, cetrafs_node_cas_skip_crc, bool, 0644);
+MODULE_PARM_DESC(node_cas_skip_crc, "TEST ONLY: the node row mutators do not refuse a row failing its checksum");
+
 /*
  * Every mutator below except the claim (which takes only a FREE row and
  * rewrites all of it) and the unclaim (which zeroes it) keeps fields from
@@ -269,12 +275,6 @@ static u32 cetrafs_node_new_incarnation(u32 prev)
  * Checked after each mutator's state test, so a FREE row (never stamped)
  * still answers "nothing to do".
  */
-/* TEST ONLY: the node row mutators restamp a row that fails its checksum
- * (the negative control of tests/kernel/cas_refuses_bad_image_mutators.sh). */
-static bool cetrafs_node_cas_skip_crc;
-cetrafs_test_param(node_cas_skip_crc, cetrafs_node_cas_skip_crc, bool, 0644);
-MODULE_PARM_DESC(node_cas_skip_crc, "TEST ONLY: the node row mutators do not refuse a row failing its checksum");
-
 static bool cetrafs_node_image_ok(const cetrafs_node_entry_t *ne)
 {
     if (cetrafs_node_crc_ok(ne) || READ_ONCE(cetrafs_node_cas_skip_crc))
@@ -1724,6 +1724,12 @@ int cetrafs_node_set_frees(struct super_block *sb, u32 my_node_id, bool on)
     return ret < 0 ? ret : 0;
 }
 
+/* TEST ONLY: the scrub's snapshot ignores every peer's frees in flight
+ * -- the negative control for ctest frees-in-flight. */
+static bool cetrafs_scrub_ignore_peer_frees;
+cetrafs_test_param(scrub_ignore_peer_frees, cetrafs_scrub_ignore_peer_frees, bool, 0644);
+MODULE_PARM_DESC(scrub_ignore_peer_frees, "TEST ONLY: the scrub does not see a peer's frees in flight");
+
 /*
  * The scrub's half: read every row fresh -- a stale read here says
  * "quiet" about a peer that is not, which is the destructive direction
@@ -1732,12 +1738,6 @@ int cetrafs_node_set_frees(struct super_block *sb, u32 my_node_id, bool on)
  * (the caller otherwise asks our in-memory count, which is exact).
  * A row judged alive is busy (class 44: the scrub then keeps).
  */
-/* TEST ONLY: the scrub's snapshot ignores every peer's frees in flight
- * -- the negative control for ctest frees-in-flight. */
-static bool cetrafs_scrub_ignore_peer_frees;
-cetrafs_test_param(scrub_ignore_peer_frees, cetrafs_scrub_ignore_peer_frees, bool, 0644);
-MODULE_PARM_DESC(scrub_ignore_peer_frees, "TEST ONLY: the scrub does not see a peer's frees in flight");
-
 int cetrafs_node_frees_snapshot(struct super_block *sb, u32 my_node_id, bool self_from_row,
                                 u32 seqs[CETRAFS_MAX_READER_NODES], bool *busy)
 {
@@ -1785,6 +1785,20 @@ int cetrafs_node_frees_snapshot(struct super_block *sb, u32 my_node_id, bool sel
 }
 
 /*
+ * TEST ONLY: pause inside mark-offline, between reading our row and
+ * recording the departure.
+ *
+ * That gap is where a peer's fence_epoch bump used to be lost: the row
+ * was written back whole from the copy read before it. The window is
+ * microseconds wide in production, which is why the blind write
+ * survived review -- and why a test needs it held open. See
+ * tests/kernel/node_offline_fence.sh.
+ */
+static unsigned int cetrafs_node_offline_delay_ms;
+cetrafs_test_param(node_offline_delay_ms, cetrafs_node_offline_delay_ms, uint, 0644);
+MODULE_PARM_DESC(node_offline_delay_ms, "TEST ONLY: pause inside mark-offline before recording the departure");
+
+/*
  * Clean unmount (or a later-failing mount attempt after registration
  * already succeeded -- see fs.c's cetrafs_free_sb_info()) signals that
  * this node is deliberately leaving, so a peer doesn't have to wait out
@@ -1822,20 +1836,6 @@ int cetrafs_node_frees_snapshot(struct super_block *sb, u32 my_node_id, bool sel
  * everywhere else in this codebase), but a mismatch here means real
  * corruption, not a lost race against another node.
  */
-/*
- * TEST ONLY: pause inside mark-offline, between reading our row and
- * recording the departure.
- *
- * That gap is where a peer's fence_epoch bump used to be lost: the row
- * was written back whole from the copy read before it. The window is
- * microseconds wide in production, which is why the blind write
- * survived review -- and why a test needs it held open. See
- * tests/kernel/node_offline_fence.sh.
- */
-static unsigned int cetrafs_node_offline_delay_ms;
-cetrafs_test_param(node_offline_delay_ms, cetrafs_node_offline_delay_ms, uint, 0644);
-MODULE_PARM_DESC(node_offline_delay_ms, "TEST ONLY: pause inside mark-offline before recording the departure");
-
 int cetrafs_node_mark_offline(struct super_block *sb, u32 my_node_id)
 {
     cetrafs_node_entry_t ne, check;
@@ -2846,6 +2846,12 @@ int cetrafs_node_nocaw_peer_exists(struct super_block *sb, const u8 *my_uuid, bo
                                       false);
 }
 
+/* TEST ONLY: the capability gate counts departed rows too, as before
+ * (tests/kernel/grow_gate_departed.sh). */
+static bool cetrafs_caps_gate_departed;
+cetrafs_test_param(caps_gate_departed, cetrafs_caps_gate_departed, bool, 0644);
+MODULE_PARM_DESC(caps_gate_departed, "TEST ONLY: the cluster capability gate counts departed rows");
+
 /*
  * Does EVERY registered node advertise capability bit 'cap'?
  *
@@ -2869,12 +2875,6 @@ int cetrafs_node_nocaw_peer_exists(struct super_block *sb, const u8 *my_uuid, bo
  * One record read per row, bounded by the table's mkfs capacity; called
  * only from the grow path, never on a hot path.
  */
-/* TEST ONLY: the capability gate counts departed rows too, as before
- * (tests/kernel/grow_gate_departed.sh). */
-static bool cetrafs_caps_gate_departed;
-cetrafs_test_param(caps_gate_departed, cetrafs_caps_gate_departed, bool, 0644);
-MODULE_PARM_DESC(caps_gate_departed, "TEST ONLY: the cluster capability gate counts departed rows");
-
 bool cetrafs_cluster_all_advertise(struct super_block *sb, u32 cap)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);

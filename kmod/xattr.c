@@ -1092,6 +1092,13 @@ static int cetrafs_xattr_handler_get(const struct xattr_handler *handler,
     return cetrafs_xattr_get(inode, xattr_full_name(handler, name), buffer, size);
 }
 
+/* TEST ONLY: a nested xattr set acquires the namespace lock again, as it
+ * did before the nesting check below -- the negative control of
+ * tests/kernel/xattr_strip_nested.sh, which then hangs on itself. */
+static bool cetrafs_xattr_nested_wait;
+cetrafs_test_param(xattr_nested_wait, cetrafs_xattr_nested_wait, bool, 0644);
+MODULE_PARM_DESC(xattr_nested_wait, "TEST ONLY: a xattr set nested in a setattr waits on the namespace lock it holds");
+
 /*
  * Xattr mutation used to take NO cross-node
  * synchronization at all -- not dir.c's namespace cluster mutex (this
@@ -1113,13 +1120,6 @@ static int cetrafs_xattr_handler_get(const struct xattr_handler *handler,
  * happened while holding this lock, so no one else can have modified
  * the block since (see journal.c's header comment).
  */
-/* TEST ONLY: a nested xattr set acquires the namespace lock again, as it
- * did before the nesting check below -- the negative control of
- * tests/kernel/xattr_strip_nested.sh, which then hangs on itself. */
-static bool cetrafs_xattr_nested_wait;
-cetrafs_test_param(xattr_nested_wait, cetrafs_xattr_nested_wait, bool, 0644);
-MODULE_PARM_DESC(xattr_nested_wait, "TEST ONLY: a xattr set nested in a setattr waits on the namespace lock it holds");
-
 static int cetrafs_xattr_set(struct inode *inode, const char *name, const void *value, size_t size, int flags)
 {
     struct inode *set[] = {inode}; /* the inode's own record + its xattr block */

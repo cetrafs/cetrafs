@@ -5076,6 +5076,12 @@ departed:
     return left_stopped;
 }
 
+/* TEST ONLY: every dropped free re-arms the backoff, as before audit
+ * 2026-11-22 N-59 -- the control of tests/kernel/pf_backoff_not_rearmed.sh. */
+static bool cetrafs_pf_backoff_rearm_any;
+cetrafs_test_param(pf_backoff_rearm_any, cetrafs_pf_backoff_rearm_any, bool, 0644);
+MODULE_PARM_DESC(pf_backoff_rearm_any, "TEST ONLY: a free dropped inside the queue-full backoff re-arms it");
+
 /* Pending-free backoff state, for zonegroup.c. See the field comments
  * on zg_pf_full_until above.
  *
@@ -5084,12 +5090,6 @@ departed:
  * log one extra line. Not worth a lock on a path whose whole purpose is
  * to stop doing expensive things.
  */
-/* TEST ONLY: every dropped free re-arms the backoff, as before audit
- * 2026-11-22 N-59 -- the control of tests/kernel/pf_backoff_not_rearmed.sh. */
-static bool cetrafs_pf_backoff_rearm_any;
-cetrafs_test_param(pf_backoff_rearm_any, cetrafs_pf_backoff_rearm_any, bool, 0644);
-MODULE_PARM_DESC(pf_backoff_rearm_any, "TEST ONLY: a free dropped inside the queue-full backoff re-arms it");
-
 bool cetrafs_sb_zg_pf_backoff_active(struct super_block *sb, u32 zg_id)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
@@ -5325,6 +5325,12 @@ bool cetrafs_sb_lba_run_hits_bg_table(struct super_block *sb, u64 lba, u64 count
     return cetrafs_lba_ranges_hit(l->bg_segs, l->bg_nsegs, lba, count);
 }
 
+/* TEST ONLY: the token is the per-mount random counter alone, as before
+ * F-75 (tests/kernel/cas_stamp.sh). */
+static bool cetrafs_cas_token_random;
+cetrafs_test_param(cas_token_random, cetrafs_cas_token_random, bool, 0644);
+MODULE_PARM_DESC(cas_token_random, "TEST ONLY: G-6 stamp tokens carry no writer id");
+
 /*
  * The next G-6 stamp of a CAS-managed sector whose stamp is 'prev'
  * (audit 2026-11-15 G-6). Low half: prev's plus one -- how many swaps
@@ -5343,12 +5349,6 @@ bool cetrafs_sb_lba_run_hits_bg_table(struct super_block *sb, u64 lba, u64 count
  * repair claims 0x80..0xBF (userspace/devutil.h): ranges no registered
  * node writes.
  */
-/* TEST ONLY: the token is the per-mount random counter alone, as before
- * F-75 (tests/kernel/cas_stamp.sh). */
-static bool cetrafs_cas_token_random;
-cetrafs_test_param(cas_token_random, cetrafs_cas_token_random, bool, 0644);
-MODULE_PARM_DESC(cas_token_random, "TEST ONLY: G-6 stamp tokens carry no writer id");
-
 u64 cetrafs_cas_stamp_next(struct super_block *sb, u64 prev)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
@@ -9812,6 +9812,12 @@ static bool cetrafs_opts_unmet(const struct cetrafs_fc_info *fci, const struct c
     return true;
 }
 
+/* TEST ONLY: a mount may be handed a stopped superblock, as before audit
+ * 2026-11-15 BM-44 (tests/kernel/mount_stopped_not_reused.sh). */
+static bool cetrafs_mount_reuse_stopped;
+cetrafs_test_param(mount_reuse_stopped, cetrafs_mount_reuse_stopped, bool, 0644);
+MODULE_PARM_DESC(mount_reuse_stopped, "TEST ONLY: a new mount reuses a stopped, lazily unmounted superblock");
+
 /*
  * A second mount of a device that is already mounted gets the existing
  * superblock, and its options were dropped without a word: `nofilelock`,
@@ -9822,12 +9828,6 @@ static bool cetrafs_opts_unmet(const struct cetrafs_fc_info *fci, const struct c
  * what the first mount ASKED for, since its effective file-lock mode may
  * be the cluster's.
  */
-/* TEST ONLY: a mount may be handed a stopped superblock, as before audit
- * 2026-11-15 BM-44 (tests/kernel/mount_stopped_not_reused.sh). */
-static bool cetrafs_mount_reuse_stopped;
-cetrafs_test_param(mount_reuse_stopped, cetrafs_mount_reuse_stopped, bool, 0644);
-MODULE_PARM_DESC(mount_reuse_stopped, "TEST ONLY: a new mount reuses a stopped, lazily unmounted superblock");
-
 static int cetrafs_check_second_mount(struct fs_context *fc)
 {
     const struct cetrafs_fc_info *fci = fc->fs_private;

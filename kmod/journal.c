@@ -2417,17 +2417,6 @@ static u64 cetrafs_journal_batch_room(struct cetrafs_journal *j, struct buffer_h
     return j->slots - (j->held - min_t(u64, ours, j->held));
 }
 
-/*
- * Take a slot for every block of a batch, before any entry is written --
- * so all of them are durable before any target, however many there are:
- * the atomicity the old 16-entry chunks lacked across chunks. Only this
- * batch takes several slots (batch_mutex), so waiting for one while
- * holding others cannot deadlock against another batch; single writers
- * hold one and never wait. What can still stop it is a journal whose
- * slots are held by kept entries of OTHER blocks: checked before each
- * wait, and the batch refused (-EIO) rather than waiting for slots that
- * will not come. *taken says how many it holds on failure.
- */
 /* TEST ONLY: a batch waiting for a slot gives up on a fatal signal, as
  * it once did -- the control of tests/kernel/close_killed_slots.sh. */
 static bool cetrafs_journal_batch_eintr;
@@ -2440,6 +2429,17 @@ static unsigned int cetrafs_journal_batch_noslot_ms;
 cetrafs_test_param(journal_batch_noslot_ms, cetrafs_journal_batch_noslot_ms, uint, 0644);
 MODULE_PARM_DESC(journal_batch_noslot_ms, "TEST ONLY: the next tree-block batch finds no free journal slot for N ms");
 
+/*
+ * Take a slot for every block of a batch, before any entry is written --
+ * so all of them are durable before any target, however many there are:
+ * the atomicity the old 16-entry chunks lacked across chunks. Only this
+ * batch takes several slots (batch_mutex), so waiting for one while
+ * holding others cannot deadlock against another batch; single writers
+ * hold one and never wait. What can still stop it is a journal whose
+ * slots are held by kept entries of OTHER blocks: checked before each
+ * wait, and the batch refused (-EIO) rather than waiting for slots that
+ * will not come. *taken says how many it holds on failure.
+ */
 static int cetrafs_journal_take_batch(struct super_block *sb, struct cetrafs_journal *j, struct buffer_head **bhs,
                                       unsigned int n, u64 *slots, u64 *txn, bool *reused, unsigned int *taken)
 {
@@ -2800,14 +2800,6 @@ static int cetrafs_journal_blocked_by_older(const struct cetrafs_journal_replay_
     return CETRAFS_JR_PENDING;
 }
 
-/*
- * Is the entry's target still a metadata block of the inode it was
- * written for? Read fresh, immediately before the redo (rule 15). 1:
- * yes; 0: no -- the owner is gone, reused, or no longer references the
- * block, which has been freed and reallocated since with bytes that
- * happen to pass the guard; -EIO: its record or tree could not be read.
- * '*is_dir' is set whenever the record was read.
- */
 /* TEST ONLY: the next N owner-record reads fail as an unreadable record
  * would (tests/kernel/journal_replay_owner_unreadable.sh). */
 static unsigned int cetrafs_journal_owner_read_fail;
@@ -2830,6 +2822,14 @@ static bool cetrafs_journal_owner_dead_ok;
 cetrafs_test_param(journal_owner_dead_ok, cetrafs_journal_owner_dead_ok, bool, 0644);
 MODULE_PARM_DESC(journal_owner_dead_ok, "TEST ONLY: a replay entry's dead owner (nlink 0) still owns its blocks");
 
+/*
+ * Is the entry's target still a metadata block of the inode it was
+ * written for? Read fresh, immediately before the redo (rule 15). 1:
+ * yes; 0: no -- the owner is gone, reused, or no longer references the
+ * block, which has been freed and reallocated since with bytes that
+ * happen to pass the guard; -EIO: its record or tree could not be read.
+ * '*is_dir' is set whenever the record was read.
+ */
 static int cetrafs_journal_owner_holds(struct super_block *sb, const struct cetrafs_journal_replay_entry *e,
                                        bool *is_dir)
 {
@@ -2890,6 +2890,12 @@ static bool cetrafs_journal_live_opener_off;
 cetrafs_test_param(journal_live_opener_off, cetrafs_journal_live_opener_off, bool, 0644);
 MODULE_PARM_DESC(journal_live_opener_off, "TEST ONLY: replay redoes an entry whose file a live peer has open");
 
+/* TEST ONLY: a live READER keeps a dead node's entry back too, as before
+ * audit 2026-11-15 F-37 (tests/kernel/journal_replay_writers_only.sh). */
+static bool cetrafs_journal_any_opener;
+cetrafs_test_param(journal_any_opener, cetrafs_journal_any_opener, bool, 0644);
+MODULE_PARM_DESC(journal_any_opener, "TEST ONLY: replay keeps an entry back for a live reader too");
+
 /*
  * nofilelock: may this entry's redo run now? Its target is a block of a
  * regular file, and under nofilelock no lock stops a live node that has
@@ -2910,12 +2916,6 @@ MODULE_PARM_DESC(journal_live_opener_off, "TEST ONLY: replay redoes an entry who
  *
  * Any read that fails is -EIO: kept, never guessed.
  */
-/* TEST ONLY: a live READER keeps a dead node's entry back too, as before
- * audit 2026-11-15 F-37 (tests/kernel/journal_replay_writers_only.sh). */
-static bool cetrafs_journal_any_opener;
-cetrafs_test_param(journal_any_opener, cetrafs_journal_any_opener, bool, 0644);
-MODULE_PARM_DESC(journal_any_opener, "TEST ONLY: replay keeps an entry back for a live reader too");
-
 static int cetrafs_journal_live_opener(struct super_block *sb, const struct cetrafs_journal_replay_entry *e, u32 dead,
                                        struct inode **out)
 {
@@ -3298,10 +3298,6 @@ static void cetrafs_journal_entry_undecided(struct cetrafs_journal_replay_entry 
     e->undecided = true;
 }
 
-/* A redo installs a block's content -- a directory's among them -- so
- * the whole replay counts as dirent installs in flight: a lockless
- * directory walk re-reads its record before trusting any block it meets
- * meanwhile (BL-51). */
 /* TEST ONLY: the replay's entry array filled with garbage, as an
  * allocator without init_on_alloc may return it; and the fill leaving
  * live_kept as it found it, as before audit 2026-11-22 N-4 (the control). */
@@ -3312,6 +3308,10 @@ static bool cetrafs_journal_replay_live_kept_unset;
 cetrafs_test_param(journal_replay_live_kept_unset, cetrafs_journal_replay_live_kept_unset, bool, 0644);
 MODULE_PARM_DESC(journal_replay_live_kept_unset, "TEST ONLY: the replay scan leaves an entry's live_kept unset");
 
+/* A redo installs a block's content -- a directory's among them -- so
+ * the whole replay counts as dirent installs in flight: a lockless
+ * directory walk re-reads its record before trusting any block it meets
+ * meanwhile (BL-51). */
 static int __cetrafs_journal_replay_node(struct super_block *sb, u32 node_id, bool wait_for_claim, u64 scope)
 {
     int ret;

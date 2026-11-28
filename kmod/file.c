@@ -576,13 +576,6 @@ static ssize_t cetrafs_write_capacity(struct kiocb *iocb, struct iov_iter *from)
     return iov_iter_count(from);
 }
 
-/*
- * Would this write strip a privilege? file_remove_privs() is a notify_change()
- * into cetrafs_setattr(), which needs the exclusive lock, so such a write takes
- * the exclusive path. The test is the VFS's own (dentry_needs_remove_privs()):
- * a setuid or setgid bit, or a security.capability xattr (the capability LSM's
- * need_killpriv). An xattr error other than "absent" counts as "may strip".
- */
 /* TEST ONLY: the shared path ignores S_NOSEC and asks every write, as
  * before -- the control of tests/kernel/dio_overwrite_nosec.sh. */
 static bool cetrafs_dio_privs_nosec_off;
@@ -594,6 +587,13 @@ u64 cetrafs_dio_privs_xattr_reads_count(void)
     return (u64) atomic64_read(&cetrafs_dio_privs_xattr_reads);
 }
 
+/*
+ * Would this write strip a privilege? file_remove_privs() is a notify_change()
+ * into cetrafs_setattr(), which needs the exclusive lock, so such a write takes
+ * the exclusive path. The test is the VFS's own (dentry_needs_remove_privs()):
+ * a setuid or setgid bit, or a security.capability xattr (the capability LSM's
+ * need_killpriv). An xattr error other than "absent" counts as "may strip".
+ */
 static bool cetrafs_dio_may_strip_privs(struct file *file)
 {
     struct inode *inode = file_inode(file);
@@ -682,6 +682,17 @@ static int cetrafs_dio_overwrite_probe(struct inode *inode, loff_t pos, size_t c
     return 1;
 }
 
+/* TEST ONLY: the next N shared-path direct writes find a cached page that
+ * will not invalidate (generic_file_direct_write() returns 0);
+ * _zero_ok returns that 0 to the caller, as before -- the control of
+ * tests/kernel/dio_overwrite_busy.sh. */
+static unsigned int cetrafs_dio_overwrite_busy;
+cetrafs_test_param(dio_overwrite_busy, cetrafs_dio_overwrite_busy, uint, 0644);
+MODULE_PARM_DESC(dio_overwrite_busy, "TEST ONLY: the next N shared-path direct writes report a page that will not invalidate");
+static bool cetrafs_dio_overwrite_zero_ok;
+cetrafs_test_param(dio_overwrite_zero_ok, cetrafs_dio_overwrite_zero_ok, bool, 0644);
+MODULE_PARM_DESC(dio_overwrite_zero_ok, "TEST ONLY: a shared-path direct write that wrote nothing returns 0");
+
 /*
  * An aligned O_DIRECT overwrite of WRITTEN blocks inside i_size, run under
  * the SHARED inode_lock. ext4 and XFS take the same shared lock for it.
@@ -728,17 +739,6 @@ static int cetrafs_dio_overwrite_probe(struct inode *inode, loff_t pos, size_t c
  * concurrency, the exclusive control, and the race against punch, truncate
  * and defrag with the window knob and its nolock negative control).
  */
-/* TEST ONLY: the next N shared-path direct writes find a cached page that
- * will not invalidate (generic_file_direct_write() returns 0);
- * _zero_ok returns that 0 to the caller, as before -- the control of
- * tests/kernel/dio_overwrite_busy.sh. */
-static unsigned int cetrafs_dio_overwrite_busy;
-cetrafs_test_param(dio_overwrite_busy, cetrafs_dio_overwrite_busy, uint, 0644);
-MODULE_PARM_DESC(dio_overwrite_busy, "TEST ONLY: the next N shared-path direct writes report a page that will not invalidate");
-static bool cetrafs_dio_overwrite_zero_ok;
-cetrafs_test_param(dio_overwrite_zero_ok, cetrafs_dio_overwrite_zero_ok, bool, 0644);
-MODULE_PARM_DESC(dio_overwrite_zero_ok, "TEST ONLY: a shared-path direct write that wrote nothing returns 0");
-
 static ssize_t cetrafs_dio_overwrite_write(struct kiocb *iocb, struct iov_iter *from, bool *took)
 {
     struct file *file = iocb->ki_filp;
@@ -3024,6 +3024,12 @@ void cetrafs_free_fetched_extents(struct inode *dir, const cetrafs_inode_t *raw,
         cetrafs_tree_free_meta(dir, raw);
 }
 
+/* TEST ONLY: hold a walk between its leaf read and its store, so a suite
+ * can drop the cache there (tests/kernel/ext_cache_fill_fenced.sh). */
+static unsigned int cetrafs_ext_fill_stall_ms;
+cetrafs_test_param(ext_fill_stall_ms, cetrafs_ext_fill_stall_ms, uint, 0644);
+MODULE_PARM_DESC(ext_fill_stall_ms, "TEST ONLY: pause an extent walk between its leaf read and its cache store");
+
 /*
  * Remember an extent a walk just resolved, so the next block of the same
  * write does not walk again.
@@ -3037,12 +3043,6 @@ void cetrafs_free_fetched_extents(struct inode *dir, const cetrafs_inode_t *raw,
  * reader a deleted file's contents), and preallocated extents are rare
  * enough that skipping them costs nothing.
  */
-/* TEST ONLY: hold a walk between its leaf read and its store, so a suite
- * can drop the cache there (tests/kernel/ext_cache_fill_fenced.sh). */
-static unsigned int cetrafs_ext_fill_stall_ms;
-cetrafs_test_param(ext_fill_stall_ms, cetrafs_ext_fill_stall_ms, uint, 0644);
-MODULE_PARM_DESC(ext_fill_stall_ms, "TEST ONLY: pause an extent walk between its leaf read and its cache store");
-
 static void cetrafs_tree_remember(struct inode *inode, const cetrafs_inode_t *raw, const struct cetrafs_ext_span *span,
                                   u32 gen)
 {
@@ -3260,8 +3260,6 @@ static bool cetrafs_leaf_array_coalesce(cetrafs_extent_t *arr, u16 *np, u64 iblo
     return false;
 }
 
-/* A preallocated remainder a full leaf could not keep: the caller
- * appends it through the tree as an uninit extent. len 0 = none. */
 /* TEST ONLY: shrink a full leaf before the append's blocks are reserved,
  * as before audit 2026-11-14 FD-1 -- the control of
  * tests/kernel/convert_append_nospc.sh. */
@@ -3269,6 +3267,8 @@ static bool cetrafs_tree_resv_off;
 cetrafs_test_param(tree_resv_off, cetrafs_tree_resv_off, bool, 0644);
 MODULE_PARM_DESC(tree_resv_off, "TEST ONLY: a convert shrinks a full leaf without reserving the append's blocks");
 
+/* A preallocated remainder a full leaf could not keep: the caller
+ * appends it through the tree as an uninit extent. len 0 = none. */
 struct cetrafs_convert_tail {
     u64 block;
     u64 lba;
@@ -6362,14 +6362,14 @@ again:
  * a caller: any path inside that forgets to act on it is a bug here,
  * caught once and loudly, instead of an errno handed to the VFS.
  */
-/* 'moving': set when the convert moved entries (cetrafs_tree_move_begin());
- * the caller ends the move once the new record is staged. */
 /* TEST ONLY: the reserve goes back after every convert, as before
  * (tests/kernel/tree_resv_kept.sh's control). */
 static bool cetrafs_tree_resv_keep_off;
 cetrafs_test_param(tree_resv_keep_off, cetrafs_tree_resv_keep_off, bool, 0644);
 MODULE_PARM_DESC(tree_resv_keep_off, "TEST ONLY: a convert's unused tree reserve is freed after every convert");
 
+/* 'moving': set when the convert moved entries (cetrafs_tree_move_begin());
+ * the caller ends the move once the new record is staged. */
 static int cetrafs_tree_convert(struct inode *inode, cetrafs_inode_t *raw, u64 iblock, u64 lba, u32 want, u32 *done,
                                 bool *moving)
 {
@@ -8012,6 +8012,13 @@ static bool cetrafs_wb_chunk_fenced(struct inode *inode)
     return cetrafs_bulk_fenced(inode);
 }
 
+/* TEST ONLY, one-shot: the next writeback pass looks block 0 up through
+ * the tree, as it does for a folio without mapped buffers -- a state
+ * ordinary I/O does not reach (tests/kernel/wb_walk_drain.sh). */
+static bool cetrafs_wb_walk_force;
+cetrafs_test_param(wb_walk_force, cetrafs_wb_walk_force, bool, 0644);
+MODULE_PARM_DESC(wb_walk_force, "TEST ONLY: the next writeback pass walks the extent tree for block 0");
+
 /*
  * Writeback, a chunk at a time, the fence asked before each (B-17). One
  * gate at the start covered the whole pass, and a WB_SYNC_ALL pass over
@@ -8025,13 +8032,6 @@ static bool cetrafs_wb_chunk_fenced(struct inode *inode)
  * flusher) hands mpage its quota a chunk at a time, mapping's
  * writeback_index carrying the position.
  */
-/* TEST ONLY, one-shot: the next writeback pass looks block 0 up through
- * the tree, as it does for a folio without mapped buffers -- a state
- * ordinary I/O does not reach (tests/kernel/wb_walk_drain.sh). */
-static bool cetrafs_wb_walk_force;
-cetrafs_test_param(wb_walk_force, cetrafs_wb_walk_force, bool, 0644);
-MODULE_PARM_DESC(wb_walk_force, "TEST ONLY: the next writeback pass walks the extent tree for block 0");
-
 static int cetrafs_writepages(struct address_space *mapping, struct writeback_control *wbc)
 {
     struct inode *inode = mapping->host;
@@ -9307,16 +9307,6 @@ static bool cetrafs_peer_zero_possible(struct super_block *sb)
            bdev_write_zeroes_sectors(sb->s_bdev);
 }
 
-/*
- * The zeroing half of cetrafs_zero_range_inplace(), for a caller that
- * holds what it takes -- inode_lock, the direct-I/O drain,
- * invalidate_lock exclusively -- and has passed the write gate: written
- * blocks of the range zeroed by the device, preallocated ones and holes
- * left (they read as zeros), the partial edge blocks zeroed through the
- * page cache. The extent map is not touched and no block is freed.
- * Also a punch's answer while a peer has the file open
- * (cetrafs_fallocate()).
- */
 /* TEST ONLY: the device zeroing of the next in-place ZERO_RANGE fails
  * after its first extent; _drop_first drops the dirty folios without
  * writing them back, as before audit 2026-11-22 N-75 -- the control of
@@ -9328,6 +9318,16 @@ static bool cetrafs_zero_inplace_drop_first;
 cetrafs_test_param(zero_inplace_drop_first, cetrafs_zero_inplace_drop_first, bool, 0644);
 MODULE_PARM_DESC(zero_inplace_drop_first, "TEST ONLY: in-place zeroing drops dirty folios without writing them back");
 
+/*
+ * The zeroing half of cetrafs_zero_range_inplace(), for a caller that
+ * holds what it takes -- inode_lock, the direct-I/O drain,
+ * invalidate_lock exclusively -- and has passed the write gate: written
+ * blocks of the range zeroed by the device, preallocated ones and holes
+ * left (they read as zeros), the partial edge blocks zeroed through the
+ * page cache. The extent map is not touched and no block is freed.
+ * Also a punch's answer while a peer has the file open
+ * (cetrafs_fallocate()).
+ */
 static long cetrafs_zero_inplace_held(struct inode *inode, loff_t offset, loff_t len, cetrafs_inode_t *raw,
                                       bool *out_mapped)
 {
@@ -10787,9 +10787,6 @@ static int cetrafs_release(struct inode *inode, struct file *file)
     return cetrafs_lock_release(inode, file);
 }
 
-/* The defrag core lives in defrag.c (per-file relocation + the automatic
- * background worker); this file only owns the ioctl entry point, since
- * the fd-based trigger is file-ops territory. */
 /* TEST ONLY: mark this inode damaged as the defrag ioctl starts, the
  * way a read that found damage while the fd was open would have
  * (tests/kernel/defrag_damaged_refused.sh). */
@@ -10797,6 +10794,9 @@ static unsigned long long cetrafs_defrag_damage_ino;
 cetrafs_test_param(defrag_damage_ino, cetrafs_defrag_damage_ino, ullong, 0644);
 MODULE_PARM_DESC(defrag_damage_ino, "TEST ONLY: mark this inode damaged as a defrag ioctl on it starts");
 
+/* The defrag core lives in defrag.c (per-file relocation + the automatic
+ * background worker); this file only owns the ioctl entry point, since
+ * the fd-based trigger is file-ops territory. */
 static long cetrafs_defrag_ioctl(struct file *file, struct cetrafs_defrag_stats __user *uarg)
 {
     struct inode *inode = file_inode(file);

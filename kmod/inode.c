@@ -1918,18 +1918,6 @@ int cetrafs_write_raw_inode_fd_judged(struct super_block *sb, u64 ino, const cet
     return __cetrafs_write_raw_inode_fd(sb, ino, src, self, NULL, old, landed, verdict);
 }
 
-/*
- * A dead record whose number this node holds claimed and is about to
- * free: drop every block reference it still carries -- the extent root,
- * size and block count (file sector), the xattr pointer (namespace
- * sector, through the claim; *seq follows the stamp). Once the number is
- * free nothing may free those blocks again, and the record is what the
- * next evict of the same file -- a peer's stale in-core copy -- would
- * free them from: with a peer's create holding the bit at that moment it
- * found the number "still allocated" and freed them a second time.
- * Idempotent; the blocks themselves are already freed, or left to the
- * block scrub as a leak.
- */
 /* TEST ONLY: forget a dead record's tree whoever holds its claim, as
  * before audit 2026-11-15 BC-49 (tests/kernel/sweep_claim_stolen.sh). */
 static bool cetrafs_forget_tree_any_owner;
@@ -1942,6 +1930,18 @@ static unsigned int cetrafs_forget_tree_stall_ms;
 cetrafs_test_param(forget_tree_stall_ms, cetrafs_forget_tree_stall_ms, uint, 0644);
 MODULE_PARM_DESC(forget_tree_stall_ms, "TEST ONLY: forget_tree pauses this many ms after its ownership check");
 
+/*
+ * A dead record whose number this node holds claimed and is about to
+ * free: drop every block reference it still carries -- the extent root,
+ * size and block count (file sector), the xattr pointer (namespace
+ * sector, through the claim; *seq follows the stamp). Once the number is
+ * free nothing may free those blocks again, and the record is what the
+ * next evict of the same file -- a peer's stale in-core copy -- would
+ * free them from: with a peer's create holding the bit at that moment it
+ * found the number "still allocated" and freed them a second time.
+ * Idempotent; the blocks themselves are already freed, or left to the
+ * block scrub as a leak.
+ */
 int cetrafs_inode_forget_tree(struct super_block *sb, u64 ino, u64 generation, u64 *seq)
 {
     cetrafs_inode_t *raw = kmalloc(sizeof(*raw), GFP_NOFS);
@@ -2511,9 +2511,6 @@ retry:
     return inode;
 }
 
-/* CAS context for cetrafs_write_vfs_inode()'s stat publish -- see the
- * commentary at its call site. 'written' carries the image the swap
- * actually landed, for the baseline update. */
 /* TEST ONLY: stall the stat publish's merge between reading the in-core
  * size and acting on it, so a test can land a local extending write in
  * that gap. */
@@ -2538,6 +2535,9 @@ static unsigned int cetrafs_publish_take_stall_ms;
 cetrafs_test_param(publish_take_stall_ms, cetrafs_publish_take_stall_ms, uint, 0644);
 MODULE_PARM_DESC(publish_take_stall_ms, "TEST ONLY: stall a record publish before its shadow take");
 
+/* CAS context for cetrafs_write_vfs_inode()'s stat publish -- see the
+ * commentary at its call site. 'written' carries the image the swap
+ * actually landed, for the baseline update. */
 struct cetrafs_vfs_stat_cas_ctx {
     struct inode *inode;
     u64 generation;   /* in-core identity; checked against the fd echo */
@@ -2580,14 +2580,6 @@ MODULE_PARM_DESC(stat_publish_ignore_overstamp, "TEST ONLY: a stat publish forge
 
 enum { CETRAFS_FD_F_SIZE, CETRAFS_FD_F_BLOCKS, CETRAFS_FD_F_ATIME, CETRAFS_FD_F_MTIME };
 
-/*
- * The FILE-sector publish (CAS region 1). This is writeback's and
- * close's one record write, and the only path that ever persists a
- * regular file's size/blocks/times/extent-root outside truncate/defrag.
- * It cannot touch the namespace sector at all -- which is the whole
- * v0x0005 point: however stale this node's view, a peer's nlink delta,
- * lock claim or presence bit is physically out of reach.
- */
 /* TEST ONLY, the stat-publish swap's refusal (tests/kernel/cas_refuses_bad_image_mutators.sh):
  * the next publish's mutator finds its image damaged -- the first reader
  * to see it, so no earlier reader refuses it -- and the control restamps
@@ -2599,6 +2591,14 @@ static bool cetrafs_stat_mutate_skip_crc;
 cetrafs_test_param(stat_mutate_skip_crc, cetrafs_stat_mutate_skip_crc, bool, 0644);
 MODULE_PARM_DESC(stat_mutate_skip_crc, "TEST ONLY: the stat publish's mutator restamps a file sector failing its checksum");
 
+/*
+ * The FILE-sector publish (CAS region 1). This is writeback's and
+ * close's one record write, and the only path that ever persists a
+ * regular file's size/blocks/times/extent-root outside truncate/defrag.
+ * It cannot touch the namespace sector at all -- which is the whole
+ * v0x0005 point: however stale this node's view, a peer's nlink delta,
+ * lock claim or presence bit is physically out of reach.
+ */
 static int cetrafs_vfs_stat_cas_mutate(void *image, unsigned int len, void *priv)
 {
     struct cetrafs_vfs_stat_cas_ctx *ctx = priv;
@@ -2820,6 +2820,12 @@ static void cetrafs_vfs_stat_adopt(struct inode *inode, struct cetrafs_vfs_stat_
         inode_unlock(inode);
 }
 
+/* TEST ONLY: stall writeback's publish between its fresh record read and
+ * everything it does with it. */
+static unsigned int cetrafs_write_inode_read_stall_ms;
+cetrafs_test_param(write_inode_read_stall_ms, cetrafs_write_inode_read_stall_ms, uint, 0644);
+MODULE_PARM_DESC(write_inode_read_stall_ms, "TEST ONLY: widen the stat publish's read-to-adopt window");
+
 /*
  * Publish an in-core inode's FILE-domain state (and any pending hot-path
  * shadow) to its record's file sector -- the write-side counterpart to
@@ -2833,12 +2839,6 @@ static void cetrafs_vfs_stat_adopt(struct inode *inode, struct cetrafs_vfs_stat_
  * sector CAS; nlink by the namespace operations; in-core copies of those
  * are ADOPTED from the fresh read below so a stale local view re-syncs.
  */
-/* TEST ONLY: stall writeback's publish between its fresh record read and
- * everything it does with it. */
-static unsigned int cetrafs_write_inode_read_stall_ms;
-cetrafs_test_param(write_inode_read_stall_ms, cetrafs_write_inode_read_stall_ms, uint, 0644);
-MODULE_PARM_DESC(write_inode_read_stall_ms, "TEST ONLY: widen the stat publish's read-to-adopt window");
-
 int cetrafs_write_vfs_inode(struct inode *inode)
 {
     struct super_block *sb = inode->i_sb;

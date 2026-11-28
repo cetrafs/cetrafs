@@ -892,8 +892,6 @@ u64 cetrafs_ext_cache_miss_count(void)
     return (u64) atomic64_read(&cetrafs_ext_cache_misses);
 }
 
-/* The record fields the entry is keyed on -- see the struct comment for
- * why these three, and for the one mutation they cannot catch. */
 /* TEST ONLY: the key leaves out the block count -- the negative control
  * of tests/kernel/hole_cache.sh: an allocation into a remembered hole is
  * then invisible to the key, and the hole answers for the new data. */
@@ -901,6 +899,8 @@ static bool cetrafs_ext_key_no_blocks;
 cetrafs_test_param(ext_key_no_blocks, cetrafs_ext_key_no_blocks, bool, 0644);
 MODULE_PARM_DESC(ext_key_no_blocks, "TEST ONLY: the extent cache key ignores the block count");
 
+/* The record fields the entry is keyed on -- see the struct comment for
+ * why these three, and for the one mutation they cannot catch. */
 static bool cetrafs_ext_key_matches(const struct cetrafs_inode_info *ci, const cetrafs_inode_t *raw)
 {
     return ci->ext_key_seq == cetrafs_le64(raw->file_seq) && ci->ext_key_depth == cetrafs_le16(raw->eh.eh_depth) &&
@@ -1130,6 +1130,12 @@ void cetrafs_inode_ext_cache_store_hole(struct inode *inode, const cetrafs_inode
     spin_unlock(&ci->resv_lock);
 }
 
+/* TEST ONLY: make every drop a no-op, so the key is the sole guard
+ * (tests/kernel/ext_cache_punch_refill.sh). */
+static bool cetrafs_ext_cache_skip_drop;
+cetrafs_test_param(ext_cache_skip_drop, cetrafs_ext_cache_skip_drop, bool, 0644);
+MODULE_PARM_DESC(ext_cache_skip_drop, "TEST ONLY: extent-cache drops do nothing; the key alone must catch a change");
+
 /*
  * Forget it.
  *
@@ -1138,12 +1144,6 @@ void cetrafs_inode_ext_cache_store_hole(struct inode *inode, const cetrafs_inode
  * publishes, and the open-time handoff that drops the cached tree
  * blocks this entry was derived from.
  */
-/* TEST ONLY: make every drop a no-op, so the key is the sole guard
- * (tests/kernel/ext_cache_punch_refill.sh). */
-static bool cetrafs_ext_cache_skip_drop;
-cetrafs_test_param(ext_cache_skip_drop, cetrafs_ext_cache_skip_drop, bool, 0644);
-MODULE_PARM_DESC(ext_cache_skip_drop, "TEST ONLY: extent-cache drops do nothing; the key alone must catch a change");
-
 void cetrafs_inode_ext_cache_drop(struct inode *inode)
 {
     struct cetrafs_inode_info *ci = CETRAFS_I(inode);
@@ -1856,14 +1856,6 @@ void cetrafs_destroy_inode_cache(void)
     cetrafs_inode_cache = NULL;
 }
 
-/* ->alloc_inode: the constructor above already ran inode_init_once() and
- * zeroed the refcount for a freshly-created slab object; a recycled one
- * already has lock_writer_count==0 from the matching release path below
- * (an inode is never freed back to the slab while a local write-opener
- * still holds it open). lock_suspended rides on the same invariant:
- * suspending requires a local writer, and the last writer's close clears
- * it, so a recycled object can never arrive still believing it has
- * surrendered a lock. */
 /* TEST ONLY: every new inode starts from a recycled object whose reader
  * count an owing nofilelock close left at 1; and ->alloc_inode keeps the
  * counts it finds, as before audit 2026-11-14 L-F1 (the control) --
@@ -1875,6 +1867,14 @@ static bool cetrafs_alloc_keeps_counts;
 cetrafs_test_param(alloc_keeps_counts, cetrafs_alloc_keeps_counts, bool, 0644);
 MODULE_PARM_DESC(alloc_keeps_counts, "TEST ONLY: a new inode keeps a recycled object's open counts");
 
+/* ->alloc_inode: the constructor above already ran inode_init_once() and
+ * zeroed the refcount for a freshly-created slab object; a recycled one
+ * already has lock_writer_count==0 from the matching release path below
+ * (an inode is never freed back to the slab while a local write-opener
+ * still holds it open). lock_suspended rides on the same invariant:
+ * suspending requires a local writer, and the last writer's close clears
+ * it, so a recycled object can never arrive still believing it has
+ * surrendered a lock. */
 struct inode *cetrafs_alloc_vfs_inode(struct super_block *sb)
 {
     struct cetrafs_inode_info *ci = alloc_inode_sb(sb, cetrafs_inode_cache, GFP_NOFS); /* namespace locks held (N6) */
@@ -4935,6 +4935,12 @@ static int cetrafs_lock_clear_raw(struct super_block *sb, u64 ino, u64 generatio
     return ret < 0 ? ret : 0;
 }
 
+/* TEST ONLY: the heartbeat skips the deferred reader reclaims, so a test
+ * can hold a stale bit in place while it looks at the data path. */
+static bool cetrafs_reader_reclaim_hb_off;
+cetrafs_test_param(reader_reclaim_hb_off, cetrafs_reader_reclaim_hb_off, bool, 0644);
+MODULE_PARM_DESC(reader_reclaim_hb_off, "TEST ONLY: the heartbeat does not finish deferred stale-reader reclaims");
+
 /*
  * The heartbeat's half of the deferred reader reclaims (audit M-11): the
  * verdict fill found a stale peer's bit and counted it as a reader rather
@@ -4946,12 +4952,6 @@ static int cetrafs_lock_clear_raw(struct super_block *sb, u64 ino, u64 generatio
  * reference -- the queue names inode numbers, which the fill that queued
  * them re-validates.
  */
-/* TEST ONLY: the heartbeat skips the deferred reader reclaims, so a test
- * can hold a stale bit in place while it looks at the data path. */
-static bool cetrafs_reader_reclaim_hb_off;
-cetrafs_test_param(reader_reclaim_hb_off, cetrafs_reader_reclaim_hb_off, bool, 0644);
-MODULE_PARM_DESC(reader_reclaim_hb_off, "TEST ONLY: the heartbeat does not finish deferred stale-reader reclaims");
-
 void cetrafs_lock_retry_reader_reclaims(struct super_block *sb, u32 my_node_id)
 {
     u64 inos[CETRAFS_RDRECLAIM_MAX];
@@ -5221,20 +5221,6 @@ MODULE_PARM_DESC(force_foreign_opener, "TEST ONLY: nofilelock metadata reads alw
  * nobody re-reads during the untrusted window would otherwise survive
  * and be trusted again the moment the gate goes quiet.
  */
-/*
- * Finish a reconcile the freshness gate could only flag.
- *
- * Runs on the mount's cold_wq (see cetrafs_sb_queue_cold()):
- * no buffer is locked here and no folio is
- * held, which is the whole point -- cetrafs_invalidate_block() takes
- * lock_buffer() unconditionally, and doing that from the gate deadlocked
- * against a leaf the same call stack already held.
- *
- * Until this runs, the inode reads every tree block forced-fresh. That is
- * correct but it is a device round trip per read, so the window has to be
- * milliseconds, not "until someone reopens the file" -- a running VM never
- * reopens its disk.
- */
 /* TEST ONLY: hold the reconcile open, before it drops the tree and again
  * before it settles, so a mark can be driven into each window
  * (tests/kernel/cold_mark_during_reconcile.sh). */
@@ -5254,6 +5240,20 @@ static bool cetrafs_cold_size_park_capped;
 cetrafs_test_param(cold_size_park_capped, cetrafs_cold_size_park_capped, bool, 0644);
 MODULE_PARM_DESC(cold_size_park_capped, "TEST ONLY: a contended cold size apply is given up after the park's cap");
 
+/*
+ * Finish a reconcile the freshness gate could only flag.
+ *
+ * Runs on the mount's cold_wq (see cetrafs_sb_queue_cold()):
+ * no buffer is locked here and no folio is
+ * held, which is the whole point -- cetrafs_invalidate_block() takes
+ * lock_buffer() unconditionally, and doing that from the gate deadlocked
+ * against a leaf the same call stack already held.
+ *
+ * Until this runs, the inode reads every tree block forced-fresh. That is
+ * correct but it is a device round trip per read, so the window has to be
+ * milliseconds, not "until someone reopens the file" -- a running VM never
+ * reopens its disk.
+ */
 static void cetrafs_inode_cold_work(struct work_struct *w)
 {
     struct cetrafs_inode_info *ci = container_of(w, struct cetrafs_inode_info, cold_work);
@@ -6127,18 +6127,18 @@ bool cetrafs_lock_identity_cache_trusted(struct inode *inode)
  * cetrafs_lock_open()'s own reclaim posture: nothing is actually using the
  * file in that case, so there's nothing left to protect.
  */
-/* Clear the on-disk lock we hold -- shared by the ordinary last-writer
- * close and defrag_end below. Stats are not stamped here: they publish
- * through the file-sector CAS (v0x0005). One atomic compare-and-swap: it only
- * clears a record that still shows OUR exclusive claim, so a lock that
- * was meanwhile reclaimed from us (stale-peer steal) is left alone
- * instead of being blindly stomped. Caller holds ci->lock_mutex. */
 /* TEST ONLY: fail the next lock clear, as a CAS the device refused
  * would (tests/kernel/flock_clear_fails.sh). */
 static bool cetrafs_flock_clear_fail_once;
 cetrafs_test_param(flock_clear_fail_once, cetrafs_flock_clear_fail_once, bool, 0644);
 MODULE_PARM_DESC(flock_clear_fail_once, "TEST ONLY: fail the next on-disk lock clear with -EIO");
 
+/* Clear the on-disk lock we hold -- shared by the ordinary last-writer
+ * close and defrag_end below. Stats are not stamped here: they publish
+ * through the file-sector CAS (v0x0005). One atomic compare-and-swap: it only
+ * clears a record that still shows OUR exclusive claim, so a lock that
+ * was meanwhile reclaimed from us (stale-peer steal) is left alone
+ * instead of being blindly stomped. Caller holds ci->lock_mutex. */
 static int cetrafs_lock_clear_on_disk(struct inode *inode)
 {
     struct super_block *sb = inode->i_sb;
@@ -6228,18 +6228,18 @@ static int cetrafs_lock_presence_get(struct inode *inode)
     return ret;
 }
 
-/*
- * Mark (or unmark) this node's presence bit as a suspended WRITER in
- * suspended_writer_nodes. The access rule tells a handoff's source from
- * a reader by it: the destination may claim past the first, never past
- * the second. Caller holds lock_mutex; the presence bit is already set.
- */
 /* TEST ONLY, one-shot: the next clear of this node's suspended-writer
  * mark fails (tests/kernel/suspend_mark_retry.sh). */
 static bool cetrafs_suspend_unmark_fail_once;
 cetrafs_test_param(suspend_unmark_fail_once, cetrafs_suspend_unmark_fail_once, bool, 0644);
 MODULE_PARM_DESC(suspend_unmark_fail_once, "TEST ONLY: fail the next clear of the suspended-writer mark");
 
+/*
+ * Mark (or unmark) this node's presence bit as a suspended WRITER in
+ * suspended_writer_nodes. The access rule tells a handoff's source from
+ * a reader by it: the destination may claim past the first, never past
+ * the second. Caller holds lock_mutex; the presence bit is already set.
+ */
 static int cetrafs_lock_suspend_mark(struct inode *inode, bool set)
 {
     struct super_block *sb = inode->i_sb;

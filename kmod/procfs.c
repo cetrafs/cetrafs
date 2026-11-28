@@ -623,6 +623,12 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     return 0;
 }
 
+/* TEST ONLY: open info with seq_file's default buffer, as before -- the
+ * control of tests/kernel/procfs_info_one_run.sh. */
+static bool cetrafs_proc_info_unsized;
+cetrafs_test_param(proc_info_unsized, cetrafs_proc_info_unsized, bool, 0644);
+MODULE_PARM_DESC(proc_info_unsized, "TEST ONLY: info is opened with the default seq_file buffer (re-run on overflow)");
+
 /*
  * The buffer sized for the whole file up front: seq_file runs ->show
  * again with a doubled buffer each time it overflows, and info is ~9 KiB
@@ -632,12 +638,6 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
  * Group line, the fixed part well under 16 KiB; a guess too small only
  * costs the old retry.
  */
-/* TEST ONLY: open info with seq_file's default buffer, as before -- the
- * control of tests/kernel/procfs_info_one_run.sh. */
-static bool cetrafs_proc_info_unsized;
-cetrafs_test_param(proc_info_unsized, cetrafs_proc_info_unsized, bool, 0644);
-MODULE_PARM_DESC(proc_info_unsized, "TEST ONLY: info is opened with the default seq_file buffer (re-run on overflow)");
-
 static int cetrafs_proc_info_open(struct inode *inode, struct file *file)
 {
     struct super_block *sb = pde_data(inode);

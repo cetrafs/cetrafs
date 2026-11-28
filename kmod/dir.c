@@ -689,15 +689,6 @@ struct cetrafs_dir_extents {
     u32 entries;
 };
 
-/*
- * Every extent a directory names must lie in the data area before any of
- * its blocks is read or rewritten (rule 19). The regular-file path has
- * always asked (cetrafs_lba_run_is_data() at get_block); directories
- * only asked it of their depth-1 leaf address. The dirent tail check
- * would refuse a global-table block in practice, but that is a checksum
- * standing in for an address check -- and a dirent block's image copied
- * anywhere still carries a valid one. Arithmetic only, no I/O.
- */
 /* TEST ONLY: an unlink decrements a directory's size with no floor, as
  * before audit 2026-11-14 N4 -- the control of tests/kernel/dir_size_floor.sh. */
 static bool cetrafs_dir_size_no_floor;
@@ -729,6 +720,15 @@ static bool cetrafs_dir_grow_blank_unchecked;
 cetrafs_test_param(dir_grow_blank_unchecked, cetrafs_dir_grow_blank_unchecked, bool, 0644);
 MODULE_PARM_DESC(dir_grow_blank_unchecked, "TEST ONLY: directory growth writes into its new block unchecked");
 
+/*
+ * Every extent a directory names must lie in the data area before any of
+ * its blocks is read or rewritten (rule 19). The regular-file path has
+ * always asked (cetrafs_lba_run_is_data() at get_block); directories
+ * only asked it of their depth-1 leaf address. The dirent tail check
+ * would refuse a global-table block in practice, but that is a checksum
+ * standing in for an address check -- and a dirent block's image copied
+ * anywhere still carries a valid one. Arithmetic only, no I/O.
+ */
 static int cetrafs_dir_extents_addr_ok(struct inode *dir, const struct cetrafs_dir_extents *de)
 {
     u64 total = 0;
@@ -1653,15 +1653,6 @@ static bool cetrafs_remove_expect_off;
 cetrafs_test_param(remove_expect_off, cetrafs_remove_expect_off, bool, 0644);
 MODULE_PARM_DESC(remove_expect_off, "TEST ONLY: a dirent remove does not check it names the locked inode");
 
-/*
- * Whether the removed entry was a directory -- which moves the parent's
- * nlink -- is the locked inode's mode, not the entry's file_type byte.
- * The byte is a hint nothing verifies (a CRC restamped over damage passes
- * every check), and a regular file's entry claiming DIR took one off the
- * parent's count; a rename-over zeroed a hardlinked file's nlink by it,
- * and its other names then named a file evict freed (audit 2026-11-22,
- * N-50). A byte that disagrees is damage, said and counted.
- */
 /* TEST ONLY: a directory's nlink is decremented with no floor at 2, as
  * before (tests/kernel/dirent_type_not_trusted.sh, 3). */
 static bool cetrafs_dir_nlink_no_floor;
@@ -1671,6 +1662,15 @@ static bool cetrafs_nlink_trust_dirent_type;
 cetrafs_test_param(nlink_trust_dirent_type, cetrafs_nlink_trust_dirent_type, bool, 0644);
 MODULE_PARM_DESC(nlink_trust_dirent_type, "TEST ONLY: nlink decisions follow the dirent's file_type, as before N-50");
 
+/*
+ * Whether the removed entry was a directory -- which moves the parent's
+ * nlink -- is the locked inode's mode, not the entry's file_type byte.
+ * The byte is a hint nothing verifies (a CRC restamped over damage passes
+ * every check), and a regular file's entry claiming DIR took one off the
+ * parent's count; a rename-over zeroed a hardlinked file's nlink by it,
+ * and its other names then named a file evict freed (audit 2026-11-22,
+ * N-50). A byte that disagrees is damage, said and counted.
+ */
 static bool cetrafs_dir_entry_is_dir(struct super_block *sb, u64 dir_ino, u64 ino, u8 file_type, umode_t mode)
 {
     bool is_dir = S_ISDIR(mode);
@@ -2695,6 +2695,13 @@ static void cetrafs_new_inode_take_born_lock(struct inode *inode, const cetrafs_
         cetrafs_inode_ns_adopt(inode);
 }
 
+/* TEST ONLY: hold a create between its record and its name, so a suite
+ * can copy the device as a crash there leaves it
+ * (tests/kernel/create_stopped_unnamed.sh). */
+static unsigned int cetrafs_create_name_stall_ms;
+cetrafs_test_param(create_name_stall_ms, cetrafs_create_name_stall_ms, uint, 0644);
+MODULE_PARM_DESC(create_name_stall_ms, "TEST ONLY: pause a create between its record write and its name");
+
 /*
  * Shared tail of create/mkdir/symlink: everything between "the child's
  * record is on disk" and "the name exists". The order is the point.
@@ -2716,13 +2723,6 @@ static void cetrafs_new_inode_take_born_lock(struct inode *inode, const cetrafs_
  * alone (cetrafs_new_inode_discard() above), the parent is untouched,
  * and there is no dirent to remove.
  */
-/* TEST ONLY: hold a create between its record and its name, so a suite
- * can copy the device as a crash there leaves it
- * (tests/kernel/create_stopped_unnamed.sh). */
-static unsigned int cetrafs_create_name_stall_ms;
-cetrafs_test_param(create_name_stall_ms, cetrafs_create_name_stall_ms, uint, 0644);
-MODULE_PARM_DESC(create_name_stall_ms, "TEST ONLY: pause a create between its record write and its name");
-
 static int cetrafs_create_publish(struct inode *dir, struct dentry *dentry, struct inode *inode)
 {
     int ret = cetrafs_init_security(inode, dir, &dentry->d_name);
@@ -3132,7 +3132,6 @@ struct cetrafs_ns_window {
  * operation stopped holding -- but in batches, so a volume costs its blocks
  * in round trips of CETRAFS_NS_WALK_BATCH, not one per inode.
  */
-/* 'inos' must be ascending and without repeats when n > 8. */
 /* TEST ONLY: the recount trusts the cached inode bitmap (B-22's control). */
 static bool cetrafs_ns_count_cached_bmap;
 cetrafs_test_param(ns_count_cached_bmap, cetrafs_ns_count_cached_bmap, bool, 0644);
@@ -3143,6 +3142,7 @@ static bool cetrafs_ns_count_half_born_unknown;
 cetrafs_test_param(ns_count_half_born_unknown, cetrafs_ns_count_half_born_unknown, bool, 0644);
 MODULE_PARM_DESC(ns_count_half_born_unknown, "TEST ONLY: the namespace recount fails on a half-born record");
 
+/* 'inos' must be ascending and without repeats when n > 8. */
 int cetrafs_ns_count_names(struct super_block *sb, const u64 *inos, u32 n, u32 *counts)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
@@ -3294,6 +3294,12 @@ u64 cetrafs_ns_recounts_count(void)
     return (u64) atomic64_read(&cetrafs_ns_recounts);
 }
 
+/* TEST ONLY: the next N recounts fail as if out of memory, whoever calls
+ * them (tests/kernel/ns_recount_fail_retry.sh). */
+static unsigned int cetrafs_nslock_recount_fail;
+cetrafs_test_param(nslock_recount_fail, cetrafs_nslock_recount_fail, uint, 0644);
+MODULE_PARM_DESC(nslock_recount_fail, "TEST ONLY: fail the next N namespace recounts with -ENOMEM");
+
 /*
  * Recount an inode whose namespace lock was taken over from a holder
  * that stopped inside an operation.
@@ -3338,12 +3344,6 @@ u64 cetrafs_ns_recounts_count(void)
  * its own blocks is damaged, -EAGAIN when a block lies past a grow this
  * node has not caught up with, anything else for what may pass.
  */
-/* TEST ONLY: the next N recounts fail as if out of memory, whoever calls
- * them (tests/kernel/ns_recount_fail_retry.sh). */
-static unsigned int cetrafs_nslock_recount_fail;
-cetrafs_test_param(nslock_recount_fail, cetrafs_nslock_recount_fail, uint, 0644);
-MODULE_PARM_DESC(nslock_recount_fail, "TEST ONLY: fail the next N namespace recounts with -ENOMEM");
-
 int cetrafs_ns_reconcile(struct super_block *sb, u64 ino, u64 generation, struct inode *self)
 {
     return cetrafs_ns_reconcile_counted(sb, ino, generation, self, NULL);
@@ -5026,13 +5026,6 @@ static int cetrafs_rename(struct mnt_idmap *idmap,
     return ret;
 }
 
-/*
- * Hardlink: add a dirent in 'dir' pointing at the existing inode behind
- * 'old_dentry', before touching its nlink (so a failure there leaves
- * everything as it was). Directories can't be hardlinked (-EPERM),
- * matching POSIX and how this filesystem has no way to represent a
- * directory with multiple parents.
- */
 /* TEST ONLY: pause a link between its fresh read and its +1, where a
  * peer's links can land (tests/kernel/nlink_saturates.sh). */
 static unsigned int cetrafs_link_step_stall_ms;
@@ -5044,6 +5037,13 @@ cetrafs_test_param(link_name_fail_once, cetrafs_link_name_fail_once, bool, 0644)
 MODULE_PARM_DESC(link_name_fail_once, "TEST ONLY: the next link's name write fails with -EIO");
 MODULE_PARM_DESC(link_step_stall_ms, "TEST ONLY: pause a link between its record read and its nlink step");
 
+/*
+ * Hardlink: add a dirent in 'dir' pointing at the existing inode behind
+ * 'old_dentry', before touching its nlink (so a failure there leaves
+ * everything as it was). Directories can't be hardlinked (-EPERM),
+ * matching POSIX and how this filesystem has no way to represent a
+ * directory with multiple parents.
+ */
 static int cetrafs_link_locked(struct dentry *old_dentry, struct inode *dir, struct dentry *dentry)
 {
     struct inode *inode = d_inode(old_dentry);

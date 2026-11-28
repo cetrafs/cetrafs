@@ -196,18 +196,18 @@ int cetrafs_ns_set_unverified(struct super_block *sb, u64 ino, u64 generation, b
     return cetrafs_inode_ns_cas(sb, ino, generation, NULL, cetrafs_ns_apply_unverified, &set);
 }
 
-/*
- * The recount, with a short retry for the failures that resolve by
- * themselves: a grow this node has not caught up with (-EAGAIN: catch
- * up, then count) and an allocation (-ENOMEM: once more after a pause).
- * Anything else, or one that outlives the attempts, is returned.
- */
 /* TEST ONLY: each recount takes this long, as a large directory's does
  * (tests/kernel/nslock_settle_outside_vfs.sh). */
 static unsigned int cetrafs_nslock_recount_stall_ms;
 cetrafs_test_param(nslock_recount_stall_ms, cetrafs_nslock_recount_stall_ms, uint, 0644);
 MODULE_PARM_DESC(nslock_recount_stall_ms, "TEST ONLY: each namespace recount sleeps this many ms first");
 
+/*
+ * The recount, with a short retry for the failures that resolve by
+ * themselves: a grow this node has not caught up with (-EAGAIN: catch
+ * up, then count) and an allocation (-ENOMEM: once more after a pause).
+ * Anything else, or one that outlives the attempts, is returned.
+ */
 static int cetrafs_nslock_recount(struct super_block *sb, u64 ino, u64 generation, struct inode *self)
 {
     int attempt, ret = 0;

@@ -1666,6 +1666,12 @@ int cetrafs_free_inode_number_claimed(struct super_block *sb, u64 ino)
     return ret > 0 ? 1 : ret;
 }
 
+/* TEST ONLY: the next N evict number frees fail as a refused bitmap CAS
+ * would (tests/kernel/evict_free_keeps_claim.sh). */
+static unsigned int cetrafs_evict_number_free_fail;
+cetrafs_test_param(evict_number_free_fail, cetrafs_evict_number_free_fail, uint, 0644);
+MODULE_PARM_DESC(evict_number_free_fail, "TEST ONLY: fail the next N evict number frees with -EIO");
+
 /*
  * The bit, then the claim. 0 when this call cleared the bit.
  *
@@ -1678,12 +1684,6 @@ int cetrafs_free_inode_number_claimed(struct super_block *sb, u64 ino)
  * mount keeps it for the own-claim sweep at re-attach, which completes
  * the free the same way (cetrafs_lock_sweep_own_claims()).
  */
-/* TEST ONLY: the next N evict number frees fail as a refused bitmap CAS
- * would (tests/kernel/evict_free_keeps_claim.sh). */
-static unsigned int cetrafs_evict_number_free_fail;
-cetrafs_test_param(evict_number_free_fail, cetrafs_evict_number_free_fail, uint, 0644);
-MODULE_PARM_DESC(evict_number_free_fail, "TEST ONLY: fail the next N evict number frees with -EIO");
-
 int cetrafs_free_inode_finish(struct super_block *sb, u64 ino, u64 generation, u64 seq)
 {
     struct cetrafs_reclaim_pending p = {.ino = ino, .generation = generation, .seq = seq,
@@ -1821,6 +1821,12 @@ u64 cetrafs_bg_geom_read_count(void)
  * owner_zg) can observe the owning node's in-flight counter write torn.
  * Verify + retry with a forced-fresh re-read, same shape as every other
  * checksummed-record reader; only a persistent mismatch is -EUCLEAN. */
+/* TEST ONLY: accept any in-bounds layout, as before audit 2026-11-15
+ * BL-33 (tests/kernel/bg_layout_exact.sh). */
+static bool cetrafs_bg_layout_any;
+cetrafs_test_param(bg_layout_any, cetrafs_bg_layout_any, bool, 0644);
+MODULE_PARM_DESC(bg_layout_any, "TEST ONLY: accept a Block Group descriptor whose layout is in bounds but not the computed one");
+
 /*
  * A descriptor whose checksum passes still has to describe a Block Group
  * that can exist (rule 19). Its offsets AIM I/O: the allocator and the
@@ -1834,12 +1840,6 @@ u64 cetrafs_bg_geom_read_count(void)
  * against a computed position: a grown volume's Block Groups are not
  * contiguous (cetrafs_superblock_t.bg_data_end).
  */
-/* TEST ONLY: accept any in-bounds layout, as before audit 2026-11-15
- * BL-33 (tests/kernel/bg_layout_exact.sh). */
-static bool cetrafs_bg_layout_any;
-cetrafs_test_param(bg_layout_any, cetrafs_bg_layout_any, bool, 0644);
-MODULE_PARM_DESC(bg_layout_any, "TEST ONLY: accept a Block Group descriptor whose layout is in bounds but not the computed one");
-
 static bool cetrafs_bg_geom_sane(const cetrafs_superblock_t *raw_sb, u32 bg_id, const cetrafs_block_group_t *bg)
 {
     u64 regions = le64_to_cpu(raw_sb->bg_regions_start);
@@ -2114,6 +2114,16 @@ int cetrafs_bg_invalidate_cache(struct super_block *sb, u32 bg_id)
     return 0;
 }
 
+/* TEST ONLY: the next N adjusts find their descriptor unreadable; and
+ * the old order -- a failed read returned before the delta was accrued
+ * (tests/kernel/bg_adjust_read_fail.sh, its control). */
+static unsigned int cetrafs_bg_adjust_read_fail;
+cetrafs_test_param(bg_adjust_read_fail, cetrafs_bg_adjust_read_fail, uint, 0644);
+MODULE_PARM_DESC(bg_adjust_read_fail, "TEST ONLY: the next N free-count adjusts cannot read their descriptor");
+static bool cetrafs_bg_adjust_old_order;
+cetrafs_test_param(bg_adjust_old_order, cetrafs_bg_adjust_old_order, bool, 0644);
+MODULE_PARM_DESC(bg_adjust_old_order, "TEST ONLY: a failed descriptor read drops the delta (the old order)");
+
 /*
  * Adjust BG #bg_id's free_data_blocks by 'delta' (-1 on alloc, +1 on
  * free): ACCRUE it in memory (fs.c's per-BG delta array) and let
@@ -2155,16 +2165,6 @@ int cetrafs_bg_invalidate_cache(struct super_block *sb, u32 bg_id)
  * the operation this was called from already succeeded, matching every
  * caller (which ignore this return).
  */
-/* TEST ONLY: the next N adjusts find their descriptor unreadable; and
- * the old order -- a failed read returned before the delta was accrued
- * (tests/kernel/bg_adjust_read_fail.sh, its control). */
-static unsigned int cetrafs_bg_adjust_read_fail;
-cetrafs_test_param(bg_adjust_read_fail, cetrafs_bg_adjust_read_fail, uint, 0644);
-MODULE_PARM_DESC(bg_adjust_read_fail, "TEST ONLY: the next N free-count adjusts cannot read their descriptor");
-static bool cetrafs_bg_adjust_old_order;
-cetrafs_test_param(bg_adjust_old_order, cetrafs_bg_adjust_old_order, bool, 0644);
-MODULE_PARM_DESC(bg_adjust_old_order, "TEST ONLY: a failed descriptor read drops the delta (the old order)");
-
 static int cetrafs_bg_adjust_free_blocks(struct super_block *sb, u32 bg_id, s64 delta)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
@@ -2268,15 +2268,15 @@ u32 cetrafs_bg_image_crc(const void *image, unsigned int len)
     return ~crc;
 }
 
-/* The three descriptor mutators keep the fields they do not change and
- * stamp a fresh checksum: over an image that fails its own, that blesses
- * a tear or damage (inode.c's namespace mutator has the same refusal). */
 /* TEST ONLY: the BG descriptor mutators restamp a descriptor that fails
  * its checksum (the negative control of tests/kernel/cas_refuses_bad_image_mutators.sh). */
 static bool cetrafs_bg_cas_skip_crc;
 cetrafs_test_param(bg_cas_skip_crc, cetrafs_bg_cas_skip_crc, bool, 0644);
 MODULE_PARM_DESC(bg_cas_skip_crc, "TEST ONLY: the BG descriptor mutators do not refuse a descriptor failing its checksum");
 
+/* The three descriptor mutators keep the fields they do not change and
+ * stamp a fresh checksum: over an image that fails its own, that blesses
+ * a tear or damage (inode.c's namespace mutator has the same refusal). */
 static bool cetrafs_bg_image_ok(const void *image, unsigned int len)
 {
     const cetrafs_block_group_t *bg = image;
@@ -2386,15 +2386,6 @@ static int cetrafs_bg_count_mutate(void *image, unsigned int len, void *priv)
     return 0;
 }
 
-/*
- * Apply one accrued free-count delta to BG #bg_id's descriptor, as a
- * compare-and-swap guarded by the ownership epoch the delta was accrued
- * under (fs.c tracks it per BG; the covering ZG's claim paths seed it).
- * Called from cetrafs_flush_dirty_free_counts(). Returns 0 whether the
- * delta applied or was (loudly) dropped as stale -- both consume it --
- * and a negative errno only for real I/O trouble, where the caller
- * re-accrues the delta rather than losing it.
- */
 /* TEST ONLY: hold the copy of the free-delta CAS's seed open halfway
  * (tests/kernel/bg_seed_torn.sh), and take that copy without the buffer
  * lock as the code used to (its negative control). */
@@ -2412,6 +2403,15 @@ static unsigned int cetrafs_bg_flush_stall_ms;
 cetrafs_test_param(bg_flush_stall_ms, cetrafs_bg_flush_stall_ms, uint, 0644);
 MODULE_PARM_DESC(bg_flush_stall_ms, "TEST ONLY: one BG free-count flush pauses between taking its delta and its CAS");
 
+/*
+ * Apply one accrued free-count delta to BG #bg_id's descriptor, as a
+ * compare-and-swap guarded by the ownership epoch the delta was accrued
+ * under (fs.c tracks it per BG; the covering ZG's claim paths seed it).
+ * Called from cetrafs_flush_dirty_free_counts(). Returns 0 whether the
+ * delta applied or was (loudly) dropped as stale -- both consume it --
+ * and a negative errno only for real I/O trouble, where the caller
+ * re-accrues the delta rather than losing it.
+ */
 int cetrafs_bg_apply_free_delta(struct super_block *sb, u32 bg_id)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
@@ -2908,6 +2908,17 @@ int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferr
  * claimed run. Left dirty like every own-BG bitmap write (this node is
  * the BG's only writer; durability comes at the caller's own boundary).
  */
+/* TEST ONLY: a run claim looks the bitmap block up per bit, as before --
+ * the control of tests/kernel/run_claim_bmap_lookups.sh. */
+static bool cetrafs_run_claim_per_bit;
+cetrafs_test_param(run_claim_per_bit, cetrafs_run_claim_per_bit, bool, 0644);
+MODULE_PARM_DESC(run_claim_per_bit, "TEST ONLY: a speculative run claim looks the bitmap block up per bit");
+static atomic64_t cetrafs_run_claim_bmap_lookups = ATOMIC64_INIT(0);
+u64 cetrafs_run_claim_bmap_lookup_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_run_claim_bmap_lookups);
+}
+
 /*
  * Claim up to 'max' blocks running CONSECUTIVELY from 'start_lba',
  * stopping at the first one already taken. Returns how many were
@@ -2924,17 +2935,6 @@ int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferr
  * test-and-set the next LBAs and stop when one is taken. Cost is
  * proportional to what we actually get, not to the size of the group.
  */
-/* TEST ONLY: a run claim looks the bitmap block up per bit, as before --
- * the control of tests/kernel/run_claim_bmap_lookups.sh. */
-static bool cetrafs_run_claim_per_bit;
-cetrafs_test_param(run_claim_per_bit, cetrafs_run_claim_per_bit, bool, 0644);
-MODULE_PARM_DESC(run_claim_per_bit, "TEST ONLY: a speculative run claim looks the bitmap block up per bit");
-static atomic64_t cetrafs_run_claim_bmap_lookups = ATOMIC64_INIT(0);
-u64 cetrafs_run_claim_bmap_lookup_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_run_claim_bmap_lookups);
-}
-
 u32 cetrafs_alloc_run_after(struct super_block *sb, u32 bg_id, u64 start_lba, u32 max)
 {
     struct cetrafs_bg_geom bg;
@@ -3001,6 +3001,17 @@ int cetrafs_alloc_data_run(struct super_block *sb, u32 bg_id, u64 count, u64 *ou
     return cetrafs_alloc_data_run_resv(sb, bg_id, count, out_lba, NULL);
 }
 
+/* TEST ONLY: the defrag run is searched and claimed bit by bit, as before
+ * audit 2026-11-22 N-10 (tests/kernel/defrag_run_bmap_lookups.sh). */
+static bool cetrafs_defrag_run_per_bit;
+cetrafs_test_param(defrag_run_per_bit, cetrafs_defrag_run_per_bit, bool, 0644);
+MODULE_PARM_DESC(defrag_run_per_bit, "TEST ONLY: the defrag run allocator tests and claims one bit at a time");
+static atomic64_t cetrafs_defrag_run_bmap_lookups = ATOMIC64_INIT(0);
+u64 cetrafs_defrag_run_bmap_lookup_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_defrag_run_bmap_lookups);
+}
+
 /*
  * As above, but when 'span' is given it is PUBLISHED on the reservation
  * list inside the same alloc_mutex section that sets the bits. The two
@@ -3013,17 +3024,6 @@ int cetrafs_alloc_data_run(struct super_block *sb, u32 bg_id, u64 count, u64 *ou
  * FREE" about the finished move (2026-10-29, rule 5: a block must be
  * protected at the moment it becomes stealable).
  */
-/* TEST ONLY: the defrag run is searched and claimed bit by bit, as before
- * audit 2026-11-22 N-10 (tests/kernel/defrag_run_bmap_lookups.sh). */
-static bool cetrafs_defrag_run_per_bit;
-cetrafs_test_param(defrag_run_per_bit, cetrafs_defrag_run_per_bit, bool, 0644);
-MODULE_PARM_DESC(defrag_run_per_bit, "TEST ONLY: the defrag run allocator tests and claims one bit at a time");
-static atomic64_t cetrafs_defrag_run_bmap_lookups = ATOMIC64_INIT(0);
-u64 cetrafs_defrag_run_bmap_lookup_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_defrag_run_bmap_lookups);
-}
-
 int cetrafs_alloc_data_run_resv(struct super_block *sb, u32 bg_id, u64 count, u64 *out_lba,
                                 struct cetrafs_resv_span *span)
 {
@@ -4100,7 +4100,6 @@ bool cetrafs_lba_run_is_ours(struct super_block *sb, u64 lba, u64 count)
 
 /* resv_seq: NULL for an owner's free; the scrub passes the registry's
  * release count from before its evidence (cetrafs_sb_resv_seq()). */
-/* out_freed: the blocks this call cleared (only the direct path clears any). */
 /* TEST ONLY: a one-shot stall where the direct free lets go of
  * alloc_mutex between chunks, and the old loop that asked nothing after
  * it (tests/kernel/free_chunk_fence.sh). */
@@ -4116,6 +4115,7 @@ static bool cetrafs_free_forget_first;
 cetrafs_test_param(free_forget_first, cetrafs_free_forget_first, bool, 0644);
 MODULE_PARM_DESC(free_forget_first, "TEST ONLY: drop held-back tree edits in a freed range before validating it");
 
+/* out_freed: the blocks this call cleared (only the direct path clears any). */
 static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count, const u64 *resv_seq, const u64 *alloc_seq, u64 *out_freed, struct cetrafs_free_batch *fb)
 {
     struct cetrafs_bmap_hold fh = {0}; /* the bitmap block the loop holds */

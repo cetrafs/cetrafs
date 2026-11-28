@@ -1045,10 +1045,6 @@ static bool cetrafs_reconcile_epoch_always;
 cetrafs_test_param(reconcile_epoch_always, cetrafs_reconcile_epoch_always, bool, 0644);
 MODULE_PARM_DESC(reconcile_epoch_always, "TEST ONLY: a clean re-attach or an unowned claim still rewrites every member count");
 
-/* keep_epoch: the previous owner flushed every delta before giving the
- * Zone Group up (a clean departure, or a release), so no late delta can
- * arrive: a member whose count matches its bitmap keeps its epoch and is
- * not rewritten. Otherwise every member's epoch moves (P3). */
 /* TEST ONLY: the recount of Block Group (this - 1) fails once with -EIO
  * (tests/kernel/zg_reconcile_member_fails.sh). 0 = off. */
 static unsigned int cetrafs_reconcile_fail_bg;
@@ -1061,6 +1057,10 @@ static bool cetrafs_reconcile_stop_on_fail;
 cetrafs_test_param(reconcile_stop_on_fail, cetrafs_reconcile_stop_on_fail, bool, 0644);
 MODULE_PARM_DESC(reconcile_stop_on_fail, "TEST ONLY: a Zone Group recount returns at its first failed member");
 
+/* keep_epoch: the previous owner flushed every delta before giving the
+ * Zone Group up (a clean departure, or a release), so no late delta can
+ * arrive: a member whose count matches its bitmap keeps its epoch and is
+ * not rewritten. Otherwise every member's epoch moves (P3). */
 static int cetrafs_zg_reconcile_free_counts(struct super_block *sb, u32 zg_id, bool keep_epoch)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
@@ -4087,6 +4087,12 @@ u64 cetrafs_alloc_adopt_skip_count(void)
     return (u64) atomic64_read(&cetrafs_alloc_adopt_skips);
 }
 
+/* TEST ONLY: a workqueue allocator waits for an adoption too, as before
+ * audit 2026-11-15 BM-40 (tests/kernel/alloc_pool_before_adopt.sh). */
+static bool cetrafs_alloc_adopt_worker_waits;
+cetrafs_test_param(alloc_adopt_worker_waits, cetrafs_alloc_adopt_worker_waits, bool, 0644);
+MODULE_PARM_DESC(alloc_adopt_worker_waits, "TEST ONLY: a workqueue allocator waits for a Zone Group adoption");
+
 /*
  * Wait for the heartbeat to take over a dead owner's Zone Group for this
  * allocation (cetrafs_sb_zg_adopt_wait()). 0: look again; nonzero: stop
@@ -4096,12 +4102,6 @@ u64 cetrafs_alloc_adopt_skip_count(void)
  * with nothing able to end it (audit 2026-11-15 BM-40). It looks no
  * further, as when the wait finds nothing.
  */
-/* TEST ONLY: a workqueue allocator waits for an adoption too, as before
- * audit 2026-11-15 BM-40 (tests/kernel/alloc_pool_before_adopt.sh). */
-static bool cetrafs_alloc_adopt_worker_waits;
-cetrafs_test_param(alloc_adopt_worker_waits, cetrafs_alloc_adopt_worker_waits, bool, 0644);
-MODULE_PARM_DESC(alloc_adopt_worker_waits, "TEST ONLY: a workqueue allocator waits for a Zone Group adoption");
-
 static int cetrafs_alloc_adopt_wait(struct super_block *sb, u32 zg)
 {
     if ((current->flags & (PF_WQ_WORKER | PF_KTHREAD)) && !READ_ONCE(cetrafs_alloc_adopt_worker_waits)) {
