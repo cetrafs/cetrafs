@@ -2762,6 +2762,14 @@ static int cetrafs_vfs_stat_cas_mutate(void *image, unsigned int len, void *priv
         /* The blocks the root counts are the peer's. */
         ctx->ours[CETRAFS_FD_F_BLOCKS] = (u64) inode->i_blocks;
         ctx->merged[CETRAFS_FD_F_BLOCKS] = cetrafs_le64(rec.blocks);
+    } else if (ctx->defer_root) {
+        /* The device's root stays, so its count stays with it: ours
+         * counts tree blocks still held back, which the kept root does
+         * not reach -- a crash here left a count ahead of the tree.
+         * Not adopted either: the publish that carries the root carries
+         * ours (N-298). */
+        ctx->ours[CETRAFS_FD_F_BLOCKS] = (u64) inode->i_blocks;
+        ctx->merged[CETRAFS_FD_F_BLOCKS] = (u64) inode->i_blocks;
     } else {
         CETRAFS_FD_MERGE64(CETRAFS_FD_F_BLOCKS, blocks, inode->i_blocks, false);
     }
@@ -2776,7 +2784,7 @@ static int cetrafs_vfs_stat_cas_mutate(void *image, unsigned int len, void *priv
     if (ctx->have_shadow && !ctx->root_superseded) {
         if (cetrafs_le64(ctx->shadow->size) > cetrafs_le64(rec.size))
             rec.size = ctx->shadow->size;
-        if (cetrafs_le64(ctx->shadow->blocks) > cetrafs_le64(rec.blocks))
+        if (!ctx->defer_root && cetrafs_le64(ctx->shadow->blocks) > cetrafs_le64(rec.blocks))
             rec.blocks = ctx->shadow->blocks;
     }
 
