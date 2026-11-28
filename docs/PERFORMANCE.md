@@ -741,7 +741,13 @@ against a budget of about 0.5 us.
 
 **Rule:** a new knob on the per-block path is a plain
 `READ_ONCE(var)` test, never a function call, a lock or a shared
-cache line written per block.
+cache line written per block. A one-shot knob is taken with
+`cetrafs_test_take()`, which loads first and writes only when set; a
+bare `xchg()` wrote the cache line on every call, and 124 knobs did,
+two of them on every tree append and every conversion of preallocated
+blocks. `tests/image/source_invariants.sh` refuses a bare `xchg()` of a
+knob. The measurement above covers the two hottest plain-load knobs, not
+the bare `xchg()` the rule now forbids.
 
 ## Measured baseline
 
