@@ -8843,10 +8843,20 @@ static int cetrafs_falloc_map_build(struct inode *inode, const cetrafs_inode_t *
     ret = cetrafs_inode_extents_get(inode, raw, &ex);
     if (ret)
         return ret;
-    m->v = kvmalloc_array(ex.entries ? ex.entries : 1, sizeof(*m->v), GFP_NOFS);
-    if (!m->v) {
-        cetrafs_inode_extents_put(&ex);
-        return -ENOMEM;
+    if (ex.heap) {
+        /* An external tree's flattened copy is ours already: keep the
+         * mapped entries in it, filtered in place (k never passes i, so
+         * the entries still to be read are not overwritten). A second
+         * array of every extent in the file was the same size again --
+         * two of them near the format's ceiling (audit N-222). */
+        m->v = ex.heap;
+        ex.heap = NULL;
+    } else {
+        m->v = kvmalloc_array(ex.entries ? ex.entries : 1, sizeof(*m->v), GFP_NOFS);
+        if (!m->v) {
+            cetrafs_inode_extents_put(&ex);
+            return -ENOMEM;
+        }
     }
     for (i = 0; i < ex.entries; i++) {
         const cetrafs_extent_t *e = &ex.arr[i];
