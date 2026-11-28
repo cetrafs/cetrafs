@@ -1980,6 +1980,11 @@ walked:
             /* The descriptor verified; the region it names must too, or
              * the grow publishes groups nobody initialised. */
             rc = READ_ONCE(cetrafs_grow_hdr_check_off) ? 0 : cetrafs_grow_check_bg_header(sb, b, bstart, blen);
+            /* One read per group, and a grow can add a million: longer
+             * than a watch window, with growfs's own renewals unable to
+             * run until this returns. */
+            if (!rc)
+                rc = cetrafs_grow_claim_renew(sb, gp, true);
             if (rc)
                 goto out;
             gp->shard_credit[b % gp->nshards] += t;
@@ -3081,6 +3086,7 @@ int cetrafs_sb_layout_grow(struct super_block *sb, const cetrafs_superblock_t *n
     plan.cur = &cur->raw;
     plan.nw = nw;
     plan.claim = claim;
+    plan.claim_renewed = jiffies;
     plan.old_count = cur->bg_count;
     plan.new_count = le32_to_cpu(nw->block_group_count);
     plan.nshards = cetrafs_sb_zg_first_count(nw); /* cetrafs_sb_zg_shard(): b % nshards */

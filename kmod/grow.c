@@ -119,6 +119,13 @@ static int cetrafs_grow_link_mutate(void *image, unsigned int len, void *priv)
  * durable header is also the witness for the bitmap.
  * tests/kernel/grow_live_bg_header.sh.
  */
+/* TEST ONLY: every header check of a live grow's walk sleeps this long,
+ * so a small grow's walk lasts as long as a large one's on a slow LUN
+ * (tests/kernel/grow_claim_renewed.sh). */
+static unsigned int cetrafs_grow_walk_stall_ms;
+cetrafs_test_param(grow_walk_stall_ms, cetrafs_grow_walk_stall_ms, uint, 0644);
+MODULE_PARM_DESC(grow_walk_stall_ms, "TEST ONLY: sleep this long in each Block Group header check of a live grow");
+
 int cetrafs_grow_check_bg_header(struct super_block *sb, u32 bg_id, u64 start, u64 len)
 {
     static const u8 zero[8] = {0};
@@ -132,6 +139,8 @@ int cetrafs_grow_check_bg_header(struct super_block *sb, u32 bg_id, u64 start, u
 
     BUILD_BUG_ON(sizeof(zero) != clen);
     BUILD_BUG_ON(sizeof(cetrafs_bg_header_t) != CETRAFS_BLOCK_SIZE);
+    if (unlikely(READ_ONCE(cetrafs_grow_walk_stall_ms)))
+        msleep(min_t(unsigned int, READ_ONCE(cetrafs_grow_walk_stall_ms), 1000)); /* test-only */
 
     bh = cetrafs_bread_uncached(sb, start);
     if (!bh)
@@ -330,7 +339,7 @@ static int cetrafs_grow_link(struct super_block *sb, const struct cetrafs_grow_p
     return rc;
 }
 
-int cetrafs_grow_commit(struct super_block *sb, const struct cetrafs_grow_plan *plan)
+int cetrafs_grow_commit(struct super_block *sb, struct cetrafs_grow_plan *plan)
 {
     struct cetrafs_grow_sb_ctx sctx = {.cur = plan->cur, .nw = plan->nw};
     unsigned int stop = xchg(&cetrafs_grow_stop_after, 0);
@@ -347,7 +356,15 @@ int cetrafs_grow_commit(struct super_block *sb, const struct cetrafs_grow_plan *
      * shard z is reached through any Block Group id with that
      * remainder -- z itself. 'published' is the superblock this node
      * refreshed to under the claim, which only a grow moves. */
+    rc = cetrafs_grow_claim_renew(sb, plan, false);
+    if (rc)
+        return rc;
     for (z = 0; z < plan->nshards; z++) {
+        rc = cetrafs_grow_claim_renew(sb, plan, true);
+        if (rc) {
+            cetrafs_grow_uncredit(sb, plan, id);
+            return rc;
+        }
         rc = cetrafs_zg_pool_grow_credit(sb, z, published, gen, id, plan->shard_credit[z], &took);
         if (rc) {
             pr_err("grow: crediting pool shard %u failed (%d) -- nothing published\n", z, rc);
@@ -364,7 +381,14 @@ int cetrafs_grow_commit(struct super_block *sb, const struct cetrafs_grow_plan *
     }
 
     /* 2. The links, on a table's second or later grow: the Block Group
-     * table's, then the inode table's if the grow adds inodes. */
+     * table's, then the inode table's if the grow adds inodes. A link
+     * overwrites whatever next the tail has, which is safe only under
+     * the claim -- renewed first, like every write here. */
+    rc = cetrafs_grow_claim_renew(sb, plan, false);
+    if (rc) {
+        cetrafs_grow_uncredit(sb, plan, id);
+        return rc;
+    }
     rc = cetrafs_grow_link(sb, plan, id, plan->tail_lba, CETRAFS_BGSEG_MAGIC, plan->old_count, plan->new_seg_lba);
     if (!rc && plan->new_iseg_lba)
         rc = cetrafs_grow_link(sb, plan, id, plan->tail_ilba, CETRAFS_INOSEG_MAGIC, plan->old_inodes,
@@ -393,7 +417,7 @@ int cetrafs_grow_commit(struct super_block *sb, const struct cetrafs_grow_plan *
         msleep(ms); /* test-only; see the parameter */
     }
     if (plan->claim && !READ_ONCE(cetrafs_grow_publish_recheck_off)) {
-        rc = cetrafs_grow_claim_held(sb, plan->claim);
+        rc = cetrafs_grow_claim_renew(sb, plan, false);
         if (rc) {
             pr_err("grow: the growfs claim was lost before the publish (%d) -- nothing published\n", rc);
             /* Definitely not published, as a refused publish below: the
@@ -515,6 +539,54 @@ int cetrafs_grow_claim_held(struct super_block *sb, const cetrafs_grow_arg_t *ar
         rc = cetrafs_grow_claim_owned(sb, le32_to_cpu(arg->claim_row), arg->claim_nonce);
     if (rc == -EBUSY)
         pr_err("grow: no growfs claim of this caller is on the volume -- refusing to publish\n");
+    return rc;
+}
+
+/* TEST ONLY: the commit and the walk only CHECK the claim, as before
+ * audit 2026-11-22 N-124 -- tests/kernel/grow_claim_renewed.sh's control:
+ * the claim's hb_seq stands still for as long as the ioctl runs. */
+static bool cetrafs_grow_claim_renew_off;
+cetrafs_test_param(grow_claim_renew_off, cetrafs_grow_claim_renew_off, bool, 0644);
+MODULE_PARM_DESC(grow_claim_renew_off, "TEST ONLY: a live grow checks its growfs claim instead of renewing it");
+
+/*
+ * Renew the caller's growfs claim before a write made under it (audit
+ * 2026-11-22 N-124). growfs renews its claim on a SIGALRM timer, and the
+ * handler cannot run while growfs is inside CETRAFS_IOC_GROW: for as long
+ * as the ioctl runs the claim's hb_seq stands still, and a watcher (a
+ * second growfs, an fsck -r, a mount gate) calls it dead after one watch
+ * window and reaps it. The walk reads one header per new Block Group, so
+ * a large grow outlasts that window, and the credits, the links and the
+ * publish then ran under a claim another grower might hold -- a link
+ * overwritten under the other's publish, or the other's credit taken back
+ * as a dead grow's. A check, as before, only narrowed that to the time
+ * between the check and the write.
+ *
+ * Renewing is one swap over the claim's row that requires it still to be
+ * ours, so a renewal that lands both proves the claim and restarts every
+ * watcher's window; each write here then follows it by far less than one.
+ * 'due_only': renew only once CETRAFS_REPAIR_RENEW_SECS have passed since
+ * the last one -- the cadence growfs's timer keeps (the loops call it per
+ * item). 0, or -EBUSY when the claim is not ours, or the swap's error.
+ */
+int cetrafs_grow_claim_renew(struct super_block *sb, struct cetrafs_grow_plan *plan, bool due_only)
+{
+    const cetrafs_grow_arg_t *arg = plan->claim;
+    int rc;
+
+    if (!arg)
+        return 0;
+    if (due_only && time_before(jiffies, plan->claim_renewed + CETRAFS_REPAIR_RENEW_SECS * HZ))
+        return 0;
+    if (READ_ONCE(cetrafs_grow_claim_any) || READ_ONCE(cetrafs_grow_claim_renew_off))
+        return due_only ? 0 : cetrafs_grow_claim_held(sb, arg);
+    rc = cetrafs_node_repair_claim_renew(sb, le32_to_cpu(arg->claim_row), arg->claim_nonce, "growfs");
+    if (rc == -EBUSY)
+        pr_err("grow: the growfs claim of this caller is no longer on the volume -- nothing more is written\n");
+    else if (rc)
+        pr_err("grow: renewing the growfs claim failed (%d) -- nothing more is written\n", rc);
+    else
+        plan->claim_renewed = jiffies;
     return rc;
 }
 

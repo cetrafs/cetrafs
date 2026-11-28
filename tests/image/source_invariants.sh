@@ -1721,6 +1721,7 @@ node.c:cetrafs_node_fence_mutate informational-fenced_at
 node.c:cetrafs_node_reattach_mutate informational-last_seen
 node.c:cetrafs_node_renew_mutate informational-last_seen
 node.c:cetrafs_node_test_beat_mutate informational-last_seen
+node.c:cetrafs_node_repair_renew_mutate informational-last_seen
 node.c:cetrafs_node_report_clock_skew log
 zonegroup.c:cetrafs_zg_log_foreign_free_leak log
 scrub.c:cetrafs_scrub_cycle procfs-timestamp
@@ -2652,6 +2653,7 @@ cetrafs_journal_dead_refs final:test-injection-scrub_dead_journal_whole
 cetrafs_journal_retire_row_ok final:an-operator-retirement-of-a-row-that-is-not-stale-refused
 cetrafs_journal_retire_node final:another-node-holds-the-replay-claim-on-the-area
 cetrafs_node_declare_dead final:an-operator-declaration-of-a-row-seen-beating-refused
+cetrafs_node_repair_claim_renew final:the-row-is-not-the-callers-claim-the-grow-writes-nothing-more
 cetrafs_bg_release_bitmap_ready below:not-released-the-heartbeat-tries-later
 cetrafs_journal_settle_range below:a-live-entry-or-a-batch-in-progress-the-group-is-kept-for-a-later-pass
 cetrafs_bg_release_one below:kept-for-a-later-pass

@@ -1765,6 +1765,58 @@ static void cetrafs_repair_tick(int sig)
     errno = saved;
 }
 
+/* Our claim's hb_seq as the device has it; 0 when the row cannot be read
+ * or is not our claim any more. */
+static inline uint64_t cetrafs_repair_claim_seq(int fd, const cetrafs_superblock_t *sb, uint32_t row)
+{
+    unsigned char blk[CETRAFS_BLOCK_SIZE];
+    cetrafs_node_entry_t ne;
+
+    cetrafs_row_drop_cache(fd, sb, row);
+    if (cetrafs_pread_device(fd, blk, sizeof(blk), cetrafs_node_row_off(sb, row)) != (ssize_t) sizeof(blk))
+        return 0;
+    memcpy(&ne, blk, sizeof(ne));
+    if (cetrafs_le32(ne.state) != CETRAFS_NODE_STATE_REPAIR ||
+        memcmp(ne.node_uuid, cetrafs_repair_nonce, sizeof(cetrafs_repair_nonce)))
+        return 0;
+    return cetrafs_le64(ne.hb_seq);
+}
+
+/*
+ * Around a call into the kernel that renews our claim on our behalf
+ * (CETRAFS_IOC_GROW, kmod/grow.c's cetrafs_grow_claim_renew()). The timer
+ * cannot renew while we are inside the call, so the lease read as lapsed
+ * when it returned -- and a live grow longer than the lease reported
+ * failure after it had published. Begin: hold the timer off and note
+ * hb_seq. End: if hb_seq moved, the kernel renewed the claim during the
+ * call (each of its renewals a swap requiring the row to be ours), so
+ * watchers saw it live; a renewal of our own then restarts our lease and
+ * the timer resumes. If it did not move (a kernel that does not renew)
+ * and the call outlasted the lease, the lease has lapsed as before. The
+ * write gate decides either way.
+ */
+static inline uint64_t cetrafs_repair_kernel_call_begin(int fd, const cetrafs_superblock_t *sb, uint32_t row,
+                                                        sigset_t *old)
+{
+    sigset_t alrm;
+
+    sigemptyset(&alrm);
+    sigaddset(&alrm, SIGALRM);
+    sigprocmask(SIG_BLOCK, &alrm, old);
+    return cetrafs_repair_claim_seq(fd, sb, row);
+}
+
+static inline void cetrafs_repair_kernel_call_end(int fd, const cetrafs_superblock_t *sb, uint32_t row, uint64_t seq0,
+                                                  const sigset_t *old)
+{
+    uint64_t seq1 = cetrafs_repair_claim_seq(fd, sb, row);
+    long t0 = cetrafs_mono_secs();
+
+    if (!cetrafs_repair_lost && seq0 && seq1 > seq0 && __cetrafs_repair_renew(fd, sb, row) == 0)
+        cetrafs_renew_ok_at = t0;
+    sigprocmask(SIG_SETMASK, old, NULL);
+}
+
 static inline void cetrafs_repair_release(int fd, const cetrafs_superblock_t *sb, uint32_t row);
 
 /*

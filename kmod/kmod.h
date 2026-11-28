@@ -364,6 +364,7 @@ bool cetrafs_cluster_all_advertise(struct super_block *sb, u32 cap);
 int cetrafs_node_my_uuid(u8 out[CETRAFS_NODE_UUID_LEN]);
 int cetrafs_node_live_peer_exists(struct super_block *sb, const u8 *my_uuid, bool *out_exists);
 int cetrafs_node_repair_claim_exists(struct super_block *sb, bool *out_exists, char *out_label, size_t label_sz);
+int cetrafs_node_repair_claim_renew(struct super_block *sb, u32 row, const u8 *nonce, const char *label);
 /* The file-lock mode a LIVE peer advertises (the first mounter's choice),
  * or CETRAFS_FLOCK_MODE_UNSET if no live peer -- so a joining node inherits
  * the cluster's mode and the first mounter leads. See node.c. */
@@ -1602,11 +1603,13 @@ struct cetrafs_grow_plan {
                                       * unpublished grow's link, cleared before the publish; 0 = none */
     u32 nshards;                     /* pool shards: cetrafs_sb_zg_first_count() */
     u64 *shard_credit;               /* capacity each shard gains */
-    const cetrafs_grow_arg_t *claim; /* the caller's growfs claim, re-checked at the publish */
+    const cetrafs_grow_arg_t *claim; /* the caller's growfs claim, renewed before every write */
+    unsigned long claim_renewed;     /* jiffies of its last renewal (cetrafs_grow_claim_renew()) */
 };
 int cetrafs_sb_layout_grow(struct super_block *sb, const cetrafs_superblock_t *nw, const cetrafs_grow_arg_t *claim);
 int cetrafs_grow_claim_held(struct super_block *sb, const cetrafs_grow_arg_t *arg);
-int cetrafs_grow_commit(struct super_block *sb, const struct cetrafs_grow_plan *plan);
+int cetrafs_grow_claim_renew(struct super_block *sb, struct cetrafs_grow_plan *plan, bool due_only);
+int cetrafs_grow_commit(struct super_block *sb, struct cetrafs_grow_plan *plan);
 int cetrafs_grow_check_bg_header(struct super_block *sb, u32 bg_id, u64 start, u64 len);
 int cetrafs_grow_check_iseg_bitmap(struct super_block *sb, u64 seg_lba, u64 count);
 long cetrafs_grow_ioctl(struct file *file, const cetrafs_grow_arg_t __user *arg);

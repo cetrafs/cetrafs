@@ -2102,6 +2102,63 @@ static int cetrafs_node_reap_mutate(void *image, unsigned int len, void *priv)
     return 0;
 }
 
+struct cetrafs_node_repair_renew_ctx {
+    const u8 *nonce;
+    const char *label;
+    bool lost; /* out: the row is not that claim (a >0 mutate return is flattened) */
+};
+
+/* Renew a tool's repair claim on its behalf: only the claim with this
+ * nonce and label, and only over a row that verifies. The rest of the
+ * region -- the borrowed row kept at CETRAFS_REPAIR_SAVED_OFF -- is left
+ * exactly as it is, as the tool's own renewal leaves it. */
+static int cetrafs_node_repair_renew_mutate(void *image, unsigned int len, void *priv)
+{
+    struct cetrafs_node_repair_renew_ctx *ctx = priv;
+    cetrafs_node_entry_t ne;
+
+    (void) len;
+    memcpy(&ne, image, sizeof(ne));
+    ctx->lost = false;
+    if (cetrafs_le32(ne.state) != CETRAFS_NODE_STATE_REPAIR ||
+        strncmp(ne.label, ctx->label, sizeof(ne.label)) || memcmp(ne.node_uuid, ctx->nonce, sizeof(ne.node_uuid))) {
+        ctx->lost = true;
+        return 1; /* write nothing */
+    }
+    if (!cetrafs_node_image_ok(&ne))
+        return -EUCLEAN;
+    ne.hb_seq = cetrafs_cpu_to_le64(cetrafs_le64(ne.hb_seq) + 1);
+    ne.last_seen = cetrafs_cpu_to_le64(ktime_get_real_seconds());
+    ne.checksum = cetrafs_cpu_to_le64(cetrafs_node_crc(&ne));
+    memcpy(image, &ne, sizeof(ne));
+    return 0;
+}
+
+/*
+ * Renew the repair claim on row 'row' -- REPAIR, labelled 'label',
+ * carrying 'nonce' -- as its tool's own timer does (hb_seq + 1). For a
+ * tool blocked in an ioctl that writes on its behalf: its SIGALRM
+ * renewals cannot run until the ioctl returns, so a long one let a
+ * watcher call the claim dead and reap it while the kernel went on
+ * writing under it. The check and the renewal are one swap, so a 0
+ * here means the claim was ours AND no watcher can call it dead for a
+ * whole watch window from now. 0 renewed, -EBUSY not that claim,
+ * other: the swap failed.
+ */
+int cetrafs_node_repair_claim_renew(struct super_block *sb, u32 row, const u8 *nonce, const char *label)
+{
+    struct cetrafs_node_repair_renew_ctx ctx = {.nonce = nonce, .label = label};
+    u64 lba = cetrafs_node_row_lba(sb, row);
+    int ret;
+
+    if (!lba)
+        return -EBUSY;
+    ret = cetrafs_cas_record(sb, lba, cetrafs_node_repair_renew_mutate, &ctx);
+    if (!ret && ctx.lost)
+        return -EBUSY;
+    return ret;
+}
+
 static void cetrafs_node_reap_repair_claim(struct super_block *sb, u32 idx, const struct cetrafs_row_mark *judged)
 {
     u64 lba = cetrafs_node_row_lba(sb, idx);

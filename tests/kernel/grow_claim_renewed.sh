@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+# a live grow renews its growfs claim while the kernel writes under it
+#
+# growfs renews its claim on a SIGALRM timer, and the handler cannot run
+# while growfs sits in CETRAFS_IOC_GROW. The walk reads one header per
+# new Block Group, so a large grow on a slow LUN ran longer than a watch
+# window with the claim's hb_seq standing still: a second grower, an
+# fsck -r or a mount gate could call it dead and reap it while the
+# credits, the links and the publish went on under it (audit 2026-11-22
+# N-124). The kernel now renews the claim -- one swap that requires it to
+# be the caller's -- before each of those writes and every
+# CETRAFS_REPAIR_RENEW_SECS of the walk.
+#
+# A grow adds about twenty 512 MiB groups (sparse) and each header check
+# is stretched (grow_walk_stall_ms), so the walk lasts about twelve
+# seconds; the claim row is read twice inside it, six seconds apart:
+#   1. its hb_seq moved between the two;
+#   2. the grow published, growfs reports success (its own lease reads
+#      the kernel's renewals, not a lapse), and fsck is clean after a
+#      remount.
+#
+# DISCRIMINATION: grow_claim_renew_off only checks the claim, as before;
+# hb_seq then stands still across the same interval, and growfs, seeing
+# no renewal for longer than its lease, fails a grow that published.
+set -euo pipefail
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
+require_root
+require_module
+for k in grow_walk_stall_ms grow_claim_renew_off; do
+    [ -w "/sys/module/cetrafs/parameters/$k" ] || { skip "$k is missing"; ct_exit; }
+done
+NPOKE="$(ct_helper node_poke)"
+MNT="$(ct_mnt gcr)"
+ct_track mnt "$MNT"
+ct_param_set grow_walk_stall_ms 0
+ct_param_set grow_claim_renew_off 0
+P=/sys/module/cetrafs/parameters
+
+# <renew_off 0|1> -> "<growfs rc> <gen before> <gen after> <fsck> <row> <hb0> <hb1> <still walking 0|1>"
+probe() {
+    local img dev pd g0 g1 rc=0 r row="" st ok hb0="" hb1="" walking=0 gpid
+    img="$(ct_image 11000 "gcr$1")"
+    dev="$(ct_loop "$img")"
+    ct_mkfs "$dev" -s 600M -b 512 -z 1 -J 0 -N 1024 -f >/dev/null
+    ct_mount "$dev" "$MNT"
+    pd="$(ct_procdir "$dev")"
+    g0="$(sed -n 's/^layout_gen: //p' "$pd/info")"
+    echo "$1" >$P/grow_claim_renew_off
+    echo 600 >$P/grow_walk_stall_ms
+    ct_growfs "$dev" -s 10600M >/dev/null 2>&1 &
+    gpid=$!
+    for _ in $(seq 1 40); do
+        sleep 0.2
+        for r in $(seq 0 63); do
+            st="$("$NPOKE" "$img" "$r" 2>&1 || true)"
+            case "$st" in *state=2*) row="$r"; break ;; esac
+        done
+        [ -n "$row" ] && break
+    done
+    if [ -n "$row" ]; then
+        # Past growfs's own last renewal before the ioctl, then a gap
+        # longer than one renewal interval, all inside the walk.
+        sleep 1
+        hb0="$("$NPOKE" "$img" "$row" 2>&1 | sed -n 's/.*hb_seq=\([0-9]*\).*/\1/p')"
+        sleep 6
+        hb1="$("$NPOKE" "$img" "$row" 2>&1 | sed -n 's/.*hb_seq=\([0-9]*\).*/\1/p')"
+        kill -0 "$gpid" 2>/dev/null && walking=1
+    fi
+    wait "$gpid" || rc=$?
+    echo 0 >$P/grow_walk_stall_ms
+    echo 0 >$P/grow_claim_renew_off
+    g1="$(sed -n 's/^layout_gen: //p' "$pd/info")"
+    ct_umount "$MNT" >/dev/null
+    ct_mount "$dev" "$MNT"
+    ct_umount "$MNT" >/dev/null
+    ct_fsck "$dev" >/dev/null 2>&1 && ok=ok || ok=bad
+    echo "$rc $g0 $g1 $ok ${row:-none} ${hb0:-x} ${hb1:-x} $walking"
+}
+read -r RC G0 G1 OK ROW A0 A1 W <<<"$(probe 0)"
+read -r RCc H0 H1 OKc ROWc B0 B1 Wc <<<"$(probe 1)"
+log "renewed: growfs rc $RC, layout_gen $G0 -> $G1, fsck $OK, row $ROW hb_seq $A0 -> $A1 (walking $W)"
+log "control: growfs rc $RCc, layout_gen $H0 -> $H1, fsck $OKc, row $ROWc hb_seq $B0 -> $B1 (walking $Wc)"
+[ "$ROW" != none ] && [ "$ROWc" != none ] && [ "$A0" != x ] && [ "$B0" != x ] ||
+    { fail "setup: the grow's claim row was never found"; ct_exit; }
+[ "$W" = 1 ] && [ "$Wc" = 1 ] ||
+    { fail "setup: the grow had ended before the second read -- the interval was not inside the ioctl"; ct_exit; }
+[ "$A1" -gt "$A0" ] && pass "1: the claim's hb_seq moved inside the ioctl ($A0 -> $A1)" ||
+    fail "1: the claim's hb_seq stood still for six seconds inside the ioctl ($A0)"
+[ "$RC" = 0 ] && [ "$G1" != "$G0" ] && [ "$OK" = ok ] && pass "2: the grow published and fsck is clean" ||
+    fail "2: grow rc $RC, layout_gen $G0 -> $G1, fsck $OK"
+[ "$RCc" != 0 ] && [ "$H1" != "$H0" ] &&
+    pass "control: growfs failed a grow that published (rc $RCc) when nothing renewed during the ioctl" ||
+    fail "control: growfs rc $RCc, layout_gen $H0 -> $H1 -- the lapse 2 guards against did not show"
+[ "$B1" = "$B0" ] && pass "control: checking only, hb_seq stood still ($B0) -- the suite discriminates" ||
+    fail "control: hb_seq moved without the renewal ($B0 -> $B1) -- the suite cannot tell"
+ct_exit

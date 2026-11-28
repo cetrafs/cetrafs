@@ -1513,7 +1513,17 @@ int main(int argc, char **argv)
         } else {
             ga.claim_row = cetrafs_cpu_to_le32(UINT32_MAX);
         }
-        if (ioctl(dfd, CETRAFS_IOC_GROW, &ga) < 0) {
+        sigset_t gsig;
+        uint64_t gseq = grow_repair_row >= 0
+                            ? cetrafs_repair_kernel_call_begin(fd, &grow_repair_sb, (uint32_t) grow_repair_row, &gsig)
+                            : 0;
+        int gret = ioctl(dfd, CETRAFS_IOC_GROW, &ga);
+        int gerr = errno;
+
+        if (grow_repair_row >= 0)
+            cetrafs_repair_kernel_call_end(fd, &grow_repair_sb, (uint32_t) grow_repair_row, gseq, &gsig);
+        errno = gerr;
+        if (gret < 0) {
             int e = errno;
 
             close(dfd);
