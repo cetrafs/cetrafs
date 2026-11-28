@@ -107,7 +107,7 @@ static int cetrafs_write_inode(struct inode *inode, struct writeback_control *wb
 
     fs_debug(info, "cetrafs_write_inode ino=%llu", (unsigned long long) inode->i_ino);
 
-    if (READ_ONCE(cetrafs_write_inode_fail_once) && xchg(&cetrafs_write_inode_fail_once, false))
+    if (READ_ONCE(cetrafs_write_inode_fail_once) && cetrafs_test_take(cetrafs_write_inode_fail_once))
         ret = -EIO; /* TEST ONLY: see the parameter */
     else
         ret = cetrafs_write_vfs_inode(inode);
@@ -246,7 +246,7 @@ static int cetrafs_sync_fs(struct super_block *sb, int wait)
          * was past its gate when the stop came -- the dirt the re-gate
          * below keeps off the device (tests/kernel/sync_stopped_midflush.sh). */
         if (unlikely(READ_ONCE(cetrafs_sync_test_dirty_lba)) && wait) {
-            struct buffer_head *tbh = cetrafs_bread_retry(sb, xchg(&cetrafs_sync_test_dirty_lba, 0));
+            struct buffer_head *tbh = cetrafs_bread_retry(sb, cetrafs_test_take(cetrafs_sync_test_dirty_lba));
 
             if (tbh) {
                 cetrafs_bh_begin_update(tbh);

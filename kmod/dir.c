@@ -1069,7 +1069,7 @@ static int cetrafs_walk_dirents_from_x(struct inode *dir, cetrafs_dirent_visit_f
         (cetrafs_le64(raw.generation) != cetrafs_inode_get_generation(dir) || cetrafs_le32(raw.nlink) == 0))
         return -ENOENT; /* removed: its blocks may be anyone's now */
     if (unlikely(stall)) {
-        unsigned int ms = xchg(&cetrafs_dir_walk_record_stall_ms, 0);
+        unsigned int ms = cetrafs_test_take(cetrafs_dir_walk_record_stall_ms);
 
         if (ms) {
             pr_info("dir: ino=%llu: TEST pause of %ums after a lockless walk's record read\n",
@@ -1175,7 +1175,7 @@ static int cetrafs_walk_dirents_from_x(struct inode *dir, cetrafs_dirent_visit_f
             }
 
             if (unlikely(READ_ONCE(cetrafs_dir_walk_stall_ms)))
-                msleep(xchg(&cetrafs_dir_walk_stall_ms, 0)); /* test-only, one-shot */
+                msleep(cetrafs_test_take(cetrafs_dir_walk_stall_ms)); /* test-only, one-shot */
             /* Installed since the last time the record read alive: ask
              * again, now that the copy is taken (see above). */
             if (lockless && !READ_ONCE(cetrafs_dir_walk_no_recheck)) {
@@ -2631,7 +2631,7 @@ static int cetrafs_new_record_unwind(struct super_block *sb, u64 ino, const cetr
         dead.ns_lock_owner = cetrafs_cpu_to_le32(CETRAFS_NODE_ID_NONE);
         dead.ns_lock_incarnation = cetrafs_cpu_to_le32(0);
         cetrafs_invalidate_raw_inode(sb, ino);
-        wret = (READ_ONCE(cetrafs_born_unwind_write_fail) && xchg(&cetrafs_born_unwind_write_fail, false))
+        wret = (READ_ONCE(cetrafs_born_unwind_write_fail) && cetrafs_test_take(cetrafs_born_unwind_write_fail))
                    ? -EIO /* test-only, one-shot */
                    : cetrafs_write_raw_inode_new(sb, ino, &dead);
         if (wret)
@@ -3890,7 +3890,7 @@ static int cetrafs_unlink_locked(struct inode *dir, struct dentry *dentry)
     if (ret)
         return ret;
     if (READ_ONCE(cetrafs_unlink_verify_stall_ms)) {
-        unsigned int pause = xchg(&cetrafs_unlink_verify_stall_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_unlink_verify_stall_ms);
 
         if (pause) {
             pr_info("unlink: name verified, pausing %u ms (test)\n", pause);
@@ -4032,7 +4032,7 @@ MODULE_PARM_DESC(rmdir_victim_read_fail, "TEST ONLY: fail rmdir's next read of t
 
 static int cetrafs_rmdir_read_victim(struct super_block *sb, u64 ino, cetrafs_inode_t *raw)
 {
-    if (READ_ONCE(cetrafs_rmdir_victim_read_fail) && xchg(&cetrafs_rmdir_victim_read_fail, false))
+    if (READ_ONCE(cetrafs_rmdir_victim_read_fail) && cetrafs_test_take(cetrafs_rmdir_victim_read_fail))
         return -EIO; /* test-only; see the parameter */
     cetrafs_invalidate_raw_inode(sb, ino);
     return cetrafs_read_raw_inode(sb, ino, raw);
@@ -4430,7 +4430,7 @@ static int cetrafs_rename_locked(struct mnt_idmap *idmap,
             return -EBUSY;
         }
         if (new_inode && READ_ONCE(cetrafs_rename_verify_stall_ms)) {
-            unsigned int pause = xchg(&cetrafs_rename_verify_stall_ms, 0);
+            unsigned int pause = cetrafs_test_take(cetrafs_rename_verify_stall_ms);
 
             if (pause) {
                 pr_info("rename: target verified, pausing %u ms (test)\n", pause);

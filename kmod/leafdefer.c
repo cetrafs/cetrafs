@@ -1049,7 +1049,7 @@ static int __cetrafs_deferred_write_set(struct super_block *sb, struct inode *in
     if (unlikely(READ_ONCE(cetrafs_late_flush_window_ms))) {
         pr_info("deferred: ino=%llu: TEST pause of %ums between the check and the writes\n",
                 (unsigned long long) owners[0].ino, cetrafs_late_flush_window_ms);
-        msleep(xchg(&cetrafs_late_flush_window_ms, 0));
+        msleep(cetrafs_test_take(cetrafs_late_flush_window_ms));
     }
     ret = cetrafs_journal_write_deferred(sb, bhs, owners, crcs, n, written, wcrc);
     if (unlikely(cetrafs_deferred_settle_stall_ms) && no_inode) {
@@ -1135,7 +1135,7 @@ static int cetrafs_deferred_write_set(struct super_block *sb, struct inode *inod
 
     if (unlikely(READ_ONCE(cetrafs_deferred_collect_stall_ms)) &&
         owners[0].ino == READ_ONCE(cetrafs_deferred_collect_stall_ino))
-        msleep(xchg(&cetrafs_deferred_collect_stall_ms, 0)); /* test-only, one-shot */
+        msleep(cetrafs_test_take(cetrafs_deferred_collect_stall_ms)); /* test-only, one-shot */
     cetrafs_tree_claim_lock(owners[0].ino);
     cetrafs_deferred_refresh_set(sb, bhs, crcs, n);
     ret = __cetrafs_deferred_write_set(sb, inode, bhs, crcs, owners, n, no_inode);
@@ -1439,7 +1439,7 @@ int cetrafs_deferred_flush_all(struct super_block *sb)
     if (!xa || !orphans)
         return cetrafs_journal_drain_retiring(sb);
     if (unlikely(READ_ONCE(cetrafs_flush_all_unhash_ino))) {
-        struct inode *u = ilookup(sb, xchg(&cetrafs_flush_all_unhash_ino, 0));
+        struct inode *u = ilookup(sb, cetrafs_test_take(cetrafs_flush_all_unhash_ino));
 
         if (u) {
             remove_inode_hash(u); /* test-only: see the parameter */

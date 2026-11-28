@@ -233,7 +233,7 @@ static int cetrafs_xattr_take_copy(struct buffer_head *bh, void *ctx)
     memcpy(c->img, bh->b_data, CETRAFS_BLOCK_SIZE);
     if (locked)
         cetrafs_bh_read_unlock(bh);
-    if (unlikely(cetrafs_xattr_tear_copy_once) && xchg(&cetrafs_xattr_tear_copy_once, false))
+    if (unlikely(cetrafs_xattr_tear_copy_once) && cetrafs_test_take(cetrafs_xattr_tear_copy_once))
         ((u8 *) c->img)[offsetof(cetrafs_xattr_entry_t, value)] ^= 0xff; /* TEST ONLY: see the parameter */
     if (unlikely(READ_ONCE(cetrafs_xattr_tear_copies) > 0)) {
         WRITE_ONCE(cetrafs_xattr_tear_copies, cetrafs_xattr_tear_copies - 1);
@@ -265,7 +265,7 @@ static int cetrafs_xattr_cow_take_copy(struct buffer_head *bh, void *ctx)
     cetrafs_bh_read_lock(bh);
     memcpy(ctx, bh->b_data, CETRAFS_BLOCK_SIZE);
     cetrafs_bh_read_unlock(bh);
-    if (unlikely(READ_ONCE(cetrafs_xattr_cow_tear_once)) && xchg(&cetrafs_xattr_cow_tear_once, false))
+    if (unlikely(READ_ONCE(cetrafs_xattr_cow_tear_once)) && cetrafs_test_take(cetrafs_xattr_cow_tear_once))
         ((u8 *) ctx)[offsetof(cetrafs_xattr_entry_t, value)] ^= 0xff; /* TEST ONLY: see the parameter */
     if (!READ_ONCE(cetrafs_xattr_cow_copy_unchecked) && !cetrafs_blk_image_valid(ctx, CETRAFS_XATTR_TAIL_MAGIC))
         return CETRAFS_SR_TORN;
@@ -597,7 +597,7 @@ MODULE_PARM_DESC(xattr_pre_publish_stall_ms, "TEST ONLY: one-shot pause between 
 static void cetrafs_xattr_pre_publish_stall(void)
 {
     if (unlikely(READ_ONCE(cetrafs_xattr_pre_publish_stall_ms)))
-        msleep(xchg(&cetrafs_xattr_pre_publish_stall_ms, 0)); /* TEST ONLY */
+        msleep(cetrafs_test_take(cetrafs_xattr_pre_publish_stall_ms)); /* TEST ONLY */
 }
 
 /* The xattr pointer swap: refused, nothing applied, when the guard finds
@@ -827,7 +827,7 @@ static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const
     if (ret)
         return ret;
     if (READ_ONCE(cetrafs_xattr_set_stall_ms))
-        msleep(xchg(&cetrafs_xattr_set_stall_ms, 0)); /* TEST ONLY: see the parameter */
+        msleep(cetrafs_test_take(cetrafs_xattr_set_stall_ms)); /* TEST ONLY: see the parameter */
 
     /* Forced fresh: the namespace lock serializes two nodes' xattr
      * mutations, but a decision from a STALE cached read inside it still
@@ -886,7 +886,7 @@ static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const
             return ret;
         }
         {
-            unsigned int pause = xchg(&cetrafs_xattr_pause_after_publish_ms, 0);
+            unsigned int pause = cetrafs_test_take(cetrafs_xattr_pause_after_publish_ms);
 
             if (pause)
                 msleep(pause); /* test-only: see the parameter */

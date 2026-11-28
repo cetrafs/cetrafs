@@ -316,7 +316,7 @@ static int cetrafs_grow_link(struct super_block *sb, const struct cetrafs_grow_p
     rc = cetrafs_cas_record(sb, tail, cetrafs_grow_link_mutate, &lctx);
     if (rc == 1)
         rc = 0;
-    if (!rc && xchg(&cetrafs_grow_link_lost_ack, false))
+    if (!rc && cetrafs_test_take(cetrafs_grow_link_lost_ack))
         rc = -EIO; /* TEST ONLY: landed, reported as an outcome unknown */
     if (rc == -ETIMEDOUT || rc == -EIO) {
         /* Unknown: the link may be on the device. A link with no
@@ -342,7 +342,7 @@ static int cetrafs_grow_link(struct super_block *sb, const struct cetrafs_grow_p
 int cetrafs_grow_commit(struct super_block *sb, struct cetrafs_grow_plan *plan)
 {
     struct cetrafs_grow_sb_ctx sctx = {.cur = plan->cur, .nw = plan->nw};
-    unsigned int stop = xchg(&cetrafs_grow_stop_after, 0);
+    unsigned int stop = cetrafs_test_take(cetrafs_grow_stop_after);
     u64 published = le64_to_cpu(plan->cur->layout_gen), gen = le64_to_cpu(plan->nw->layout_gen);
     u64 id = get_random_u64() | 1, took;
     u32 z;
@@ -411,7 +411,7 @@ int cetrafs_grow_commit(struct super_block *sb, struct cetrafs_grow_plan *plan)
      * another grower) would publish under nobody's (audit 2026-11-14
      * L8, rule 15). Not published: the link stays, as below. */
     if (READ_ONCE(cetrafs_grow_publish_stall_ms)) {
-        unsigned int ms = min_t(unsigned int, xchg(&cetrafs_grow_publish_stall_ms, 0), 10000);
+        unsigned int ms = min_t(unsigned int, cetrafs_test_take(cetrafs_grow_publish_stall_ms), 10000);
 
         pr_info("grow: pausing %u ms before the publish (test)\n", ms);
         msleep(ms); /* test-only; see the parameter */

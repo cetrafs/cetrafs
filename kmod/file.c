@@ -996,7 +996,7 @@ static int cetrafs_dio_get_block(struct inode *inode, sector_t iblock, struct bu
     /* TEST ONLY: the write fails with this block allocated and never
      * written (tests/kernel/dio_extend_fail.sh). */
     if (!ret && buffer_new(bh_result) && READ_ONCE(cetrafs_dio_fail_after_alloc_once) &&
-        xchg(&cetrafs_dio_fail_after_alloc_once, false))
+        cetrafs_test_take(cetrafs_dio_fail_after_alloc_once))
         ret = -EIO;
     return ret;
 }
@@ -1125,7 +1125,7 @@ static int cetrafs_dio_end_io(struct kiocb *iocb, loff_t offset, ssize_t size, v
     if (!cetrafs_dio_is_track(private))
         return verdict;
     if (unlikely(READ_ONCE(cetrafs_dio_end_io_stall_ms)))
-        msleep(xchg(&cetrafs_dio_end_io_stall_ms, 0)); /* TEST ONLY, one-shot */
+        msleep(cetrafs_test_take(cetrafs_dio_end_io_stall_ms)); /* TEST ONLY, one-shot */
     if (size <= 0 || cetrafs_dio_skip_convert) { /* skip: test-only, see the knob */
         cetrafs_dio_track_done(inode, private); /* nothing landed to convert, or kept preallocated */
         return verdict;
@@ -1782,7 +1782,7 @@ static void cetrafs_lookup_stall(struct inode *inode, u64 iblock)
     if (likely(!READ_ONCE(cetrafs_lookup_stall_ms)) || inode->i_ino != READ_ONCE(cetrafs_lookup_stall_ino) ||
         iblock != READ_ONCE(cetrafs_lookup_stall_block))
         return;
-    ms = xchg(&cetrafs_lookup_stall_ms, 0);
+    ms = cetrafs_test_take(cetrafs_lookup_stall_ms);
     if (ms)
         msleep(min_t(unsigned int, ms, 10000)); /* test-only; see the knob */
 }
@@ -5231,7 +5231,7 @@ static int cetrafs_tree_convert_append(struct inode *inode,
 
     atomic64_inc(&cetrafs_convert_spills);
     cetrafs_tree_mark_convert_append(inode, true);
-    if (unlikely(xchg(&cetrafs_convert_append_fail_once, false)))
+    if (unlikely(cetrafs_test_take(cetrafs_convert_append_fail_once)))
         ret = -EIO; /* test-only; see the parameter */
     else
         ret = cetrafs_tree_append(inode, raw, iblock, lba, 1, /*uninit=*/false, &merged, &leaf_count);
@@ -5555,7 +5555,7 @@ static bool cetrafs_leaf_split_wanted(struct inode *inode, struct buffer_head *l
     if (READ_ONCE(cetrafs_leaf_split_off) || !S_ISREG(inode->i_mode))
         return false;
     if (READ_ONCE(cetrafs_leaf_split_force) && cetrafs_node_bh_entries(lbh, NULL) >= 4 &&
-        xchg(&cetrafs_leaf_split_force, false))
+        cetrafs_test_take(cetrafs_leaf_split_force))
         return true; /* test-only; see the knob */
     return cetrafs_leaf_nearly_full(lbh);
 }
@@ -6009,7 +6009,7 @@ static int cetrafs_tree_split_leaf(struct inode *inode,
     cetrafs_leaf_array_range(part, k, &ulo, &uhi);
 
     if (unlikely(READ_ONCE(cetrafs_leaf_split_stall_ms))) {
-        unsigned int ms = xchg(&cetrafs_leaf_split_stall_ms, 0);
+        unsigned int ms = cetrafs_test_take(cetrafs_leaf_split_stall_ms);
 
         if (ms)
             msleep(min_t(unsigned int, ms, 10000)); /* test-only; see the knob */
@@ -6044,7 +6044,7 @@ static int cetrafs_tree_split_leaf(struct inode *inode,
         ret = cetrafs_idx_insert_keep_last(inode, dbh, blo, bhi, nleaf);
         /* 1b. Then the old leaf's range in its own interior. */
         if (!ret && !append_target) {
-            if (unlikely(xchg(&cetrafs_leaf_split_fail_range, false))) {
+            if (unlikely(cetrafs_test_take(cetrafs_leaf_split_fail_range))) {
                 pr_info("TEST leaf_split_fail_range: ino=%llu\n", (unsigned long long) inode->i_ino);
                 ret = -EIO; /* test-only; see the parameter: refused, the interior as it was */
             } else {
@@ -6071,7 +6071,7 @@ static int cetrafs_tree_split_leaf(struct inode *inode,
         goto out; /* the new leaf is named in core: it stays */
 
     /* 2. Only now the moved entries out of the old leaf. */
-    if (unlikely(xchg(&cetrafs_leaf_split_fail_shrink, false))) {
+    if (unlikely(cetrafs_test_take(cetrafs_leaf_split_fail_shrink))) {
         ret = -EIO; /* test-only; see the parameter: refused, the old leaf as it was */
     } else {
         const u32 lprev = cetrafs_bh_begin_update_crc(lbh);
@@ -6164,7 +6164,7 @@ static int cetrafs_tree_append_room(struct inode *inode, const cetrafs_inode_t *
 
     if (READ_ONCE(cetrafs_tree_append_room_off) || cetrafs_le16(raw->eh.eh_depth) == 0)
         return 0; /* TEST ONLY: the old order; a depth-0 tree can always grow a level */
-    if (unlikely(xchg(&cetrafs_append_room_malformed_once, false)))
+    if (unlikely(cetrafs_test_take(cetrafs_append_room_malformed_once)))
         ret = -EUCLEAN; /* test-only; see the parameter */
     else
         ret = cetrafs_tree_last_path(inode, raw, 0, false, &p);
@@ -7370,7 +7370,7 @@ relookup:
                     cetrafs_inode_fd_stage(inode, &raw);
                     mark_inode_dirty(inode);
                 }
-                if (unlikely(xchg(&cetrafs_convert_loop_fail_once, false))) {
+                if (unlikely(cetrafs_test_take(cetrafs_convert_loop_fail_once))) {
                     pr_info("TEST convert_loop_fail_once: ino=%llu, a continued convert at %llu fails\n",
                             (unsigned long long) inode->i_ino, (unsigned long long) (cv_iblock + converted));
                     ret = -ENOSPC;
@@ -7814,7 +7814,7 @@ allocated:
             if (locked)
                 cetrafs_inode_fd_pub_unlock(inode);
             if (!ret && unlikely(READ_ONCE(cetrafs_dir_grow_publish_stall_ms)))
-                msleep(xchg(&cetrafs_dir_grow_publish_stall_ms, 0)); /* test-only, one-shot */
+                msleep(cetrafs_test_take(cetrafs_dir_grow_publish_stall_ms)); /* test-only, one-shot */
             if (!ret && stamp) {
                 ret = cetrafs_dir_publish_seq(inode, cetrafs_le64(raw.generation), seq);
                 if (ret) {
@@ -7828,9 +7828,9 @@ allocated:
             }
         }
         if (whole && !ret && unlikely(READ_ONCE(cetrafs_dir_grow_publish_stall_ms)))
-            msleep(xchg(&cetrafs_dir_grow_publish_stall_ms, 0)); /* test-only, one-shot */
+            msleep(cetrafs_test_take(cetrafs_dir_grow_publish_stall_ms)); /* test-only, one-shot */
         if (!ret && unlikely(READ_ONCE(cetrafs_dir_grow_stall_ms)))
-            msleep(xchg(&cetrafs_dir_grow_stall_ms, 0)); /* test-only, one-shot */
+            msleep(cetrafs_test_take(cetrafs_dir_grow_stall_ms)); /* test-only, one-shot */
         if (ret) {
             /* Same as above: the leaf (depth 1) is already on the device
              * or in the journal naming 'lba', and a failed record write's
@@ -8005,7 +8005,7 @@ static int cetrafs_get_block_writeback(struct inode *inode, sector_t iblock, str
     cetrafs_inode_wb_walk_begin(inode);
     atomic64_inc(&cetrafs_wb_tree_walks);
     if (unlikely(READ_ONCE(cetrafs_wb_walk_stall_ms)))
-        msleep(xchg(&cetrafs_wb_walk_stall_ms, 0)); /* TEST ONLY: see the parameter */
+        msleep(cetrafs_test_take(cetrafs_wb_walk_stall_ms)); /* TEST ONLY: see the parameter */
     ret = __cetrafs_get_block(inode, iblock, bh, create, false, CETRAFS_GB_PLAIN);
     cetrafs_inode_wb_walk_end(inode);
 
@@ -8033,7 +8033,7 @@ cetrafs_test_param(wb_stall_after, cetrafs_wb_stall_after, uint, 0644);
 static bool cetrafs_wb_chunk_fenced(struct inode *inode)
 {
     if (unlikely(READ_ONCE(cetrafs_wb_stall_ms)) && READ_ONCE(cetrafs_wb_stall_after) && !--cetrafs_wb_stall_after)
-        msleep(xchg(&cetrafs_wb_stall_ms, 0));
+        msleep(cetrafs_test_take(cetrafs_wb_stall_ms));
     return cetrafs_bulk_fenced(inode);
 }
 
@@ -8064,7 +8064,7 @@ static int cetrafs_writepages(struct address_space *mapping, struct writeback_co
 
     if (cetrafs_sb_is_fenced(inode->i_sb))
         return -EIO; /* self-fenced: dirty data never reaches the device */
-    if (unlikely(READ_ONCE(cetrafs_wb_walk_force)) && xchg(&cetrafs_wb_walk_force, false)) {
+    if (unlikely(READ_ONCE(cetrafs_wb_walk_force)) && cetrafs_test_take(cetrafs_wb_walk_force)) {
         struct buffer_head tbh = {.b_size = CETRAFS_BLOCK_SIZE};
 
         (void) cetrafs_get_block_writeback(inode, 0, &tbh, 0); /* test-only: see the parameter */
@@ -8436,7 +8436,7 @@ static int __cetrafs_truncate_shrink(struct inode *inode, loff_t new_size)
      * error, but the truncate itself is done and durable: stopping here
      * would leak the dropped blocks without making the tail any better.
      */
-    if (unlikely(xchg(&cetrafs_truncate_tail_zero_fail, false)))
+    if (unlikely(cetrafs_test_take(cetrafs_truncate_tail_zero_fail)))
         zret = -EIO; /* test-only; see the parameter */
     else
         zret = block_truncate_page(inode->i_mapping, new_size, cetrafs_get_block);
@@ -9377,7 +9377,7 @@ static long cetrafs_zero_inplace_held(struct inode *inode, loff_t offset, loff_t
     end_block = (u64) end / CETRAFS_BLOCK_SIZE;
 
     if (start_block < end_block) {
-        bool fail_after_one = xchg(&cetrafs_zero_inplace_fail_after_one, false);
+        bool fail_after_one = cetrafs_test_take(cetrafs_zero_inplace_fail_after_one);
 
         /* Written back first, as a punch is: the folios are dropped
          * below, and a zeroing that fails partway would otherwise leave
@@ -10427,7 +10427,7 @@ static int cetrafs_setattr_locked(struct mnt_idmap *idmap, struct dentry *dentry
 
         cetrafs_invalidate_raw_inode(inode->i_sb, inode->i_ino);
         ret = cetrafs_read_raw_inode(inode->i_sb, inode->i_ino, &nsraw);
-        if (!ret && READ_ONCE(cetrafs_setattr_ns_fail_once) && xchg(&cetrafs_setattr_ns_fail_once, false))
+        if (!ret && READ_ONCE(cetrafs_setattr_ns_fail_once) && cetrafs_test_take(cetrafs_setattr_ns_fail_once))
             ret = -EIO; /* test-only; see the parameter */
         if (!ret && cetrafs_setattr_guard_stall_ms && guard) {
             msleep(cetrafs_setattr_guard_stall_ms); /* test-only; see the parameter */
@@ -10785,7 +10785,7 @@ static int cetrafs_open(struct inode *inode, struct file *file)
     if (ret)
         return ret;
     if (S_ISREG(inode->i_mode) && (file->f_mode & FMODE_WRITE) && READ_ONCE(cetrafs_open_publish_stall_ms))
-        msleep(xchg(&cetrafs_open_publish_stall_ms, 0)); /* test-only, one-shot; see the parameter */
+        msleep(cetrafs_test_take(cetrafs_open_publish_stall_ms)); /* test-only, one-shot; see the parameter */
     ret = cetrafs_lock_open(inode, file);
     if (ret || !S_ISREG(inode->i_mode) || !(file->f_mode & FMODE_WRITE))
         return ret;

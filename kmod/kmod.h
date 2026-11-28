@@ -42,6 +42,12 @@ extern const struct kernel_param_ops cetrafs_test_param_ops_ullong;
     module_param_cb(name, &cetrafs_test_param_ops_##type, &(value), CETRAFS_TEST_PARAM_PERM(perm));            \
     __MODULE_PARM_TYPE(name, #type)
 
+/* Take a one-shot test knob: its value, and the knob cleared. Reads it
+ * first, so a knob that is not set costs one plain load -- an xchg() is
+ * a locked write to a shared cache line on every call, set or not, and
+ * these sit on per-block paths (docs/PERFORMANCE.md section 23). */
+#define cetrafs_test_take(x) (unlikely(READ_ONCE(x)) ? xchg(&(x), 0) : 0)
+
 /*
  * Blocks are not pages, and on the hardware this is usually built for
  * they happen to be the same size -- which is exactly what makes the
@@ -1379,7 +1385,13 @@ int cetrafs_dirent_block_init(struct super_block *sb, u64 lba, bool *keep);
 int cetrafs_dir_update_dotdot(struct inode *dir, u64 new_parent_ino, bool *published);
 void cetrafs_dir_stamp_after_failed_write(struct inode *dir, u64 generation, int werr);
 int cetrafs_dir_publish_seq(struct inode *dir, u64 generation, u64 seq);
-bool cetrafs_record_publish_locked(void);
+extern bool cetrafs_record_publish_unlocked;
+/* For a file-sector publisher outside inode.c (directory growth): a
+ * plain load, not a call (test knob record_publish_unlocked). */
+static inline bool cetrafs_record_publish_locked(void)
+{
+    return !READ_ONCE(cetrafs_record_publish_unlocked);
+}
 extern const struct inode_operations cetrafs_inode_ops;
 extern const struct file_operations cetrafs_dir_ops;
 extern const struct dentry_operations cetrafs_dentry_ops;

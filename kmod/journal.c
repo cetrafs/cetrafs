@@ -587,7 +587,7 @@ static void cetrafs_journal_release_replay(struct super_block *sb, u32 node_id, 
     struct cetrafs_journal_claim_ctx ctx = {.my_node_id = my_node_id, .release = true, .set_clean = set_clean};
     int ret;
 
-    if (READ_ONCE(cetrafs_journal_release_fail_once) && xchg(&cetrafs_journal_release_fail_once, false))
+    if (READ_ONCE(cetrafs_journal_release_fail_once) && cetrafs_test_take(cetrafs_journal_release_fail_once))
         ret = -EIO;
     else
         ret = cetrafs_cas_record(sb, area_start, cetrafs_journal_claim_mutate, &ctx);
@@ -1196,7 +1196,7 @@ static int cetrafs_journal_take_slot(struct super_block *sb, struct cetrafs_jour
      * area (audit 2026-11-06 M10). I/O already queued still lands;
      * the attach-time retire covers what gets past this. */
     if (cetrafs_sb_is_fenced(sb) ||
-        (READ_ONCE(cetrafs_journal_take_fenced_once) && xchg(&cetrafs_journal_take_fenced_once, false))) {
+        (READ_ONCE(cetrafs_journal_take_fenced_once) && cetrafs_test_take(cetrafs_journal_take_fenced_once))) {
         cetrafs_journal_untake_kept(j, slot, lba, reused);
         mutex_unlock(&j->lock);
         return -EIO;
@@ -1412,7 +1412,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
          *
          * Both are claimed without reading: every byte of each is
          * overwritten below. */
-        pbh = (READ_ONCE(cetrafs_journal_entry_getblk_fail) && xchg(&cetrafs_journal_entry_getblk_fail, false))
+        pbh = (READ_ONCE(cetrafs_journal_entry_getblk_fail) && cetrafs_test_take(cetrafs_journal_entry_getblk_fail))
                   ? NULL /* test-only, one-shot */
                   : cetrafs_getblk_overwrite(sb, payload_lba);
         if (!pbh)
@@ -1445,7 +1445,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
 
             (void) plug;
             if (READ_ONCE(cetrafs_journal_entry_stall_ms))
-                msleep(xchg(&cetrafs_journal_entry_stall_ms, 0)); /* test-only; see the parameter */
+                msleep(cetrafs_test_take(cetrafs_journal_entry_stall_ms)); /* test-only; see the parameter */
             cetrafs_write_bhs_status(sb, pair, 2, est);
             ok = !est[0] && !est[1] && !cetrafs_journal_fail_entry_write;
             brelse(pbh);
@@ -1621,7 +1621,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
             cetrafs_sb_fatal(sb, "journal: cache flush after the write of block %llu failed (%d)",
                              (unsigned long long) bh->b_blocknr, ferr);
         bool zero_lost = !ferr && READ_ONCE(cetrafs_journal_consume_zero_fail_once) &&
-                         xchg(&cetrafs_journal_consume_zero_fail_once, false); /* test-only */
+                         cetrafs_test_take(cetrafs_journal_consume_zero_fail_once); /* test-only */
 
         if (ferr || zero_lost || cetrafs_journal_zero_header(sb, header_lba)) {
             /* Not consumed: the entry stays live, which the replay guard
@@ -2124,7 +2124,7 @@ static int cetrafs_journal_batch_chunk(struct super_block *sb, struct cetrafs_jo
     /* Short of memory before anything was sent: not the device's answer
      * (audit 2026-11-22 N-29). */
     bool nomem = false;
-    const unsigned int inject = READ_ONCE(cetrafs_journal_batch_nomem) ? xchg(&cetrafs_journal_batch_nomem, 0) : 0;
+    const unsigned int inject = READ_ONCE(cetrafs_journal_batch_nomem) ? cetrafs_test_take(cetrafs_journal_batch_nomem) : 0;
     const bool old = READ_ONCE(cetrafs_journal_batch_nomem_old);
     struct cetrafs_dtarget_io *tio;
     int ret = 0, ferr;
@@ -2450,7 +2450,7 @@ static int cetrafs_journal_take_batch(struct super_block *sb, struct cetrafs_jou
                                       unsigned int n, u64 *slots, u64 *txn, bool *reused, unsigned int *taken)
 {
     unsigned int k = 0;
-    unsigned int noslot_ms = READ_ONCE(cetrafs_journal_batch_noslot_ms) ? xchg(&cetrafs_journal_batch_noslot_ms, 0) : 0;
+    unsigned int noslot_ms = READ_ONCE(cetrafs_journal_batch_noslot_ms) ? cetrafs_test_take(cetrafs_journal_batch_noslot_ms) : 0;
     unsigned long noslot_until = jiffies + msecs_to_jiffies(noslot_ms);
 
     *taken = 0;
@@ -4180,7 +4180,7 @@ consume:
             ret = -EIO;
             goto keep;
         }
-        if (READ_ONCE(cetrafs_journal_consume_fail_once) && xchg(&cetrafs_journal_consume_fail_once, false)) {
+        if (READ_ONCE(cetrafs_journal_consume_fail_once) && cetrafs_test_take(cetrafs_journal_consume_fail_once)) {
             werr_consume = -EIO; /* TEST ONLY: as a header write the device refused */
         } else {
             cetrafs_bh_begin_update(hbh);
@@ -4390,7 +4390,7 @@ int cetrafs_journal_retire_node(struct super_block *sb, u32 node_id, u32 incarna
         goto unguard;
     }
     if (READ_ONCE(cetrafs_journal_retire_stall_ms)) {
-        unsigned int ms = xchg(&cetrafs_journal_retire_stall_ms, 0);
+        unsigned int ms = cetrafs_test_take(cetrafs_journal_retire_stall_ms);
 
         pr_info("TEST journal_retire_stall: node %u, stalling %u ms under the replay claim\n", node_id, ms);
         msleep(ms);

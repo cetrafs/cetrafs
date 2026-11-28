@@ -853,7 +853,7 @@ MODULE_PARM_DESC(reclaim_stall_before_swap_ms, "TEST ONLY: pause once between a 
 
 void cetrafs_node_test_stall_before_swap(void)
 {
-    unsigned int stall = xchg(&cetrafs_reclaim_stall_before_swap_ms, 0);
+    unsigned int stall = cetrafs_test_take(cetrafs_reclaim_stall_before_swap_ms);
 
     if (unlikely(stall))
         msleep(stall); /* TEST ONLY: see the parameter */
@@ -960,7 +960,7 @@ int cetrafs_node_fence_peer(struct super_block *sb, u32 node_id, const char *wha
         return -EIO;
     }
     {
-        unsigned int stall = xchg(&cetrafs_fence_stall_ms, 0);
+        unsigned int stall = cetrafs_test_take(cetrafs_fence_stall_ms);
 
         if (stall)
             msleep(stall); /* TEST ONLY: see the parameter */
@@ -971,7 +971,7 @@ int cetrafs_node_fence_peer(struct super_block *sb, u32 node_id, const char *wha
          * block instead of watching the row for another window (G-25). */
         int ret = cetrafs_node_fence_peer_full(sb, node_id, what, CETRAFS_FENCE_RECLAIM,
                                                !READ_ONCE(cetrafs_reclaim_fence_no_dead), true, NULL, 0);
-        unsigned int stall = ret ? 0 : xchg(&cetrafs_reclaim_stall_after_fence_ms, 0);
+        unsigned int stall = ret ? 0 : cetrafs_test_take(cetrafs_reclaim_stall_after_fence_ms);
 
         if (stall)
             msleep(stall); /* TEST ONLY: see the parameter */
@@ -1340,7 +1340,7 @@ static int cetrafs_node_nocaw_settle(struct super_block *sb, u32 idx, const u8 *
                idx, (long long) span, CETRAFS_NOCAW_CLAIM_BOUND_MS);
         return -EAGAIN;
     }
-    if (READ_ONCE(cetrafs_nocaw_settle_steal) && xchg(&cetrafs_nocaw_settle_steal, false))
+    if (READ_ONCE(cetrafs_nocaw_settle_steal) && cetrafs_test_take(cetrafs_nocaw_settle_steal))
         (void) cetrafs_cas_record(sb, cetrafs_node_row_lba(sb, idx), cetrafs_node_steal_mutate, NULL);
     left = 2 * CETRAFS_NOCAW_CLAIM_BOUND_MS - ktime_ms_delta(ktime_get(), done);
     if (left > 0)

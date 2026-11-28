@@ -891,7 +891,7 @@ static int scrub_free_confirmed(struct cetrafs_scrub *s, struct scrub_bg *b, u64
          * released and claimed one at a time, so the ZG can stay ours
          * while this BG went back to the pool and on to a peer -- the
          * same silent foreign free (audit 2026-11-06 L18). */
-        if (READ_ONCE(cetrafs_scrub_bg_moved_once) && xchg(&cetrafs_scrub_bg_moved_once, false))
+        if (READ_ONCE(cetrafs_scrub_bg_moved_once) && cetrafs_test_take(cetrafs_scrub_bg_moved_once))
             cetrafs_sb_set_bg_owner(sb, b->bg_id, CETRAFS_BG_OWNER_FREE); /* TEST ONLY: see the parameter */
         if (cetrafs_sb_bg_owner(sb, b->bg_id) != b->zg_id) {
             pr_info("scrub: BG %u left ZG %u mid-cycle -- abandoning it\n", b->bg_id, b->zg_id);
@@ -952,7 +952,7 @@ static int scrub_free_confirmed(struct cetrafs_scrub *s, struct scrub_bg *b, u64
                 gen_raised = true;
             }
             {
-                unsigned int late = READ_ONCE(cetrafs_scrub_bg_moved_late) ? xchg(&cetrafs_scrub_bg_moved_late, 0) : 0;
+                unsigned int late = READ_ONCE(cetrafs_scrub_bg_moved_late) ? cetrafs_test_take(cetrafs_scrub_bg_moved_late) : 0;
 
                 if (late == 1)
                     cetrafs_sb_set_bg_owner(sb, b->bg_id, CETRAFS_BG_OWNER_FREE); /* TEST ONLY */

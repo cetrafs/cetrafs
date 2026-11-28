@@ -401,6 +401,24 @@ OS="$(owned_sets "$K"/*.c)"
 [ -z "$OS" ] && pass "owned_bgs: every set of a group's owned bit leaves a drained group out" ||
     fail "owned_bgs: set with no drained test: $(echo $OS) -- see cetrafs_bgc_drained()"
 
+# A one-shot test knob is taken with cetrafs_test_take(), never a bare
+# xchg(): xchg() is a locked write to a shared cache line on every call,
+# set or not, and these sit on per-block paths (docs/PERFORMANCE.md 23).
+knob_xchgs() { # <files...>: file:line taking a test knob with a bare xchg()
+    local knobs
+    knobs="$(grep -ohE 'cetrafs_test_param\([a-z0-9_]+, *[a-z0-9_]+' "$@" | sed 's/.*, *//' | sort -u | tr '\n' '|' | sed 's/|$//')"
+    [ -n "$knobs" ] || return 0
+    grep -nE "(^|[^a-z_])xchg\(&($knobs)," "$@" | grep -v '#define' || true
+}
+KXP="$(mktemp -d)"
+printf 'static bool cetrafs_planted_once;\ncetrafs_test_param(planted_once, cetrafs_planted_once, bool, 0644);\nstatic void f(void)\n{\n    if (xchg(&cetrafs_planted_once, false))\n        return;\n}\n' >"$KXP/planted.c"
+[ -n "$(knob_xchgs "$KXP/planted.c")" ] && pass "test knobs: control -- a planted bare xchg() of a knob is found" ||
+    fail "test knobs: control -- the planted bare xchg() was not found"
+rm -rf "$KXP"
+KX="$(knob_xchgs "$K"/*.c "$K"/*.h)"
+[ -z "$KX" ] && pass "test knobs: every one-shot knob is taken with cetrafs_test_take(), a plain load when unset" ||
+    fail "test knobs: bare xchg() of a knob: $(echo "$KX" | cut -d: -f1,2 | tr '\n' ' ')"
+
 # A Zone Group release drops the Zone Group from the cache before it
 # clears its members' drained marks: in between, an owner-map refresh
 # re-marked a member of the still-cached Zone Group allocatable after its
@@ -1072,7 +1090,7 @@ spin_lines() { # <files...>: file:line:code for every line run with a spinlock h
     }' "$@"
 }
 SPIN_SLEEPERS_RE='\b(msleep|usleep_range|ssleep|mutex_lock[a-z_]*|down|down_[a-z_]+|wait_event[a-z_]*|wait_for_[a-z_]+|schedule(_timeout[a-z_]*|_hrtimeout[a-z_]*)?|cond_resched|lock_buffer|wait_on_buffer|[a-z_]*bread[a-z_]*|submit_bh|sync_dirty_buffer|iput|brelse|vmalloc|kvmalloc|copy_(to|from)_user|cancel_[a-z_]*_sync|flush_[a-z_]+|synchronize_[a-z_]+)\('
-SPIN_OK='cetrafs_resv_chunks cetrafs_resv_left_locked cetrafs_atime_disk cetrafs_bgc_drained cetrafs_ctime_disk cetrafs_mtime_disk cetrafs_peer_window_floor_secs cetrafs_run_left cetrafs_sb_own_renewal_overdue cetrafs_deferred_on_list cetrafs_deferred_eager cetrafs_ext_key_matches cetrafs_inode_deferred cetrafs_inode_fd_copy cetrafs_inode_get_generation cetrafs_inode_wb_failed cetrafs_le16 cetrafs_le32 cetrafs_le64 cetrafs_nswait_is_current cetrafs_pending_any cetrafs_resv_publish cetrafs_resv_unpublish cetrafs_row_mark_of cetrafs_row_mark_same cetrafs_sb_bg_discard_pending_ignored cetrafs_sb_layout_of cetrafs_sb_stale_secs'
+SPIN_OK='cetrafs_test_take cetrafs_resv_chunks cetrafs_resv_left_locked cetrafs_atime_disk cetrafs_bgc_drained cetrafs_ctime_disk cetrafs_mtime_disk cetrafs_peer_window_floor_secs cetrafs_run_left cetrafs_sb_own_renewal_overdue cetrafs_deferred_on_list cetrafs_deferred_eager cetrafs_ext_key_matches cetrafs_inode_deferred cetrafs_inode_fd_copy cetrafs_inode_get_generation cetrafs_inode_wb_failed cetrafs_le16 cetrafs_le32 cetrafs_le64 cetrafs_nswait_is_current cetrafs_pending_any cetrafs_resv_publish cetrafs_resv_unpublish cetrafs_row_mark_of cetrafs_row_mark_same cetrafs_sb_bg_discard_pending_ignored cetrafs_sb_layout_of cetrafs_sb_stale_secs'
 SL="$(spin_lines "$K"/*.c)"
 [ "$(wc -l <<<"$SL")" -gt 100 ] || fail "class 19 spinlock: setup -- only $(wc -l <<<"$SL") lines found under a spinlock (the scan no longer matches)"
 SPIN_BAD="$(grep -E "$SPIN_SLEEPERS_RE" <<<"$SL" | grep -vE 'GFP_ATOMIC|GFP_NOWAIT' | head -5 || true)"

@@ -2731,7 +2731,7 @@ static void cetrafs_layout_publish(struct super_block *sb, struct cetrafs_bg_lay
             set_bit(i, c->owned_bgs), set_bit(i, c->release_check);
     }
     if (READ_ONCE(cetrafs_layout_publish_hold_ms)) {
-        unsigned int ms = min_t(unsigned int, xchg(&cetrafs_layout_publish_hold_ms, 0), 5000);
+        unsigned int ms = min_t(unsigned int, cetrafs_test_take(cetrafs_layout_publish_hold_ms), 5000);
 
         atomic_set(&cetrafs_publish_holding, 1);
         mdelay(ms); /* test-only; see the parameter */
@@ -2906,7 +2906,7 @@ static int cetrafs_layout_refresh_locked(struct super_block *sb)
     rc = cetrafs_layout_walk(sb, nl, cur, NULL);
     if (!rc)
         rc = cetrafs_layout_bounds_check(sb, nl);
-    if (!rc && xchg(&cetrafs_layout_refresh_fail_once, false))
+    if (!rc && cetrafs_test_take(cetrafs_layout_refresh_fail_once))
         rc = -EUCLEAN; /* test-only; see the parameter */
     if (rc) {
         cetrafs_layout_discard(nl, cur);
@@ -3122,7 +3122,7 @@ int cetrafs_sb_layout_grow(struct super_block *sb, const cetrafs_superblock_t *n
     rc = cetrafs_grow_commit(sb, &plan);
     if (rc)
         goto out;
-    if (xchg(&cetrafs_grow_skip_local_publish, false)) {
+    if (cetrafs_test_take(cetrafs_grow_skip_local_publish)) {
         pr_info("%s: grow committed; not switching this node's layout (test)\n", sb->s_id);
         goto out; /* test-only; see the parameter */
     }
@@ -3548,7 +3548,7 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
             return rc;
         }
     }
-    if (READ_ONCE(cetrafs_sb_scribble_once) && xchg(&cetrafs_sb_scribble_once, false)) {
+    if (READ_ONCE(cetrafs_sb_scribble_once) && cetrafs_test_take(cetrafs_sb_scribble_once)) {
         /* TEST ONLY: the buffer changed after validation, as a re-read
          * would change it -- left clean, so nothing writes it back. No
          * lock: fill_super is this buffer's only user here, and the
@@ -3982,7 +3982,7 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
         }
 
         if (cetrafs_mount_register_stall_ms) /* TEST ONLY, one-shot */
-            msleep(xchg(&cetrafs_mount_register_stall_ms, 0));
+            msleep(cetrafs_test_take(cetrafs_mount_register_stall_ms));
 
         /* A device that cannot be written cannot carry this node's
          * membership: registering, the heartbeat and recovery all write
@@ -4047,7 +4047,7 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
                 return rc;
             }
             if (cetrafs_mount_post_register_stall_ms) /* TEST ONLY, one-shot */
-                msleep(xchg(&cetrafs_mount_post_register_stall_ms, 0));
+                msleep(cetrafs_test_take(cetrafs_mount_post_register_stall_ms));
             CETRAFS_MOUNT_FAIL_POINT(1);
 
             /* Post-registration single-mounter re-check (no-CAW only). The
@@ -7918,7 +7918,7 @@ unsigned int cetrafs_sb_waive_pending_discards(struct super_block *sb)
     upto = (unsigned long) atomic64_read(&sbi->discard_pending_stamp);
     if (READ_ONCE(cetrafs_discard_waive_any))
         upto = ULONG_MAX >> 2;
-    ms = READ_ONCE(cetrafs_discard_waive_stall_ms) ? xchg(&cetrafs_discard_waive_stall_ms, 0) : 0;
+    ms = READ_ONCE(cetrafs_discard_waive_stall_ms) ? cetrafs_test_take(cetrafs_discard_waive_stall_ms) : 0;
     if (ms)
         msleep(min(ms, 10000U)); /* test-only; see the parameter */
     xa_for_each(&sbi->discard_pending, idx, e) {
@@ -9201,7 +9201,7 @@ s64 cetrafs_sb_set_bg_epoch(struct super_block *sb, u32 bg_id, u64 seq)
      * the cache -- holds every durable effect of what is dropped. */
     stale = atomic64_xchg(&c->bg_free_delta[i], 0);
     {
-        unsigned int pause = xchg(&cetrafs_bg_epoch_move_stall_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_bg_epoch_move_stall_ms);
 
         if (pause) {
             pr_info("BG %u: epoch move %llu -> %llu, pausing %u ms (test)\n", bg_id, (unsigned long long) prev,
@@ -9852,7 +9852,7 @@ int cetrafs_flush_dirty_free_counts(struct super_block *sb)
             continue;
         }
         {
-            unsigned int pause = xchg(&cetrafs_zg_flush_stall_ms, 0);
+            unsigned int pause = cetrafs_test_take(cetrafs_zg_flush_stall_ms);
 
             if (pause) {
                 pr_info("ZG %u: aggregate flush of %lld in flight, pausing %u ms (test)\n", zg_id,

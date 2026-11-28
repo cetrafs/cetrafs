@@ -249,14 +249,14 @@ static void cetrafs_heartbeat_tick(struct work_struct *work)
      */
     queue_delayed_work(system_unbound_wq, &hb->work, msecs_to_jiffies(armed * 1000));
     if (READ_ONCE(cetrafs_hb_tick_stall_ms)) {
-        unsigned int ms = xchg(&cetrafs_hb_tick_stall_ms, 0); /* test-only, one tick */
+        unsigned int ms = cetrafs_test_take(cetrafs_hb_tick_stall_ms); /* test-only, one tick */
 
         if (ms)
             msleep(ms);
     }
 
     if (READ_ONCE(cetrafs_test_damage_ns_ino)) {
-        u64 ino = xchg(&cetrafs_test_damage_ns_ino, 0);
+        u64 ino = cetrafs_test_take(cetrafs_test_damage_ns_ino);
 
         if (ino)
             cetrafs_test_damage_ns(sb, ino);
@@ -442,7 +442,7 @@ static void cetrafs_heartbeat_maint(struct work_struct *work)
      * publishes need, and this bounds how long a free stays only in
      * memory. A failure keeps them held for the next tick. */
     {
-        u64 hino = xchg(&cetrafs_test_hold_record_ino, 0);
+        u64 hino = cetrafs_test_take(cetrafs_test_hold_record_ino);
 
         if (hino)
             cetrafs_test_hold_record(sb, hino); /* TEST ONLY: see the parameter */

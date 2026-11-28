@@ -1322,7 +1322,7 @@ int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_s
             if (ret)
                 break;
             if (unlikely(READ_ONCE(cetrafs_defrag_copy_stall_ms)))
-                msleep(xchg(&cetrafs_defrag_copy_stall_ms, 0)); /* TEST ONLY: between the read and the writes */
+                msleep(cetrafs_test_take(cetrafs_defrag_copy_stall_ms)); /* TEST ONLY: between the read and the writes */
             blk_start_plug(&plug);
             for (i = 0; i < nb; i++) {
                 struct buffer_head *dbh;

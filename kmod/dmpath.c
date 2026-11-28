@@ -515,7 +515,7 @@ static int cetrafs_dmpath_read(struct scsi_device *sdev, u64 lba, unsigned int n
         args.sense_len = SCSI_SENSE_BUFFERSIZE;
         args.sshdr = &sshdr;
 
-        if (READ_ONCE(cetrafs_dmpath_ua_once) && xchg(&cetrafs_dmpath_ua_once, false)) {
+        if (READ_ONCE(cetrafs_dmpath_ua_once) && cetrafs_test_take(cetrafs_dmpath_ua_once)) {
             sshdr.response_code = 0x70; /* TEST ONLY: see the parameter */
             sshdr.sense_key = UNIT_ATTENTION;
             ret = SAM_STAT_CHECK_CONDITION;
@@ -1157,7 +1157,7 @@ struct scsi_device *cetrafs_dmpath_sdev(struct block_device *bdev, bool killable
      * addresses from 0 (see cetrafs_caw_get_sdev()). */
     if (!bdev || !bdev->bd_disk || bdev_is_partition(bdev))
         return NULL;
-    if (unlikely(READ_ONCE(cetrafs_dmpath_no_path_once)) && xchg(&cetrafs_dmpath_no_path_once, false))
+    if (unlikely(READ_ONCE(cetrafs_dmpath_no_path_once)) && cetrafs_test_take(cetrafs_dmpath_no_path_once))
         return NULL;
 
 retry:

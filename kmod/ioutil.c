@@ -422,7 +422,7 @@ void cetrafs_bh_begin_update(struct buffer_head *bh)
 
     lock_buffer(bh);
     if (unlikely(READ_ONCE(cetrafs_begin_update_torn_lba)) && bh->b_blocknr == cetrafs_begin_update_torn_lba &&
-        !cetrafs_bh_pending(bh) && xchg(&cetrafs_begin_update_torn_lba, 0)) {
+        !cetrafs_bh_pending(bh) && cetrafs_test_take(cetrafs_begin_update_torn_lba)) {
         memset(bh->b_data, 0xa5, bh->b_size); /* TEST ONLY, one-shot */
         clear_buffer_uptodate(bh);
     }
@@ -430,7 +430,7 @@ void cetrafs_bh_begin_update(struct buffer_head *bh)
     clear_buffer_cetra_unread(bh);
     if (!was && !cetrafs_bh_pending(bh) && !READ_ONCE(cetrafs_begin_update_trust_cleared)) {
         atomic64_inc(&cetrafs_update_rereads);
-        if (xchg(&cetrafs_begin_update_reread_fail, false) || cetrafs_bh_reread_locked(bh)) {
+        if (cetrafs_test_take(cetrafs_begin_update_reread_fail) || cetrafs_bh_reread_locked(bh)) {
             pr_err_ratelimited("block %llu: cleared under an update and could not be read again -- it will "
                                "not be published\n",
                                (unsigned long long) bh->b_blocknr);
@@ -1139,7 +1139,7 @@ static int __cetrafs_sync_buffer(struct super_block *sb, struct buffer_head *bh,
      * the in-flight write this writer waited out. */
     if (unlikely(READ_ONCE(cetrafs_meta_gate_stall_ms)) &&
         (!READ_ONCE(cetrafs_meta_gate_stall_block) || bh->b_blocknr == READ_ONCE(cetrafs_meta_gate_stall_block))) {
-        unsigned int ms = xchg(&cetrafs_meta_gate_stall_ms, 0);
+        unsigned int ms = cetrafs_test_take(cetrafs_meta_gate_stall_ms);
 
         if (ms) {
             pr_info("meta_gate_stall: block %llu, %u ms\n", (unsigned long long) bh->b_blocknr, ms);
@@ -2560,7 +2560,7 @@ void cetrafs_cache_region_after_cas(struct super_block *sb, sector_t block, unsi
         unsigned int stall = 0;
 
         if (READ_ONCE(cetrafs_zg_patch_stall_ms) && cetrafs_is_zg_table_block(sb, block))
-            stall = xchg(&cetrafs_zg_patch_stall_ms, 0);
+            stall = cetrafs_test_take(cetrafs_zg_patch_stall_ms);
         if (stall) {
             /* Split inside the bytes this patch changes, so that the
              * half-applied image differs from both the old and the new

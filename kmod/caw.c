@@ -1704,7 +1704,7 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
         }
         ret = cetrafs_cas_nocaw(sb, fs_lba, off, region, old, new, mutate, priv, sk, region_idx);
         if (READ_ONCE(cetrafs_cas_nocaw_stall_ms))
-            msleep(xchg(&cetrafs_cas_nocaw_stall_ms, 0)); /* once */
+            msleep(cetrafs_test_take(cetrafs_cas_nocaw_stall_ms)); /* once */
         cetrafs_sb_cas_unlock(sb);
         goto out;
     }
@@ -1738,7 +1738,7 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
         }
         if (ret)
             goto out;
-        if (unlikely(READ_ONCE(cetrafs_cas_dirty_after_flush_once)) && xchg(&cetrafs_cas_dirty_after_flush_once, false))
+        if (unlikely(READ_ONCE(cetrafs_cas_dirty_after_flush_once)) && cetrafs_test_take(cetrafs_cas_dirty_after_flush_once))
             cetrafs_cas_test_dirty(sb, fs_lba); /* TEST ONLY: a local writer, after the flush */
 
         if (attempt == 0 && seed && seed_len == region) {
@@ -1874,7 +1874,7 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
         }
 
         if (unlikely(READ_ONCE(cetrafs_cas_stall_ino)) && fs_lba == cetrafs_inode_lba(sb, cetrafs_cas_stall_ino) &&
-            xchg(&cetrafs_cas_stall_ino, 0))
+            cetrafs_test_take(cetrafs_cas_stall_ino))
             msleep(READ_ONCE(cetrafs_cas_stall_ms)); /* TEST ONLY: between the read and the swap */
         /*
          * And again here, last, on every attempt: the gates above come
@@ -1893,11 +1893,11 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
         /* Once a swap is undecided, nothing may end this call short of
          * an answer: an -EINTR from a killed wait for a path stopped
          * the mount (M-21). */
-        if (image_only && READ_ONCE(cetrafs_cas_late_image_once) && xchg(&cetrafs_cas_late_image_once, false))
+        if (image_only && READ_ONCE(cetrafs_cas_late_image_once) && cetrafs_test_take(cetrafs_cas_late_image_once))
             WRITE_ONCE(cetrafs_caw_timeout_late_preread_once, true); /* TEST ONLY: see the parameter */
         ret = cetrafs_caw(sb->s_bdev, dev_lba, 1, old, new, killable && !undecided);
         if (image_only && ret == 0 && READ_ONCE(cetrafs_cas_judged_timeout_once) &&
-            xchg(&cetrafs_cas_judged_timeout_once, false))
+            cetrafs_test_take(cetrafs_cas_judged_timeout_once))
             ret = -ETIMEDOUT; /* TEST ONLY: landed, reported timed out -- see the parameter */
         {
             /* DEBUG: every inode-bitmap CAS, with everything needed to

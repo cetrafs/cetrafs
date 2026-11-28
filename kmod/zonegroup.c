@@ -445,7 +445,7 @@ static int cetrafs_zg_cas(struct super_block *sb, u32 zg_id, struct cetrafs_zg_c
 
     if (!raw_sb)
         return -EINVAL;
-    if (unlikely(READ_ONCE(cetrafs_zg_cas_contended_once)) && xchg(&cetrafs_zg_cas_contended_once, false)) {
+    if (unlikely(READ_ONCE(cetrafs_zg_cas_contended_once)) && cetrafs_test_take(cetrafs_zg_cas_contended_once)) {
         ctx->owner_moved = false;
         return -EBUSY; /* test-only, see the knob */
     }
@@ -1090,7 +1090,7 @@ static int cetrafs_zg_reconcile_free_counts(struct super_block *sb, u32 zg_id, b
         pr_warn("ZG %u: dropping an accrued aggregate delta of %lld -- this claim recounts the members\n", zg_id,
                 (long long) stale);
     {
-        unsigned int pause = xchg(&cetrafs_zg_reconcile_stall_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_zg_reconcile_stall_ms);
 
         if (pause) {
             pr_info("ZG %u reconcile: delta dropped, pausing %u ms (test), claim mutex held=%d\n", zg_id, pause,
@@ -1387,7 +1387,7 @@ static int __cetrafs_zg_try_claim_one(struct super_block *sb,
          */
         struct cetrafs_zg_cas_ctx rctx = {.my_node_id = my_node_id, .claim = true, .reassert = true};
 
-        if (xchg(&cetrafs_zg_reassert_lost_once, false)) {
+        if (cetrafs_test_take(cetrafs_zg_reassert_lost_once)) {
             ret = -EBUSY; /* TEST ONLY: as a steal that landed first answers */
             rctx.owner_moved = true;
         } else {
@@ -1731,7 +1731,7 @@ MODULE_PARM_DESC(zg_settle_stall_ms, "TEST ONLY: pause once in a Zone Group stea
  * held across it. */
 static void cetrafs_zg_settle_test_stall(struct super_block *sb)
 {
-    unsigned int stall = xchg(&cetrafs_zg_settle_stall_ms, 0);
+    unsigned int stall = cetrafs_test_take(cetrafs_zg_settle_stall_ms);
 
     if (stall) {
         pr_info("ZG claim: settle stall, claim mutex held=%d\n", cetrafs_sb_zg_claim_busy(sb));
@@ -2343,7 +2343,7 @@ static int cetrafs_zg_try_release_one(struct super_block *sb, u32 zg_id, u32 my_
         if (cetrafs_sb_bg_owner(sb, b) == zg_id && cetrafs_bg_release_bitmap_ready(sb, b))
             goto out_undrain; /* not provably empty, or not durable: keep it */
     {
-        unsigned int pause = xchg(&cetrafs_zg_release_stall_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_zg_release_stall_ms);
 
         if (pause) {
             pr_info("ZG %u release: members ready, pausing %u ms before the CAS (test)\n", zg_id, pause);
@@ -3434,7 +3434,7 @@ static int cetrafs_zg_drain_one(struct super_block *sb, u32 zg_id, bool may_wait
     atomic64_add(qblocks, &cetrafs_pf_drain_blocks);
     atomic64_inc(&cetrafs_pf_drain_sweeps);
     {
-        unsigned int ms = xchg(&cetrafs_pf_drain_consume_stall_ms, 0);
+        unsigned int ms = cetrafs_test_take(cetrafs_pf_drain_consume_stall_ms);
 
         if (ms)
             msleep(ms); /* TEST ONLY: see the parameter */
@@ -3591,7 +3591,7 @@ static int cetrafs_zg_drain_one(struct super_block *sb, u32 zg_id, bool may_wait
          * is reported by the next group's beat, and the frees refuse on
          * their own meanwhile. */
         (void) cetrafs_sb_mount_beat(sb);
-        if (applied && (ms = xchg(&cetrafs_pf_apply_stall_ms, 0)))
+        if (applied && (ms = cetrafs_test_take(cetrafs_pf_apply_stall_ms)))
             msleep(ms); /* TEST ONLY, one-shot */
         if (last < first) {
             pr_warn_ratelimited("pending free: ZG %u lba=%llu count=%u wraps -- skipping it, left for the scrub\n",

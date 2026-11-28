@@ -1816,8 +1816,8 @@ static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const c
         ret = cetrafs_cas_record_fd_seeded(sb, lba, NULL, 0, cetrafs_fd_write_mutate, &ctx);
         if (self)
             cetrafs_inode_claim_unlock(self);
-        if (!ret && xchg(&cetrafs_fd_cas_lost_ack, false)) {
-            if (xchg(&cetrafs_fd_cas_lost_ack_moved, false))
+        if (!ret && cetrafs_test_take(cetrafs_fd_cas_lost_ack)) {
+            if (cetrafs_test_take(cetrafs_fd_cas_lost_ack_moved))
                 cetrafs_fd_publish_moved(sb, ino, lba, src, self);
             ret = -EIO; /* TEST ONLY: landed, reported as an outcome unknown */
         }
@@ -1844,7 +1844,7 @@ static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const c
              * or punch reported done what nobody knows is on the device
              * (audit 2026-11-15 BL-79). The bookkeeping below still
              * runs: the swap did land on the device. */
-            fret = xchg(&cetrafs_fd_post_flush_fail, false) ? -EIO : cetrafs_publish_flush(sb);
+            fret = cetrafs_test_take(cetrafs_fd_post_flush_fail) ? -EIO : cetrafs_publish_flush(sb);
             if (fret)
                 cetrafs_sb_fatal(sb, "inode %llu: the device refused a cache flush after a publish (%d)",
                                  (unsigned long long) ino, fret);
@@ -2172,7 +2172,7 @@ static int __cetrafs_write_raw_inode(struct super_block *sb, u64 ino, const cetr
     cetrafs_rec_epoch_bump(sb, bh->b_blocknr);
     if (unlikely(READ_ONCE(cetrafs_record_publish_stall_ms)) &&
         (!READ_ONCE(cetrafs_record_publish_stall_ino) || ino == READ_ONCE(cetrafs_record_publish_stall_ino))) {
-        unsigned int t = xchg(&cetrafs_record_publish_stall_ms, 0); /* test-only, one-shot; see the parameter */
+        unsigned int t = cetrafs_test_take(cetrafs_record_publish_stall_ms); /* test-only, one-shot; see the parameter */
 
         if (t) {
             pr_info("TEST: record write of ino %llu stalled %u ms after its cache publish\n",
@@ -2230,15 +2230,9 @@ int cetrafs_write_raw_inode_new(struct super_block *sb, u64 ino, const cetrafs_i
 
 /* TEST ONLY: the whole-record writer publishes without fd_pub_mutex --
  * the unordered publish, for tests/kernel/refresh_dir_growth_publish.sh. */
-static bool cetrafs_record_publish_unlocked;
+bool cetrafs_record_publish_unlocked;
 cetrafs_test_param(record_publish_unlocked, cetrafs_record_publish_unlocked, bool, 0644);
 MODULE_PARM_DESC(record_publish_unlocked, "TEST ONLY: whole-record writes publish without fd_pub_mutex");
-
-/* For a file-sector publisher outside this file (directory growth). */
-bool cetrafs_record_publish_locked(void)
-{
-    return !READ_ONCE(cetrafs_record_publish_unlocked);
-}
 
 /*
  * The whole-record write for a record whose in-core object 'self' this
@@ -2604,7 +2598,7 @@ static int cetrafs_vfs_stat_cas_mutate(void *image, unsigned int len, void *priv
         return -EINVAL;
     memset(&rec, 0, sizeof(rec));
     cetrafs_inode_fd_from_image(&rec, image);
-    if (unlikely(READ_ONCE(cetrafs_stat_mutate_damage_once)) && xchg(&cetrafs_stat_mutate_damage_once, false))
+    if (unlikely(READ_ONCE(cetrafs_stat_mutate_damage_once)) && cetrafs_test_take(cetrafs_stat_mutate_damage_once))
         rec.fd_checksum ^= cpu_to_le64(1); /* TEST ONLY: damage in the mutator's own read */
 
     /* The fd sector's identity echo is this sector's reuse guard. */
@@ -3492,7 +3486,7 @@ int cetrafs_inode_apply_size_from_raw(struct inode *inode, const cetrafs_inode_t
      */
     for (attempt = 0;; attempt++) {
         bool contended = READ_ONCE(cetrafs_cold_size_contend) ||
-                         (READ_ONCE(cetrafs_apply_trylock_fail_once) && xchg(&cetrafs_apply_trylock_fail_once, false));
+                         (READ_ONCE(cetrafs_apply_trylock_fail_once) && cetrafs_test_take(cetrafs_apply_trylock_fail_once));
 
         if (!contended && inode_trylock(inode)) {
             if (unguarded || down_read_trylock(&inode->i_mapping->invalidate_lock))
@@ -3528,7 +3522,7 @@ int cetrafs_inode_apply_size_from_raw(struct inode *inode, const cetrafs_inode_t
         if (unlikely(stall)) { /* TEST ONLY */
             pr_info("TEST cold_size_store_stall: ino=%llu held (blocks %llu)\n", (unsigned long long) inode->i_ino,
                     (unsigned long long) blocks);
-            msleep(min_t(unsigned int, xchg(&cetrafs_cold_size_store_stall_ms, 0), 10000));
+            msleep(min_t(unsigned int, cetrafs_test_take(cetrafs_cold_size_store_stall_ms), 10000));
             pr_info("TEST cold_size_store_stall: ino=%llu storing blocks %llu over %llu\n",
                     (unsigned long long) inode->i_ino, (unsigned long long) blocks, (u64) inode->i_blocks);
         }

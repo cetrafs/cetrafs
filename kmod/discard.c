@@ -771,7 +771,7 @@ long cetrafs_fitrim_ioctl(struct file *file, struct fstrim_range __user *arg)
 
             if (cetrafs_trim_discard_stall_ms)
                 msleep(cetrafs_trim_discard_stall_ms); /* test-only; see the parameter */
-            if (READ_ONCE(cetrafs_discard_aim_at_bitmap) && xchg(&cetrafs_discard_aim_at_bitmap, false)) {
+            if (READ_ONCE(cetrafs_discard_aim_at_bitmap) && cetrafs_test_take(cetrafs_discard_aim_at_bitmap)) {
                 u64 bmap_lba = 0;
 
                 /* test-only: from the group's FIRST bitmap block -- the one

@@ -643,7 +643,7 @@ void cetrafs_inode_drop_reservation(struct inode *inode)
     spin_unlock(&ci->resv_lock);
 
     if (unlikely(READ_ONCE(cetrafs_resv_drop_stall_ms)))
-        msleep(xchg(&cetrafs_resv_drop_stall_ms, 0)); /* TEST ONLY, one-shot */
+        msleep(cetrafs_test_take(cetrafs_resv_drop_stall_ms)); /* TEST ONLY, one-shot */
 
     /* Free FIRST, unpublish after: the span still covers these blocks
      * while we hand them back, so a scrub running concurrently skips
@@ -791,7 +791,7 @@ void cetrafs_inode_set_reservation(struct inode *inode, u64 next, u32 count, u32
     spin_unlock(&ci->resv_lock);
 
     if (unlikely(READ_ONCE(cetrafs_resv_install_stall_ms)))
-        msleep(xchg(&cetrafs_resv_install_stall_ms, 0)); /* TEST ONLY, one-shot */
+        msleep(cetrafs_test_take(cetrafs_resv_install_stall_ms)); /* TEST ONLY, one-shot */
 
     /* Give the old remainder back while the published span still covers
      * it (so the scrub leaves those bits to us), then re-point the span
@@ -3569,7 +3569,7 @@ reread:
     }
 
     {
-        unsigned int pause = xchg(&cetrafs_lock_open_pause_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_lock_open_pause_ms);
 
         if (pause)
             msleep(pause); /* test-only: see the parameter */
@@ -4000,7 +4000,7 @@ reread:
             goto out_give_back;
         }
     }
-    if (want_write && READ_ONCE(cetrafs_open_refresh_fail_once) && xchg(&cetrafs_open_refresh_fail_once, false)) {
+    if (want_write && READ_ONCE(cetrafs_open_refresh_fail_once) && cetrafs_test_take(cetrafs_open_refresh_fail_once)) {
         pr_warn("ino=%llu open-boundary refresh refused: -16 (test injection)\n", (unsigned long long) inode->i_ino);
         ret = -EBUSY;
         goto out_give_back;
@@ -4050,7 +4050,7 @@ reread:
         int rret;
 
         if (READ_ONCE(cetrafs_open_presence_stall_ms))
-            msleep(xchg(&cetrafs_open_presence_stall_ms, 0)); /* test-only, one-shot; see the parameter */
+            msleep(cetrafs_test_take(cetrafs_open_presence_stall_ms)); /* test-only, one-shot; see the parameter */
         rret = cetrafs_lock_fail_reader_publish ? -EIO : cetrafs_lock_cas(inode, &rctx, &raw);
         /* A background move pinned the file between the check above and
          * this swap. The check asks such a pin back and waits
@@ -5648,7 +5648,7 @@ static void cetrafs_verdict_publish_stall(void)
 
     if (!READ_ONCE(cetrafs_verdict_publish_stall_ms))
         return;
-    ms = xchg(&cetrafs_verdict_publish_stall_ms, 0); /* test-only, one fill */
+    ms = cetrafs_test_take(cetrafs_verdict_publish_stall_ms); /* test-only, one fill */
     if (ms)
         msleep(ms);
 }
@@ -5783,7 +5783,7 @@ bool cetrafs_inode_foreign_opener_cached(struct inode *inode)
     v = cetrafs_inode_has_foreign_opener(inode, READ_ONCE(cetrafs_verdict_fill_reclaims));
     atomic64_inc(&cetrafs_verdict_fills);
     if (READ_ONCE(cetrafs_verdict_fill_stall_ms)) {
-        unsigned int ms = xchg(&cetrafs_verdict_fill_stall_ms, 0); /* test-only, one fill */
+        unsigned int ms = cetrafs_test_take(cetrafs_verdict_fill_stall_ms); /* test-only, one fill */
 
         if (ms)
             msleep(ms);
@@ -5937,7 +5937,7 @@ static bool cetrafs_inode_read_stamp_check(struct inode *inode)
             cetrafs_inode_note_stamp(inode, raw, my_node_id);
             atomic64_inc(&cetrafs_read_stamp_fills);
             if (READ_ONCE(cetrafs_verdict_fill_stall_ms)) {
-                unsigned int ms = xchg(&cetrafs_verdict_fill_stall_ms, 0); /* test-only, one fill */
+                unsigned int ms = cetrafs_test_take(cetrafs_verdict_fill_stall_ms); /* test-only, one fill */
 
                 if (ms)
                     msleep(ms);
@@ -6143,7 +6143,7 @@ static int cetrafs_lock_clear_on_disk(struct inode *inode)
     cetrafs_inode_t raw;
     int ret;
 
-    if (READ_ONCE(cetrafs_flock_clear_fail_once) && xchg(&cetrafs_flock_clear_fail_once, false)) {
+    if (READ_ONCE(cetrafs_flock_clear_fail_once) && cetrafs_test_take(cetrafs_flock_clear_fail_once)) {
         pr_err("lock clear: ino=%llu failed: -5 (test injection)\n", (unsigned long long) inode->i_ino);
         return -EIO;
     }
@@ -7469,7 +7469,7 @@ static int cetrafs_lock_resume(struct inode *inode)
         cetrafs_invalidate_raw_inode(sb, inode->i_ino);
         ret = cetrafs_read_raw_inode(sb, inode->i_ino, &raw);
         if (!ret && READ_ONCE(cetrafs_lock_resume_reread_fail_once) &&
-            xchg(&cetrafs_lock_resume_reread_fail_once, false))
+            cetrafs_test_take(cetrafs_lock_resume_reread_fail_once))
             ret = -EIO; /* TEST ONLY */
         if (ret) {
             pr_err("lock: ino=%llu resume could not re-read the record (%d) -- giving the lock back\n",

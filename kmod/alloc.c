@@ -987,7 +987,7 @@ void cetrafs_alloc_retry_reclaim(struct super_block *sb)
                         (unsigned long long) pend[i].ino);
             continue;
         }
-        if (unlikely(xchg(&cetrafs_reclaim_retry_damaged_once, false)))
+        if (unlikely(cetrafs_test_take(cetrafs_reclaim_retry_damaged_once)))
             ret = -EUCLEAN; /* test-only; see the parameter */
         else
             ret = cetrafs_inode_reclaim_claim(sb, pend[i].ino, pend[i].generation, pend[i].mode, &seq);
@@ -1333,10 +1333,10 @@ int cetrafs_alloc_inode(struct super_block *sb, u64 *out_ino)
              * write seen torn converges on a re-read; one that does not
              * is damage, and this number is not handed out. */
             int tries;
-            bool bad = READ_ONCE(cetrafs_birth_seed_bad_once) && xchg(&cetrafs_birth_seed_bad_once, false);
+            bool bad = READ_ONCE(cetrafs_birth_seed_bad_once) && cetrafs_test_take(cetrafs_birth_seed_bad_once);
 
             ret = 0;
-            if ((READ_ONCE(cetrafs_birth_seed_tear_once) && xchg(&cetrafs_birth_seed_tear_once, false)) || bad)
+            if ((READ_ONCE(cetrafs_birth_seed_tear_once) && cetrafs_test_take(cetrafs_birth_seed_tear_once)) || bad)
                 raw.mode ^= cetrafs_cpu_to_le32(1); /* TEST ONLY: see the parameter */
             for (tries = 0; tries < 5 && cetrafs_inode_crc_ns(&raw) != (u32) cetrafs_le64(raw.ns_checksum); tries++) {
                 usleep_range(200, 800);
@@ -2447,7 +2447,7 @@ int cetrafs_bg_apply_free_delta(struct super_block *sb, u32 bg_id)
         return 0;
     ctx.value = delta;
     {
-        unsigned int pause = xchg(&cetrafs_bg_flush_stall_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_bg_flush_stall_ms);
 
         if (pause) {
             pr_info("BG %u: free-count flush of %lld in flight, pausing %u ms (test)\n", bg_id, (long long) delta,
@@ -2660,7 +2660,7 @@ static bool cetrafs_alloc_bg_gone(struct super_block *sb, u32 bg_id)
 
 static int cetrafs_alloc_check_owned(struct super_block *sb, u32 bg_id, const struct cetrafs_bg_geom *bg)
 {
-    unsigned int pause = xchg(&cetrafs_alloc_pause_before_lock_ms, 0);
+    unsigned int pause = cetrafs_test_take(cetrafs_alloc_pause_before_lock_ms);
 
     if (pause)
         msleep(pause);
@@ -2704,9 +2704,9 @@ static bool cetrafs_alloc_test_enospc(struct super_block *sb, u32 bg_id)
 {
     unsigned int n;
 
-    if (READ_ONCE(cetrafs_alloc_force_enospc_once) && xchg(&cetrafs_alloc_force_enospc_once, false))
+    if (READ_ONCE(cetrafs_alloc_force_enospc_once) && cetrafs_test_take(cetrafs_alloc_force_enospc_once))
         return true;
-    n = READ_ONCE(cetrafs_alloc_inflate_once) ? xchg(&cetrafs_alloc_inflate_once, 0) : 0;
+    n = READ_ONCE(cetrafs_alloc_inflate_once) ? cetrafs_test_take(cetrafs_alloc_inflate_once) : 0;
     if (!n)
         return false;
     /* A count that lies, aggregate included, on a group then found full. */
@@ -2734,7 +2734,7 @@ int cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 *out_lba)
     if (cetrafs_sb_is_fenced(sb))
         return -EIO; /* self-fenced */
     if (unlikely(READ_ONCE(cetrafs_alloc_pause_before_geom_ms))) {
-        unsigned int pause = xchg(&cetrafs_alloc_pause_before_geom_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_alloc_pause_before_geom_ms);
 
         if (pause)
             msleep(pause); /* TEST ONLY: see the parameter */
@@ -3088,7 +3088,7 @@ int cetrafs_alloc_data_run_resv(struct super_block *sb, u32 bg_id, u64 count, u6
         for (b = 0; b < count; b++) {
             if (!(b & 4095))
                 cond_resched(); /* class 13 */
-            if (b == 1 && READ_ONCE(cetrafs_run_alloc_fail_once) && xchg(&cetrafs_run_alloc_fail_once, false))
+            if (b == 1 && READ_ONCE(cetrafs_run_alloc_fail_once) && cetrafs_test_take(cetrafs_run_alloc_fail_once))
                 ret = -EIO; /* test-only; see the parameter */
             else if (atomic64_inc_return(&cetrafs_defrag_run_bmap_lookups))
                 ret = cetrafs_bitmap_try_alloc_exact(sb, bmap_lba, bmap_blocks, bg.data_block_count, run_start + b);
@@ -3146,7 +3146,7 @@ int cetrafs_alloc_data_run_resv(struct super_block *sb, u32 bg_id, u64 count, u6
         if (ret)
             goto out_unlock; /* -ENOSPC, or the read's error */
         for (b = 0; b < count; b++) {
-            if (b == 1 && READ_ONCE(cetrafs_run_alloc_fail_once) && xchg(&cetrafs_run_alloc_fail_once, false))
+            if (b == 1 && READ_ONCE(cetrafs_run_alloc_fail_once) && cetrafs_test_take(cetrafs_run_alloc_fail_once))
                 ret = -EIO; /* test-only; see the parameter */
             else
                 ret = cetrafs_bmap_hold_at(sb, &h, bmap_lba, bmap_blocks, run_start + b, &off,
@@ -3782,7 +3782,7 @@ static int __cetrafs_alloc_flush_bitmaps(struct super_block *sb)
          * is never synced by any later boundary, and that boundary then
          * reports success and publishes extents naming those blocks. */
         __set_bit(bg_id, taken);
-        stall = READ_ONCE(cetrafs_alloc_flush_stall_ms) ? xchg(&cetrafs_alloc_flush_stall_ms, 0) : 0;
+        stall = READ_ONCE(cetrafs_alloc_flush_stall_ms) ? cetrafs_test_take(cetrafs_alloc_flush_stall_ms) : 0;
         if (stall)
             msleep(stall); /* test-only; see the parameter */
         if (!cetrafs_read_bg_geom(sb, bg_id, &bg)) {
@@ -4351,7 +4351,7 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
             cetrafs_sb_alloc_unlock(sb);
             cond_resched();
             {
-                unsigned int ms = xchg(&cetrafs_free_chunk_stall_ms, 0);
+                unsigned int ms = cetrafs_test_take(cetrafs_free_chunk_stall_ms);
 
                 if (ms) {
                     pr_info("free: chunk stall at block %llu of extent [%llu +%u], %u ms\n",
@@ -5173,7 +5173,7 @@ int cetrafs_bg_recount_after_enospc(struct super_block *sb, u32 bg_id, s64 *out_
         alloc_held = false;
     }
     {
-        unsigned int pause = xchg(&cetrafs_reconcile_pause_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_reconcile_pause_ms);
 
         if (pause) {
             pr_info("reconcile: BG %u recounted, pausing %u ms (test)\n", bg_id, pause);
@@ -5191,7 +5191,7 @@ int cetrafs_bg_recount_after_enospc(struct super_block *sb, u32 bg_id, s64 *out_
         goto put_flush;
     }
     {
-        unsigned int pause = xchg(&cetrafs_reconcile_written_stall_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_reconcile_written_stall_ms);
 
         if (pause) {
             pr_info("reconcile: BG %u written, pausing %u ms (test)\n", bg_id, pause);
@@ -5260,7 +5260,7 @@ static int __cetrafs_reconcile_locked(struct super_block *sb, u32 bg_id, s64 *ou
     if (truth < 0)
         return (int) truth;
     {
-        unsigned int pause = xchg(&cetrafs_reconcile_pause_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_reconcile_pause_ms);
 
         if (pause) {
             pr_info("reconcile: BG %u recounted, pausing %u ms (test)\n", bg_id, pause);
@@ -5332,7 +5332,7 @@ static int __cetrafs_reconcile_locked(struct super_block *sb, u32 bg_id, s64 *ou
             return ret;
         }
         {
-            unsigned int pause = xchg(&cetrafs_reconcile_written_stall_ms, 0);
+            unsigned int pause = cetrafs_test_take(cetrafs_reconcile_written_stall_ms);
 
             if (pause) {
                 pr_info("reconcile: BG %u written, pausing %u ms (test)\n", bg_id, pause);
@@ -5812,7 +5812,7 @@ static int cetrafs_bg_release_one(struct super_block *sb, u32 zg_id, u32 b, unsi
     if (!cetrafs_sb_drain_bg(sb, b))
         return 0; /* a FITRIM holds a run in it: not empty, keep it */
     {
-        unsigned int pause = xchg(&cetrafs_bg_release_drain_stall_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_bg_release_drain_stall_ms);
 
         if (pause) {
             pr_info("BG %u release: drained, pausing %u ms (test)\n", b, pause);
@@ -5839,7 +5839,7 @@ static int cetrafs_bg_release_one(struct super_block *sb, u32 zg_id, u32 b, unsi
         cetrafs_sb_undrain_bg(sb, b); /* not provably empty, or not durable: keep it */
         return 0;
     }
-    if (xchg(&cetrafs_release_noop_free, 0)) { /* TEST ONLY: see the parameter */
+    if (cetrafs_test_take(cetrafs_release_noop_free)) { /* TEST ONLY: see the parameter */
         struct cetrafs_bg_geom g;
 
         if (!cetrafs_read_bg_geom(sb, b, &g)) {
@@ -6301,7 +6301,7 @@ static void cetrafs_pool_owe(struct super_block *sb, u32 b, u64 blocks)
 
 static void cetrafs_bg_claim_pool_stall(u32 b)
 {
-    unsigned int pause = READ_ONCE(cetrafs_bg_claim_pool_stall_ms) ? xchg(&cetrafs_bg_claim_pool_stall_ms, 0) : 0;
+    unsigned int pause = READ_ONCE(cetrafs_bg_claim_pool_stall_ms) ? cetrafs_test_take(cetrafs_bg_claim_pool_stall_ms) : 0;
 
     if (pause) {
         pr_info("BG %u claim: between its counter moves, pausing %u ms (test)\n", b, pause);
@@ -6509,7 +6509,7 @@ static int __cetrafs_bg_claim_one(struct super_block *sb, u32 zg_id, u32 b, bool
     cetrafs_sb_set_bg_discard_pending(sb, b, false);
     cetrafs_sb_set_bg_owner(sb, b, zg_id);
     {
-        unsigned int pause = xchg(&cetrafs_bg_claim_stall_ms, 0);
+        unsigned int pause = cetrafs_test_take(cetrafs_bg_claim_stall_ms);
 
         if (pause) {
             pr_info("BG %u claim: allocatable, pausing %u ms (test)\n", b, pause);
@@ -6653,7 +6653,7 @@ int cetrafs_bg_trim_pool_one(struct super_block *sb, u32 b, u64 *out_blocks)
     }
     if (ret)
         goto out;
-    pause = xchg(&cetrafs_fitrim_pool_stall_ms, 0);
+    pause = cetrafs_test_take(cetrafs_fitrim_pool_stall_ms);
     if (pause) {
         pr_info("fitrim pool: BG %u claimed, pausing %u ms (test)\n", b, pause);
         msleep(pause); /* test-only; see the parameter */
