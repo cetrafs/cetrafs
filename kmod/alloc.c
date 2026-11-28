@@ -4045,8 +4045,9 @@ MODULE_PARM_DESC(scrub_free_owner_unchecked, "TEST ONLY: the scrub's free queues
  * decision time is only a fast path -- between it and this free, a
  * defrag can allocate-and-publish a destination run over these very
  * bits (both sides of that happen under this same mutex), and
- * freeing them then leaves blocks referenced and marked FREE. Owner paths keep the plain variant: the reservation
- * DROP deliberately frees blocks its own span still covers.
+ * freeing them then leaves blocks referenced and marked FREE. Owner
+ * paths keep the plain variant: the reservation DROP deliberately frees
+ * blocks its own span still covers.
  *
  * alloc_seq (NULL = unchecked): the Block Group's allocation count from
  * before the scrub's evidence, rechecked under alloc_mutex with each bit
@@ -4108,9 +4109,6 @@ bool cetrafs_lba_run_is_ours(struct super_block *sb, u64 lba, u64 count)
     return lba >= data_start && lba + count <= data_start + bg.data_block_count;
 }
 
-/* resv_seq: NULL for an owner's free; the scrub passes the registry's
- * release count over this group's data region from before its evidence
- * (cetrafs_sb_resv_seq_range()). */
 /* TEST ONLY: a one-shot stall where the direct free lets go of
  * alloc_mutex between chunks, and the old loop that asked nothing after
  * it (tests/kernel/free_chunk_fence.sh). */
@@ -4126,7 +4124,10 @@ static bool cetrafs_free_forget_first;
 cetrafs_test_param(free_forget_first, cetrafs_free_forget_first, bool, 0644);
 MODULE_PARM_DESC(free_forget_first, "TEST ONLY: drop held-back tree edits in a freed range before validating it");
 
-/* out_freed: the blocks this call cleared (only the direct path clears any). */
+/* resv_seq: NULL for an owner's free; the scrub passes the registry's
+ * release count over this group's data region from before its evidence
+ * (cetrafs_sb_resv_seq_range()).
+ * out_freed: the blocks this call cleared (only the direct path clears any). */
 static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count, const u64 *resv_seq, const u64 *alloc_seq, u64 *out_freed, struct cetrafs_free_batch *fb)
 {
     struct cetrafs_bmap_hold fh = {0}; /* the bitmap block the loop holds */
@@ -4190,26 +4191,6 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
         return -EINVAL;
     }
 
-    /*
-     * A block in a ZG this node does NOT own must never be freed
-     * directly: that is an unsynchronized cross-node read-modify-write
-     * of the owner's bitmap and counters, which is exactly how blocks
-     * get double-allocated. It goes on the owner's
-     * pending-free queue instead.
-     *
-     * The guard is "can this volume have more than one node at a time?",
-     * which is now exactly "does the device have atomic CAW?" -- the
-     * same condition fs.c's mount gate enforces. A volume without it
-     * admits only a single mounter, so there is no foreign owner to
-     * queue for and the direct free is correct (this is also what keeps
-     * the loop harness on the fast path).
-     */
-    /* A Block Group goes back to the unowned pool only once it is EMPTY
-     * (cetrafs_bg_release_empty()), so an extent that points into one
-     * describes blocks nobody allocated: damage, not a free. Its bitmap
-     * is nobody's to change -- the next claimer owns it -- and there is
-     * no queue to send it to. This used to fail inside the queue lookup
-     * with -EINVAL, unlogged, and every caller drops a free's error. */
     /* The scrub's free judged a group of ours, its bits set: a group
      * now FREE or another's was released or taken since -- its verdict
      * is stale, not the volume damaged, and nothing of it is ours to
@@ -4221,6 +4202,12 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
                 (unsigned long long) lba, count);
         return -EAGAIN;
     }
+    /* A Block Group goes back to the unowned pool only once it is EMPTY
+     * (cetrafs_bg_release_empty()), so an extent that points into one
+     * describes blocks nobody allocated: damage, not a free. Its bitmap
+     * is nobody's to change -- the next claimer owns it -- and there is
+     * no queue to send it to. This used to fail inside the queue lookup
+     * with -EINVAL, unlogged, and every caller drops a free's error. */
     if (bg.owner_zg == CETRAFS_BG_OWNER_FREE) {
         pr_err_ratelimited("free: extent [%llu +%u) is in BG %u, which no Zone Group owns -- a reference to "
                            "unallocated blocks; not freeing (fsck)\n",
@@ -4250,12 +4237,22 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
         cetrafs_deferred_forget_range(sb, lba, count);
     }
 
+    /*
+     * A block in a ZG this node does NOT own must never be freed
+     * directly: that is an unsynchronized cross-node read-modify-write
+     * of the owner's bitmap and counters, which is exactly how blocks
+     * get double-allocated. It goes on the owner's
+     * pending-free queue instead.
+     *
+     * The guard is "can this volume have more than one node at a time?",
+     * which is now exactly "does the device have atomic CAW?" -- the
+     * same condition fs.c's mount gate enforces. A volume without it
+     * admits only a single mounter, so there is no foreign owner to
+     * queue for and the direct free is correct (this is also what keeps
+     * the loop harness on the fast path).
+     */
     if (cetrafs_sb_caw_available(sb) || cetrafs_pf_force_foreign) {
         if (cetrafs_pf_force_foreign || !cetrafs_sb_zg_owned_cached(sb, bg.owner_zg)) {
-            /* The stamp is the descriptor as read above -- refreshed,
-             * for a group we do not own. Read older than the device it
-             * can only make the drain drop this entry: a leak, the safe
-             * direction (rule 6). */
             /*
              * The extent joins a batch. A full queue leaks what it cannot
              * place -- its owner behind, or dead and flagged for the
