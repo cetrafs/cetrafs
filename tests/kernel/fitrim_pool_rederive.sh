@@ -80,13 +80,19 @@ round() {
     ct_param_set test_uncache_zg 0
     wait_for 5 "dmesg_since '$mark' | grep -q 'forgetting ownership of ZG 0'" ||
         { fail "setup $ctl: the heartbeat never forgot Zone Group 0"; wait "$ft" || true; ct_exit; }
-    sleep 2 # the re-attach tick
+    # The same tick's claim pass re-attaches it. Waited for, not slept
+    # for: a tick slowed by the rest of its work left the write to find
+    # no owned Zone Group, and its ENOSPC said nothing about the derive.
+    wait_for 15 "dmesg_since '$mark' | sed -n '/forgetting ownership of ZG 0/,\$p' | grep -q 'ZG claim: own 1 of'" ||
+        { fail "setup $ctl: Zone Group 0 was never re-attached after it was forgotten"; wait "$ft" || true; ct_exit; }
     dd if=/dev/urandom of="$mnt/victim" bs=1M count=8 oflag=direct status=none &
     dd=$!
     LANDED_EARLY=0
     wait_for 4 "! kill -0 $dd 2>/dev/null" && LANDED_EARLY=1
     wait "$ft" || true
-    wait "$dd" || true
+    DD_OK=1
+    wait "$dd" || DD_OK=0
+    [ "$DD_OK" = 1 ] || LANDED_EARLY=0 # an error inside the hold is not a write that landed
     ct_param_set discard_issue_stall_ms 0
     ct_param_set fitrim_pool_stall_ms 0
     log="$(dmesg_since "$mark")"
@@ -115,5 +121,6 @@ log "fixed: a drained group stays drained"
 round 0
 [ "$LANDED_EARLY" = 0 ] && pass "fixed: the write waited for the release" ||
     fail "fixed: the write completed inside the hold -- it allocated somewhere it may not"
+[ "$DD_OK" = 1 ] && pass "fixed: and then completed" || fail "fixed: the write failed after the release"
 [ -z "$FSCK_ERR" ] && pass "fixed: fsck clean" || fail "fixed: fsck: $FSCK_ERR"
 ct_exit
