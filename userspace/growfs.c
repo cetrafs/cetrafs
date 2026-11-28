@@ -627,7 +627,12 @@ int main(int argc, char **argv)
     cetrafs_superblock_t sb;
     u8 *blk = (u8 *) xcalloc(1, CETRAFS_BLOCK_SIZE);
 
-    read_block(fd, CETRAFS_SB_BLOCK_NR, blk);
+    /* Block 0 as the device has it, not as this host cached it: a peer
+     * grows a volume through its own I/O, and what this run writes is
+     * built from what it reads here (class 57). */
+    if (cetrafs_pread_device(fd, blk, CETRAFS_BLOCK_SIZE, (off_t) CETRAFS_SB_BLOCK_NR * CETRAFS_BLOCK_SIZE) !=
+        (ssize_t) CETRAFS_BLOCK_SIZE)
+        die_dev("%s: cannot read block 0: %s", dev, strerror(errno));
     memcpy(&sb, blk, sizeof(sb));
 
     if (cetrafs_le32(sb.magic) != CETRAFS_MAGIC)
@@ -722,7 +727,7 @@ int main(int argc, char **argv)
 
             memset(&copy, 0, sizeof(copy));
             if (dev_blocks > CETRAFS_SB_REPLICA_NR &&
-                pread(fd, &copy, sizeof(copy), (off_t) CETRAFS_SB_REPLICA_NR * CETRAFS_BLOCK_SIZE) ==
+                cetrafs_pread_device(fd, &copy, sizeof(copy), (off_t) CETRAFS_SB_REPLICA_NR * CETRAFS_BLOCK_SIZE) ==
                     (ssize_t) sizeof(copy) &&
                 cetrafs_le32(copy.magic) == (uint32_t) CETRAFS_MAGIC &&
                 (uint32_t) cetrafs_le64(copy.checksum) ==
