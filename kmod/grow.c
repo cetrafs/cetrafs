@@ -105,6 +105,13 @@ static int cetrafs_grow_link_mutate(void *image, unsigned int len, void *priv)
     return 0;
 }
 
+/* TEST ONLY: every header check of a live grow's walk sleeps this long,
+ * so a small grow's walk lasts as long as a large one's on a slow LUN
+ * (tests/kernel/grow_claim_renewed.sh). */
+static unsigned int cetrafs_grow_walk_stall_ms;
+cetrafs_test_param(grow_walk_stall_ms, cetrafs_grow_walk_stall_ms, uint, 0644);
+MODULE_PARM_DESC(grow_walk_stall_ms, "TEST ONLY: sleep this long in each Block Group header check of a live grow");
+
 /*
  * A Block Group the grow adds becomes reachable the moment the grow
  * publishes: the pool hands it to a claim and the allocator reads its
@@ -114,18 +121,11 @@ static int cetrafs_grow_link_mutate(void *image, unsigned int len, void *priv)
  * not durably (rule 5). Until now only fsck read these headers, after
  * the grow had already published over them.
  *
- * Grow only, one forced-fresh read per new group. The header and the
- * bitmap zeroing reach the device under the same sync in growfs, so a
- * durable header is also the witness for the bitmap.
+ * Grow only: one forced-fresh read of each new group's header, then one
+ * per block of its bitmap (below) -- the header alone is not taken as
+ * the witness for the bitmap (audit L8).
  * tests/kernel/grow_live_bg_header.sh.
  */
-/* TEST ONLY: every header check of a live grow's walk sleeps this long,
- * so a small grow's walk lasts as long as a large one's on a slow LUN
- * (tests/kernel/grow_claim_renewed.sh). */
-static unsigned int cetrafs_grow_walk_stall_ms;
-cetrafs_test_param(grow_walk_stall_ms, cetrafs_grow_walk_stall_ms, uint, 0644);
-MODULE_PARM_DESC(grow_walk_stall_ms, "TEST ONLY: sleep this long in each Block Group header check of a live grow");
-
 int cetrafs_grow_check_bg_header(struct super_block *sb, u32 bg_id, u64 start, u64 len)
 {
     static const u8 zero[8] = {0};
@@ -229,15 +229,15 @@ struct cetrafs_grow_sb_ctx {
     const cetrafs_superblock_t *cur, *nw;
 };
 
-/* Block 0: replaced only if it is still byte for byte the superblock
- * this grow was checked against. The bytes past the structure are left
- * as they are. */
 static void cetrafs_grow_sb_restamp(cetrafs_superblock_t *s)
 {
     s->checksum = cpu_to_le64(0);
     s->checksum = cpu_to_le64((u64) ~crc32c(~0U, s, sizeof(*s)));
 }
 
+/* Block 0: replaced only if it is still byte for byte the superblock
+ * this grow was checked against. The bytes past the structure are left
+ * as they are. */
 static int cetrafs_grow_sb_mutate(void *image, unsigned int len, void *priv)
 {
     struct cetrafs_grow_sb_ctx *ctx = priv;
@@ -457,18 +457,14 @@ int cetrafs_grow_commit(struct super_block *sb, struct cetrafs_grow_plan *plan)
  *
  * PRESENCE, not liveness: the mount gate's check
  * (cetrafs_node_repair_claim_exists()) watches the claim's heartbeat
- * move, sleeping up to a stale window, and the caller here is the very
- * process whose renewal timer moves it -- its SIGALRM interrupted that
- * sleep and every grow failed with EINTR. A grower that loses its row
- * stops itself (its timer finds the row taken); what this adds is that
- * nothing publishes while NO growfs claim is held. A dead growfs's row
- * would satisfy it, and also blocks every mount until it goes stale.
+ * move, sleeping up to a stale window. A dead growfs's row satisfies
+ * this, and also blocks every mount until it goes stale.
+ *
+ * Asked by the mount's heal (cetrafs_grow_heal_pool()): it says whether
+ * SOME grow is live, which is all the heal needs (a claim it leaves
+ * alone costs nothing). The ioctl asks the caller's own claim,
+ * cetrafs_grow_claim_owned(), except under the test-only grow_claim_any.
  */
-/* 0 when a growfs claim is on the device, -EBUSY when none is, -EIO
- * when the registry cannot be read (not knowing is not "none"). Asked
- * by the mount's heal only: it says whether SOME grow is live, which
- * is all the heal needs (a claim it leaves alone costs nothing). The
- * ioctl asks the caller's own claim, cetrafs_grow_claim_owned(). */
 static int cetrafs_grow_claim_present(struct super_block *sb)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
