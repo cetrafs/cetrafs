@@ -814,6 +814,47 @@ whole range is known discarded). The cost is device time on a
 background path, and a loop device has none to measure.
 **Guarded by:** `tests/kernel/handback_budget_first.sh`.
 
+## 25. The per-block address check stays on the map path
+
+Every extent's physical address is checked before I/O is aimed at it:
+`cetrafs_extent_addr_check()` (kmod.h) runs `cetrafs_lba_run_check()`,
+the box test followed by the one-Block-Group data-region test. The
+extent's `ee_start` is 48 bits read off the device, and a checksum
+does not prove an address is valid (rule 19). This check is what keeps
+an extent that names the inode table or a group's bitmap from being
+written through. It stays inline on the map path. On a volume that was
+never grown, the group half is one division and two loads; on a grown
+one it is a binary search over the group starts held in memory.
+
+**Measured:** a kernel microbenchmark on an FC LUN ran 10 million
+checks over one Block Group's data region, with every call on a valid
+address, so the full check runs and no refusal path is taken. Run twice,
+the check costs about **4.1 ns per call** above the cost of the loop
+itself (4.44 and 4.44 ns per iteration against 0.34 ns for the bare
+loop). The Block Group half alone costs about 3.1 ns. The per-block
+budget is about 27.8 us (36,000 blocks/s, CLAUDE.md invariant 1), so the
+check is about **0.015%** of it per call.
+
+The check is not called per block. A function-hit count over 3 GiB of
+O_DIRECT transfers (a 1 GiB write, a 1 GiB read of unwritten extents, a
+1 GiB read of written extents) recorded 14,599 calls to the Block Group
+half, about 0.02 per 4 KiB block, because one lookup covers a whole
+extent run (section 11). At that rate the check averages about 0.1 ns
+per block.
+
+For context, the same session measured 656 MB/s direct write, 343 MB/s
+direct read of unwritten extents and 1.1 GB/s direct read of written
+extents, and 2,760 random 4 KiB direct reads per second (about 360 us
+average latency). These are one session's figures on a shared array,
+not an A/B. No test knob skips the whole check: `cetrafs_lba_bg_check_off`
+skips only the Block Group half, and it was not used for these numbers.
+
+**Guarded by:** `tests/kernel/extent_phys_guard.sh` (a forged extent
+aimed at the inode table is refused, and the table is not written),
+`tests/kernel/extent_aims_bitmap.sh` (an extent aimed at a group's
+bitmap is refused), `tests/kernel/dirent_read_addr.sh` (the dirent
+reader's address check).
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two
