@@ -87,13 +87,11 @@ static void cetrafs_record_write_counted(void)
 }
 
 /*
- * v0x0005: the record is TWO independently-checksummed 512-byte sectors
- * (see cetrafs.h's layout comment for the write-ownership split). Each
- * CRC is CRC32C over its own sector with its own checksum field zeroed,
- * plain-native like the BG descriptor/header checksums, same init/final
- * XOR convention as mkfs/fsck.
- */
-/*
+ * The record is TWO independently-checksummed 512-byte sectors (see
+ * cetrafs.h's layout comment for the write-ownership split). Each CRC is
+ * CRC32C over its own sector with its own checksum field zeroed, the
+ * same init/final XOR convention as mkfs/fsck.
+ *
  * 'live' holds live_len bytes of a 512-byte sector; the rest of the
  * sector is the zero tail the record does not carry (see the trailing
  * -pad note in cetrafs.h). Streamed rather than copied, so no sector
@@ -219,15 +217,6 @@ void cetrafs_inode_stamp_crc_ns(cetrafs_inode_t *in)
     in->ns_checksum = cetrafs_cpu_to_le64(cetrafs_inode_crc_ns(in));
 }
 
-/*
- * Every publish of the FILE sector re-stamps file_seq. Doing it HERE
- * rather than at the call sites is the point: the stamp is what lets a
- * peer detect "this file's layout changed since I cached it", so a
- * writer that forgot to bump it would hand that peer a silently stale
- * extent tree. There is exactly one way to publish this sector, and it
- * stamps. (Over-stamping -- a publish that changed nothing -- only
- * costs a peer one extra fresh read, which is the safe direction.)
- */
 /* TEST ONLY: stamp every file_seq with this value (low 48 bits) instead
  * of the clock -- the top of the range, to stage the wrap
  * (tests/kernel/file_seq_wrap.sh). 0 = off. */
@@ -269,9 +258,18 @@ u64 cetrafs_file_seq_new(struct super_block *sb)
     return cetrafs_file_seq_new_as(sb, node_id);
 }
 
-/* The one writer of fd_checksum (tests/image/source_invariants.sh):
+/*
+ * The one writer of fd_checksum (tests/image/source_invariants.sh):
  * every publish of the file sector stamps a new file_seq, named as
- * node_id's change. */
+ * node_id's change. Doing it here rather than at the call sites is the
+ * point: the stamp is what lets a peer detect "this file's layout
+ * changed since I cached it", so a writer that forgot to bump it would
+ * hand that peer a silently stale extent tree. Every publish stamps
+ * through here; the one exception, cetrafs_inode_restamp_crc_fd() below,
+ * puts back a stamp a claim replaced. (Over-stamping -- a publish that
+ * changed nothing -- only costs a peer one extra fresh read, which is the
+ * safe direction.)
+ */
 static void cetrafs_inode_stamp_crc_fd_as(struct super_block *sb, cetrafs_inode_t *in, u32 node_id)
 {
     in->fd_ino = in->ino;
@@ -300,13 +298,6 @@ void cetrafs_inode_stamp_crc_fd(struct super_block *sb, cetrafs_inode_t *in)
     cetrafs_inode_stamp_crc_fd_as(sb, in, node_id);
 }
 
-/*
- * Read inode #ino's raw record out of the global inode table. As of
- * v0x0007 every record occupies its own whole block --
- * block-mates were how one node's record write could clobber a record
- * another node owned in the same shared block -- so this is one block
- * read at a fixed offset, no straddle handling.
- */
 /* TEST ONLY: accept an unknown lock_mode, as before audit L-F8 -- the
  * control of tests/kernel/lock_mode_unknown.sh. */
 static bool cetrafs_lock_mode_check_off;
@@ -332,6 +323,13 @@ static bool cetrafs_lock_mode_ok_test(u32 m)
 
 static int __cetrafs_read_raw_inode(struct super_block *sb, u64 ino, cetrafs_inode_t *out, bool zero_ok);
 
+/*
+ * Read inode #ino's raw record out of the global inode table. As of
+ * v0x0007 every record occupies its own whole block --
+ * block-mates were how one node's record write could clobber a record
+ * another node owned in the same shared block -- so this is one block
+ * read at a fixed offset, no straddle handling.
+ */
 int cetrafs_read_raw_inode(struct super_block *sb, u64 ino, cetrafs_inode_t *out)
 {
     return __cetrafs_read_raw_inode(sb, ino, out, false);
@@ -666,29 +664,6 @@ void cetrafs_invalidate_raw_inode(struct super_block *sb, u64 ino)
     cetrafs_invalidate_block(sb, blk);
 }
 
-/*
- * Write inode #ino's raw record into its own whole block (v0x0007,
- * one record per block). This is a BLIND full-block
- * write, no read-modify-write at all: this record is the only thing
- * living in its block, and every legitimate writer of a given record is
- * already serialized by that record's own protocol (the file's
- * exclusive lock for data growth/truncate, the namespace lock for
- * create/unlink/rename/xattr, the lock.c CAS for lock claims), so there
- * is nothing in the block to preserve and nobody
- * concurrent to merge with. That eliminates both halves of the packed-
- * block corruption: the unbounded-staleness and concurrent-RMW issues
- * are structurally inexpressible now -- and the uncached-read-before-
- * every-write round trip that was required as a workaround on file.c's
- * per-new-block hot path is gone with them (sb_getblk() takes no device
- * read at all).
- *
- * 'sync' controls whether this forces a real device round trip
- * (sync_dirty_buffer()) or just dirties the buffer for ordinary
- * writeback -- file.c's per-new-block growth path passes false (its
- * durability boundary is lock.c's close-time flush); every infrequent
- * one-shot metadata op passes true. (See git history for the real-
- * hardware measurements behind that split.)
- */
 /* ---- v0x0005 sector-scoped record mutation --------------------------
  *
  * After mkfs/create, a LIVE record's namespace sector changes only by
@@ -2274,10 +2249,6 @@ int cetrafs_write_raw_inode_self(struct inode *self, const cetrafs_inode_t *in)
 }
 
 /*
- * Read inode #ino from the global inode table and populate a VFS inode
- * from it.
- */
-/*
  * Take mode, owner and group from a record into an existing in-core
  * inode. Caller holds inode_lock and has checked generation and type.
  *
@@ -2324,6 +2295,10 @@ static unsigned int cetrafs_iget_read_fail;
 cetrafs_test_param(iget_read_fail, cetrafs_iget_read_fail, uint, 0644);
 MODULE_PARM_DESC(iget_read_fail, "test-only: fail the next N record reads of an inode fill with -EIO");
 
+/*
+ * Read inode #ino from the global inode table and populate a VFS inode
+ * from it.
+ */
 struct inode *cetrafs_iget(struct super_block *sb, u64 ino)
 {
     cetrafs_inode_t raw;
@@ -3129,23 +3104,6 @@ out:
 
 
 
-/*
- * Read an inode's external extent-leaf block.
- *
- * Whether the cached copy can be trusted follows directly from this
- * filesystem's own clustering model: if this node holds the file's
- * exclusive write lock, no peer can be modifying its extent tree at all,
- * so the ordinary cached read is correct -- and that is the hot path
- * (a growing file maps one block at a time, always holding its own write
- * lock). Without that lock a peer may have rewritten the tree under us
- * -- truncate, hole-punch, or a defrag relocation that leaves size and
- * block count identical -- so the leaf must come from the device.
- *
- * A directory never has a write lock, so directory leaf reads always go
- * fresh: one extra round trip per namespace operation, which is in line
- * with the forced-fresh record read each of them already does, and
- * exactly where correctness matters most.
- */
 /* Extent-tree block reads (leaf or interior). A lookup used to read
  * every leaf until it hit, so this scaled with the file's fragmentation
  * and was paid per mapped block; ei_block_end makes it O(1). A test
@@ -3322,40 +3280,24 @@ struct buffer_head *cetrafs_read_tree_bh(struct inode *inode, u64 lba, int level
     return cetrafs_read_tree_bh_for(inode, lba, level, false);
 }
 
+/* An inode's external extent-leaf block; whether the cached copy is
+ * trusted is cetrafs_tree_cache_trusted()'s answer. */
 struct buffer_head *cetrafs_read_leaf_bh(struct inode *inode, u64 lba)
 {
     return cetrafs_read_tree_bh(inode, lba, 0);
 }
 
-/*
- * The opposite direction of cetrafs_write_vfs_inode(): stamp a freshly-read
- * raw record's stat fields onto an already-resident in-core inode, plus
- * drop any now-stale page-cache content. Callers (lock.c's open-boundary
- * refresh, dir.c's d_revalidate for an already-cached positive dentry)
- * are each responsible for deciding *when* this is safe to call -- see
- * cetrafs_refresh_vfs_inode_if_newer() below for the one safe rule both
- * of them actually use.
- */
-/* page_get_link for the target text (a symlink's data is a tiny regular
- * file's worth of page cache), PLUS our setattr: lchown/utimensat on a
- * symlink mutate its record's namespace sector, which only our setattr's
- * sector-0 CAS may write (v0x0005). The generic
- * page_symlink_inode_operations has no .setattr, so a symlink chown used
- * to reach the device only through writeback's whole-record merge --
- * which no longer writes the namespace sector, and the owner silently
- * stayed 0:0 (caught by unsupported_ops.sh the first run after the
- * split). */
-/*
- * A stopped mount answers no question about a file -- its cached
- * attributes describe a file a peer may own by now
- * (docs/internal/ERRORS.md). Unmount does not ask, so it still works.
- */
 /* TEST ONLY: store every inode time in whole seconds, as format 0x0009
  * did (tests/kernel/timestamps_ns.sh). */
 bool cetrafs_time_whole_seconds;
 cetrafs_test_param(time_whole_seconds, cetrafs_time_whole_seconds, bool, 0644);
 MODULE_PARM_DESC(time_whole_seconds, "TEST ONLY: inode times are stored in whole seconds");
 
+/*
+ * A stopped mount answers no question about a file -- its cached
+ * attributes describe a file a peer may own by now
+ * (docs/internal/ERRORS.md). Unmount does not ask, so it still works.
+ */
 int cetrafs_getattr(struct mnt_idmap *idmap, const struct path *path, struct kstat *stat, u32 request_mask,
                     unsigned int query_flags)
 {
@@ -3385,6 +3327,15 @@ static const char *cetrafs_get_link(struct dentry *dentry, struct inode *inode, 
     return page_get_link(dentry, inode, done);
 }
 
+/* page_get_link for the target text (a symlink's data is a tiny regular
+ * file's worth of page cache), PLUS our setattr: lchown/utimensat on a
+ * symlink mutate its record's namespace sector, which only our setattr's
+ * sector-0 CAS may write (v0x0005). The generic
+ * page_symlink_inode_operations has no .setattr, so a symlink chown used
+ * to reach the device only through writeback's whole-record merge --
+ * which no longer writes the namespace sector, and the owner silently
+ * stayed 0:0 (caught by unsupported_ops.sh the first run after the
+ * split). */
 const struct inode_operations cetrafs_symlink_iops = {
     .get_link = cetrafs_get_link,
     .setattr = cetrafs_setattr,
@@ -3566,6 +3517,15 @@ static bool cetrafs_inode_label_may_be_stale(struct inode *inode, const cetrafs_
     return stale;
 }
 
+/*
+ * The opposite direction of cetrafs_write_vfs_inode(): stamp a freshly-read
+ * raw record's stat fields onto an already-resident in-core inode, plus
+ * drop any now-stale page-cache content. Callers (lock.c's open-boundary
+ * refresh, dir.c's d_revalidate for an already-cached positive dentry)
+ * are each responsible for deciding *when* this is safe to call -- see
+ * cetrafs_refresh_vfs_inode_if_newer() below for the one safe rule both
+ * of them actually use.
+ */
 int cetrafs_apply_raw_to_vfs_inode(struct inode *inode, const cetrafs_inode_t *raw)
 {
     enum cetrafs_apply_decline why;
