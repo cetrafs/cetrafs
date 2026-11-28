@@ -2213,6 +2213,19 @@ static int cetrafs_bg_adjust_free_blocks(struct super_block *sb, u32 bg_id, s64 
          * it owns and what the device says disagree (kind 3,
          * docs/internal/ERRORS.md). A free into it is the separate,
          * known leak. */
+        /* A FREE: the Block Group's delta above stays accrued, on
+         * purpose. Every caller that adds free blocks (the free loop, the
+         * pending-free apply, a trim release; not the test-only
+         * alloc_inflate_once) has just cleared that many bits of this
+         * group under alloc_mutex, so the delta
+         * is what its bitmap now says; only the Zone Group roll-up has
+         * nowhere to go. The aggregate then understates -- the safe
+         * direction -- until the group's next reconcile. Reaching here
+         * at all is a contradiction: those callers hold set bits of a
+         * group this node owns, and a release needs the bitmap empty
+         * and drains under the same mutex (cetrafs_sb_drain_bg()), so a
+         * descriptor read FREE here is a stale cache, not a release
+         * (audit 2026-11-22 N-177). */
         if (delta < 0)
             cetrafs_sb_fatal(sb, "BG %u: allocated from a Block Group no Zone Group owns", bg_id);
         else
