@@ -2255,7 +2255,7 @@ MODULE_PARM_DESC(zg_release_stall_ms, "TEST ONLY: stall the next Zone Group rele
  */
 static int cetrafs_zg_try_release_one(struct super_block *sb, u32 zg_id, u32 my_node_id, bool *out_released)
 {
-    cetrafs_zone_group_t *zg; /* heap, not stack -- see the comment above */
+    cetrafs_zone_group_t *zg; /* heap, not stack: a whole record */
     bool ctx_released = false;
     bool empty;
     u32 b, nbg = 0;
@@ -2267,11 +2267,11 @@ static int cetrafs_zg_try_release_one(struct super_block *sb, u32 zg_id, u32 my_
     if (!zg)
         return -ENOMEM;
 
-    /* The claim below is a single atomic compare-and-swap of the ZG's
-     * hot sector, which supplies its own cross-node atomicity. The reads
-     * and the staleness verdict leading up to it are advisory -- a wrong
-     * guess simply makes the swap fail, never corrupt. On no-CAW hardware
-     * cetrafs_cas_record() takes the node-local cas_mutex. */
+    /* The release below is a single compare-and-swap of the ZG's hot
+     * sector, which only lands while the record still names this node:
+     * the read of the owner here is advisory, and a wrong one makes the
+     * swap refuse. On no-CAW hardware cetrafs_cas_record() takes the
+     * node-local cas_mutex. */
 
     ret = cetrafs_read_zg(sb, zg_id, zg);
     if (ret)
@@ -3350,8 +3350,9 @@ static int cetrafs_pf_hold_range(struct maple_tree *mt, u64 lba, u32 count)
  * consume CAS kept losing (appenders rewriting its region) survived into
  * the next drain after the owner had handed the block to a live file,
  * and its re-apply freed that file's block (ns-fuzz on three nodes). A
- * consume that keeps losing therefore applies nothing from its region. And one drain at a time (pf_drain_mutex), or two would
- * split the queue and each apply its half blind to the other's.
+ * consume that keeps losing therefore applies nothing from its region.
+ * And one drain at a time (pf_drain_mutex), or two would split the queue
+ * and each apply its half blind to the other's.
  *
  * A copy APPENDED after the re-read in 3b is applied by a later drain.
  * Its sources, enumerated (2026-11-13): an append retried after it had
