@@ -1991,8 +1991,8 @@ static inline int cetrafs_blk_struct_ok(const void *blk, u32 magic)
              * one byte at least, and no '/' or NUL -- the VFS refuses
              * either in readdir with -EIO, every time, so one such
              * entry made the whole directory unlistable. Kernel only:
-             * fsck checks each name itself and reports (and repairs)
-             * the one entry, where refusing the block here would lose
+             * fsck checks each name itself and reports the one entry
+             * (not repaired), where refusing the block here would lose
              * every good name beside it (fsck_dir_names.sh). */
             if (cetrafs_le64(de[i].inode) &&
                 (!len || memchr(de[i].name, '/', len) || memchr(de[i].name, '\0', len)))

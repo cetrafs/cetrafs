@@ -307,7 +307,7 @@ static bool cetrafs_defrag_extents_unsorted;
 cetrafs_test_param(defrag_extents_unsorted, cetrafs_defrag_extents_unsorted, bool, 0644);
 MODULE_PARM_DESC(defrag_extents_unsorted, "TEST ONLY: the defragmenter reads the extent array unsorted");
 
-/* Logical order of two extent records, for the sort in read_extents(). */
+/* One past the last logical block extent i of the list maps. */
 static u64 cetrafs_defrag_run_end(const struct cetrafs_ext_list *el, u32 i)
 {
     return (u64) cetrafs_ee_lblk(&el->arr[i]) + cetrafs_ee_len(&el->arr[i]);

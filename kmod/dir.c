@@ -667,16 +667,6 @@ static bool cetrafs_dir_needs_fresh(struct inode *dir, const cetrafs_inode_t *ra
     return cetrafs_inode_dirent_seq_cached(dir) != cetrafs_le64(raw->dirent_seq);
 }
 
-/*
- * Visit every populated dirent (inode != 0) in 'dir', in logical order,
- * calling visit(priv, dirent, byte_pos) for each. visit() returns 0 to keep
- * going, a positive value to stop (not an error -- e.g. "found it"), or a
- * negative errno to abort with that error.
- *
- * Only depth-0 (fully inline) extent trees are supported -- that is all
- * mkfs can currently produce.
- */
-
 /* --- Directory block mapping ------------------------------------------
  *
  * A directory's data blocks are addressed through the very same extent
@@ -1024,6 +1014,12 @@ static noinline_for_stack int cetrafs_dir_walk_alive(struct inode *dir)
 }
 
 /*
+ * Visit every populated dirent (inode != 0) in 'dir' at or past byte
+ * position min_pos, calling visit(priv, dirent, byte_pos) for each.
+ * visit() returns 0 to keep going, a positive value to stop (the walk
+ * then returns 0 -- e.g. "found it"), or a negative errno to abort with
+ * that error.
+ *
  * 'lockless': the caller holds nothing a peer's rmdir takes (lookup,
  * revalidate, readdir). Its directory can then die, and a block of it be
  * freed and become another directory's, between the record read and a
