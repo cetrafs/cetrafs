@@ -314,6 +314,19 @@ UB="$(uptodate_after_begin "$K"/*.c)"
 [ -z "$UB" ] && pass "begin_update: no buffer is asked whether it is uptodate after its update began" ||
     fail "begin_update: buffer_uptodate() after cetrafs_bh_begin_update(): $(echo $UB) -- use cetrafs_bh_begin_update_was_uptodate()"
 
+# No function hands out a string built in a static buffer of its own:
+# two mounts at once build it together and each reads the other's half
+# (audit 2026-11-22 N-109, the machine UUID). The caller passes the buffer.
+static_bufs() { grep -nE '^[[:space:]]+static (unsigned )?char [a-z_0-9]+\[' "$@" || true; }
+SBP="$(mktemp -d)"
+printf 'const char *planted_id(void)\n{\n    static char s[37];\n\n    return s;\n}\n' >"$SBP/planted.c"
+[ "$(static_bufs "$SBP/planted.c" | wc -l)" = 1 ] && pass "static buffers: control -- a planted function-local static buffer is found" ||
+    fail "static buffers: control -- the planted buffer was not found"
+rm -rf "$SBP"
+SB="$(static_bufs "$K"/*.c)"
+[ -z "$SB" ] && pass "static buffers: no function builds a string in a static buffer of its own" ||
+    fail "static buffers: $(echo $SB) -- take the caller's buffer"
+
 # A CAS mutator runs once per attempt: a value it draws at random is a
 # different value each retry, and the caller records only the last
 # (audit 2026-11-22 N-198, the re-attach incarnation). Draw before the swap.

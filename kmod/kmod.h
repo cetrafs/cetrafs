@@ -1691,7 +1691,7 @@ void cetrafs_shadow_clear(struct super_block *sb, u64 lba, u64 count, const char
 extern const struct super_operations cetrafs_super_ops;
 
 // uuid.c
-const char *get_stable_machine_uuid(void);
+const char *get_stable_machine_uuid(char *uuid_str); /* UUID_STRING_LEN + 1 */
 
 // node.c
 int cetrafs_node_register(struct super_block *sb,

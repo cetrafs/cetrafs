@@ -148,13 +148,16 @@ static bool cetrafs_serial_usable(const char *s)
     return false;
 }
 
-const char *get_stable_machine_uuid(void)
+/*
+ * This machine's identity as a UUID string, written into the caller's
+ * 'uuid_str' (UUID_STRING_LEN + 1: the 36 characters and the NUL).
+ * Returns it, or NULL when there is none to trust. The caller's buffer,
+ * not a shared static one: two mounts running at once each build their
+ * own, and neither reads the other's half-written string (audit
+ * 2026-11-22 N-109). What is returned always parses as a UUID.
+ */
+const char *get_stable_machine_uuid(char *uuid_str)
 {
-    /* +1: UUID_STRING_LEN (36) excludes the NUL -- a buffer of exactly
-     * that size can't hold a full "xxxxxxxx-...-xxxxxxxxxxxx" string plus
-     * its terminator, which previously truncated the last character and
-     * produced a UUID string too short for uuid_parse() to accept. */
-    static char uuid_str[UUID_STRING_LEN + 1];
     const char *dmi_uuid;
     uuid_t parsed;
 
@@ -162,7 +165,7 @@ const char *get_stable_machine_uuid(void)
         if (strlen(cetrafs_node_uuid) == UUID_STRING_LEN && !uuid_parse(cetrafs_node_uuid, &parsed)) {
             if (cetrafs_uuid_is_placeholder(cetrafs_node_uuid) && !READ_ONCE(cetrafs_placeholder_ok))
                 return cetrafs_placeholder_refused("node_uuid", cetrafs_node_uuid);
-            strscpy(uuid_str, cetrafs_node_uuid, sizeof(uuid_str));
+            strscpy(uuid_str, cetrafs_node_uuid, UUID_STRING_LEN + 1);
             return uuid_str;
         }
         pr_err("node_uuid=%s is not a UUID -- refusing to guess an identity\n", cetrafs_node_uuid);
@@ -181,7 +184,15 @@ const char *get_stable_machine_uuid(void)
          * Same result -- the length was checked above, and strscpy
          * NUL-terminates, which is why the explicit terminator is
          * gone. */
-        strscpy(uuid_str, dmi_uuid, sizeof(uuid_str));
+        strscpy(uuid_str, dmi_uuid, UUID_STRING_LEN + 1);
+        /* Checked as the module parameter is: the firmware's first 36
+         * characters are the identity (as they always were), and ones
+         * that are not a UUID are refused here, by name, rather than by
+         * a parse failure further on. */
+        if (uuid_parse(uuid_str, &parsed)) {
+            pr_err("this machine's DMI product UUID \"%s\" is not a UUID -- set node_uuid=\n", dmi_uuid);
+            return NULL;
+        }
         return uuid_str;
     }
 

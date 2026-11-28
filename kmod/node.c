@@ -2036,7 +2036,8 @@ MODULE_PARM_DESC(nocaw_force_postreg_peer, "TEST ONLY: no-CAW post-registration 
  * register (a cross-node write) only to then discover it may not mount. */
 int cetrafs_node_my_uuid(u8 out[CETRAFS_NODE_UUID_LEN])
 {
-    const char *uuid_str = get_stable_machine_uuid();
+    char buf[UUID_STRING_LEN + 1];
+    const char *uuid_str = get_stable_machine_uuid(buf);
     uuid_t my_uuid;
     int ret;
 

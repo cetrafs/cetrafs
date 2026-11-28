@@ -125,7 +125,8 @@ static struct file_system_type cetrafs_file_system_type = {
 
 static int __init cetrafs_init(void)
 {
-    const char *muuid = get_stable_machine_uuid();
+    char buf[UUID_STRING_LEN + 1];
+    const char *muuid = get_stable_machine_uuid(buf);
     int ret;
 
     fs_debug(info, "========================= IN %s UUID %s", __FUNCTION__, muuid);
