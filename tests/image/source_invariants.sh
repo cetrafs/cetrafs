@@ -421,6 +421,34 @@ rm -rf "$UBP"
 [ "$(uncache_before_clear "$K"/zonegroup.c)" = ok ] && pass "ZG release order: the Zone Group leaves the cache before its drained marks clear" ||
     fail "ZG release order: cetrafs_zg_try_release_one() clears drained marks before uncaching the Zone Group"
 
+# Every function that frees data blocks by clearing their bitmap bits
+# drops (or, the scrub, refuses on) a held-back copy of the range: a
+# peer's queued free applied here left the old tree's edit listed, and a
+# late boundary wrote it over the block's next owner
+# (tests/kernel/pf_apply_drops_deferred.sh). The run allocator's unwind
+# clears only bits it set in the same call, which no tree names.
+bit_freers() { # <files...>: file|fn clearing a data bit with no held-back drop or check
+    local f
+    for f in "$@"; do
+        awk -v F="$(basename "$f")" '
+            /^[a-z].*\(/ && !/;$/ { if (fname != "" && frees && !drops) print F "|" fname
+                                    match($0, /[a-z_0-9]+\(/); fname = substr($0, RSTART, RLENGTH - 1); frees = 0; drops = 0 }
+            /^[[:space:]]*\*/ || /^[[:space:]]*\/\*/ { next }
+            /cetrafs_bitmap_free_bit\(sb|cetrafs_bmap_hold_flip\([^;]*, false\)/ { frees = 1 }
+            /cetrafs_deferred_forget_range\(|cetrafs_deferred_any_in_range\(/ { drops = 1 }
+            END { if (fname != "" && frees && !drops) print F "|" fname }' "$f"
+    done
+}
+BFP="$(mktemp -d)"
+printf 'static int planted_apply(struct super_block *sb, u64 bmap, u64 n, u64 bit)\n{\n    return cetrafs_bitmap_free_bit(sb, bmap, n, bit);\n}\n' >"$BFP/planted.c"
+[ "$(bit_freers "$BFP/planted.c")" = "planted.c|planted_apply" ] && pass "held-back drop: control -- a planted free with no drop is found" ||
+    fail "held-back drop: control -- the planted free was not found"
+rm -rf "$BFP"
+BFW='alloc.c|cetrafs_alloc_data_run_resv'
+BF="$(bit_freers "$K"/*.c | tr '\n' ' ' | sed 's/ $//')"
+[ "$BF" = "$BFW" ] && pass "held-back drop: every free of data bits drops or refuses a held-back copy of its range" ||
+    fail "held-back drop: '$BF' (expected '$BFW') -- a free must call cetrafs_deferred_forget_range()"
+
 # An edited extent-tree block leaves its update through
 # cetrafs_tree_edit_end() alone, which stamps its tail for its level and
 # then holds it back: ten open-coded stamp-then-hold pairs, where one
