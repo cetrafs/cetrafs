@@ -166,16 +166,6 @@ bool cetrafs_discard_supported(struct super_block *sb)
     return sb->s_bdev && bdev_max_discard_sectors(sb->s_bdev) != 0;
 }
 
-/*
- * The one place a discard reaches the device. The range must lie inside
- * the data region of the Block Group it names, resolved again here from
- * the LBA and from the descriptor -- not taken from the caller: a
- * discard is a write of nothing, and aimed at the superblock, a table,
- * the registry, a journal, a queue or a Block Group's own header and
- * bitmap it destroys the volume for every node. Refused loudly, never
- * clipped: a caller computing such a range is wrong about something
- * else too.
- */
 /* The range check both issuers make: [lba, +count) inside the data
  * region of Block Group bg_id, both ends resolving to it. */
 static int cetrafs_issue_range_ok(struct super_block *sb, const char *what, u32 bg_id, u64 lba, u64 count)
@@ -212,6 +202,16 @@ static bool cetrafs_discard_flush_off;
 cetrafs_test_param(discard_flush_off, cetrafs_discard_flush_off, bool, 0644);
 MODULE_PARM_DESC(discard_flush_off, "TEST ONLY: send a discard without flushing the device cache first");
 
+/*
+ * The one place a discard reaches the device. The range must lie inside
+ * the data region of the Block Group it names, resolved again from the
+ * LBA and from the descriptor (cetrafs_issue_range_ok()) -- not taken
+ * from the caller: a discard is a write of nothing, and aimed at the
+ * superblock, a table, the registry, a journal, a queue or a Block
+ * Group's own header and bitmap it destroys the volume for every node.
+ * Refused loudly, never clipped: a caller computing such a range is
+ * wrong about something else too.
+ */
 static int cetrafs_discard_issue(struct super_block *sb, u32 bg_id, u64 lba, u64 count)
 {
     int ret;
@@ -572,25 +572,6 @@ int cetrafs_zeroout_issue(struct super_block *sb, u64 lba, u64 count, bool unmap
                                 BLKDEV_ZERO_NOFALLBACK | (unmap ? 0 : BLKDEV_ZERO_NOUNMAP));
 }
 
-/*
- * The hand-back half, from cetrafs_bg_release_empty() with BG 'bg_id'
- * drained and its bitmap proven empty on the device. 0: release it (the
- * region was discarded, or discard is off, unsupported or refused).
- * -EBUSY: this pass's budget is spent -- keep the group and release it
- * on a later tick, so the space it holds is never handed back
- * untrimmed while discard is on. The first group of every pass is
- * always attempted (it starts the clock), so each pass makes progress.
- * -EAGAIN: the discard failed with an UNKNOWN outcome. It may still
- * execute, so the group must not take data -- not a peer's after it
- * reads FREE, and not ours either: the caller keeps it DRAINED and marks
- * it pending (review U1), and only a later discard whose outcome is
- * known lets it go anywhere.
- *
- * 'pending': the group already carries such a discard. The switch and
- * fencing do not cancel a command already sent, so it is re-issued
- * whatever discard is set to, and a device that no longer takes
- * discards, or a fenced mount, keeps it pending.
- */
 /* Would cetrafs_discard_handback(pending=false) send anything? */
 bool cetrafs_discard_handback_would_send(struct super_block *sb, bool force)
 {
@@ -630,6 +611,27 @@ bool cetrafs_discard_handback_spent(struct super_block *sb, unsigned long *pass_
     return true;
 }
 
+/*
+ * The hand-back half, from cetrafs_bg_release_one() with BG 'bg_id'
+ * drained and its bitmap proven empty on the device. 0: release it (the
+ * region was discarded, or discard is off, unsupported or refused, or
+ * its data region could not be resolved). -EBUSY: this pass's budget is
+ * spent -- keep the group and release it on a later tick, so the space
+ * it holds is not handed back untrimmed while discard is on. The first
+ * group of a pass to get this far starts the clock and is attempted, so
+ * each pass makes progress.
+ * -EAGAIN: the discard failed with an UNKNOWN outcome. It may still
+ * execute, so the group must not take data -- not a peer's after it
+ * reads FREE, and not ours either: the caller keeps it DRAINED and marks
+ * it pending (review U1), and only a later discard whose outcome is
+ * known lets it go anywhere.
+ *
+ * 'pending': the group already carries such a discard. The switch and
+ * fencing do not cancel a command already sent, so it is re-issued
+ * whatever discard is set to, and a device that no longer takes
+ * discards, a fenced mount, or a data region that cannot be resolved
+ * keeps it pending.
+ */
 int cetrafs_discard_handback(struct super_block *sb, u32 bg_id, unsigned long *pass_started, bool pending,
                              bool force, bool *discarded)
 {
@@ -872,10 +874,11 @@ long cetrafs_fitrim_ioctl(struct file *file, struct fstrim_range __user *arg)
  *
  * When. ext4 waits for the journal commit that makes a free durable
  * before discarding it. Here a free in a group this node owns comes
- * after the publish that stopped referencing the blocks has reached the
- * device (rule 21), so the free is already past that boundary -- which
- * is what lets fstrim discard any free bit at any time, and the worker
- * stands on exactly fstrim's footing. The delay only batches: a burst
+ * after the publish that stopped referencing the blocks has completed
+ * (rule 21), and cetrafs_discard_issue() flushes the device cache
+ * before every UNMAP, so that publish is durable before the discard is
+ * sent -- which is what lets fstrim discard any free bit at any time,
+ * and the worker stands on exactly fstrim's footing. The delay only batches: a burst
  * of frees becomes one sorted, coalesced pass.
  *
  * Best effort, as discarding is everywhere here; freeing never waits on
@@ -1111,8 +1114,8 @@ static const char *cetrafs_idq_give_up(struct cetrafs_inline_discard *d)
 /*
  * One noted range, through fstrim's cycle. 0: done, go on. 1: the
  * worker must give up (cetrafs_idq_give_up()), part way through this
- * range. Negative: the discard's error, and the pass ends (unsupported,
- * stopped, unknown outcome).
+ * range. Negative: the discard's error (unsupported, stopped, unknown
+ * outcome) or a hold that could not be made durable, and the pass ends.
  */
 static int cetrafs_idq_range(struct cetrafs_inline_discard *d, const struct cetrafs_idq_ent *e, u64 minlen,
                              u64 maxlen)
