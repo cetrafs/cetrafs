@@ -1885,6 +1885,7 @@ int cetrafs_inode_sync_pending(struct inode *inode);
 int cetrafs_pending_add(struct inode *inode, u64 first, u32 count);
 u32 cetrafs_pending_run(struct inode *inode, u64 block);
 int cetrafs_pending_next(struct inode *inode, u64 from, u64 *first, u64 *last);
+bool cetrafs_pending_span(struct inode *inode, u64 *lo, u64 *hi);
 /* lock.c: O_DIRECT writes in flight into preallocated blocks (G-1) */
 bool cetrafs_dio_is_track(void *p);
 void *cetrafs_dio_track_add(struct inode *inode, void *cur, u64 first, u32 count);

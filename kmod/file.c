@@ -955,7 +955,8 @@ static inline bool cetrafs_bulk_fenced(struct inode *inode)
  * (create == 0) mutates nothing and stays lockless: reads are the hot
  * side of a VM image, and they never took it.
  */
-static int cetrafs_dio_get_block(struct inode *inode, sector_t iblock, struct buffer_head *bh_result, int create)
+static inline int __cetrafs_dio_get_block(struct inode *inode, sector_t iblock, struct buffer_head *bh_result,
+                                          int create, bool shared, enum cetrafs_gb_mode mode)
 {
     int ret;
 
@@ -969,16 +970,30 @@ static int cetrafs_dio_get_block(struct inode *inode, sector_t iblock, struct bu
      * this block is mapped -- nothing is allocated. The completion
      * (cetrafs_dio_end_io()) stays uninterruptible: its data is on the
      * device, and giving up there leaves it reading as zeros. */
-    if (down_write_killable(&inode->i_mapping->invalidate_lock))
+    if (shared) {
+        if (down_read_killable(&inode->i_mapping->invalidate_lock))
+            return -EINTR;
+    } else if (down_write_killable(&inode->i_mapping->invalidate_lock)) {
         return -EINTR;
-    ret = __cetrafs_get_block(inode, iblock, bh_result, create, false, CETRAFS_GB_DIO);
-    filemap_invalidate_unlock(inode->i_mapping);
+    }
+    ret = __cetrafs_get_block(inode, iblock, bh_result, create, false, mode);
+    if (shared)
+        up_read(&inode->i_mapping->invalidate_lock);
+    else
+        filemap_invalidate_unlock(inode->i_mapping);
     /* TEST ONLY: the write fails with this block allocated and never
-     * written (tests/kernel/dio_extend_fail.sh). */
+     * written (tests/kernel/dio_extend_fail.sh). An OVERWRITE never sets
+     * buffer_new (it allocates nothing), so the knob is taken only by the
+     * exclusive path. */
     if (!ret && buffer_new(bh_result) && READ_ONCE(cetrafs_dio_fail_after_alloc_once) &&
         cetrafs_test_take(cetrafs_dio_fail_after_alloc_once))
         ret = -EIO;
     return ret;
+}
+
+static int cetrafs_dio_get_block(struct inode *inode, sector_t iblock, struct buffer_head *bh_result, int create)
+{
+    return __cetrafs_dio_get_block(inode, iblock, bh_result, create, false, CETRAFS_GB_DIO);
 }
 
 /*
@@ -993,17 +1008,7 @@ static int cetrafs_dio_get_block(struct inode *inode, sector_t iblock, struct bu
 static int cetrafs_dio_get_block_overwrite(struct inode *inode, sector_t iblock, struct buffer_head *bh_result,
                                            int create)
 {
-    int ret;
-
-    if (!create)
-        return cetrafs_get_block_read(inode, iblock, bh_result, 0);
-    if (cetrafs_bulk_fenced(inode))
-        return -EIO; /* per block, not per call (B-17) */
-    if (down_read_killable(&inode->i_mapping->invalidate_lock))
-        return -EINTR;
-    ret = __cetrafs_get_block(inode, iblock, bh_result, create, false, CETRAFS_GB_OVERWRITE);
-    up_read(&inode->i_mapping->invalidate_lock);
-    return ret;
+    return __cetrafs_dio_get_block(inode, iblock, bh_result, create, true, CETRAFS_GB_OVERWRITE);
 }
 
 /*
@@ -1146,6 +1151,24 @@ cetrafs_test_param(convert_flush_under_lock, cetrafs_convert_flush_under_lock, b
 MODULE_PARM_DESC(convert_flush_under_lock, "TEST ONLY: an fsync's conversion flushes the device under the file's locks");
 
 /*
+ * Write the pending span [lo, hi] back and wait for it. Returns the
+ * submission error. A failed submission waits only if wait_on_error: the
+ * conversion (__cetrafs_convert_pending()) returns at once and never
+ * waited on one before; the prewrite (cetrafs_convert_prewrite()) always
+ * did, and keeps doing so.
+ */
+static int cetrafs_pending_writeback(struct address_space *m, unsigned int bits, u64 lo, u64 hi, bool wait_on_error)
+{
+    loff_t start = (loff_t) (lo << bits);
+    loff_t end = (loff_t) (((hi + 1) << bits) - 1);
+    int ret = filemap_fdatawrite_range(m, start, end);
+
+    if (!ret || wait_on_error)
+        (void) filemap_fdatawait_range_keep_errors(m, start, end);
+    return ret;
+}
+
+/*
  * The conversion core, under inode_lock and invalidate_lock (held by the
  * caller). It writes the set's span back and marks it written; *flipped
  * says whether any flip was attempted. It does NOT flush: the caller
@@ -1158,6 +1181,7 @@ static int __cetrafs_convert_pending(struct inode *inode, bool *flipped)
     unsigned int bits = inode->i_blkbits;
     u64 first, last;
     u64 from = 0, cur = 0;
+    u64 lo, hi;
     int ret;
 
     lockdep_assert_held_write(&m->invalidate_lock);
@@ -1182,23 +1206,11 @@ static int __cetrafs_convert_pending(struct inode *inode, bool *flipped)
      * writeback here made an fsync of one small range pay for every dirty
      * page of a large image.
      */
-    {
-        u64 lo = U64_MAX, hi = 0, at = 0;
-
-        while (!cetrafs_pending_next(inode, at, &first, &last)) {
-            lo = min_t(u64, lo, first);
-            hi = max_t(u64, hi, last);
-            at = (u64) last + 1;
-        }
-        if (lo == U64_MAX)
-            return 0;
-        ret = filemap_fdatawrite_range(m, (loff_t) (lo << bits), (loff_t) (((hi + 1) << bits) - 1));
-        if (!ret) {
-            (void) filemap_fdatawait_range_keep_errors(m, (loff_t) (lo << bits), (loff_t) (((hi + 1) << bits) - 1));
-            if (cetrafs_pending_wb_failed(inode))
-                ret = -EIO;
-        }
-    }
+    if (!cetrafs_pending_span(inode, &lo, &hi))
+        return 0;
+    ret = cetrafs_pending_writeback(m, bits, lo, hi, false);
+    if (!ret && cetrafs_pending_wb_failed(inode))
+        ret = -EIO;
     if (ret) {
         pr_err_ratelimited("ino=%llu: buffered data did not reach the device (%d) -- the blocks it was written to "
                            "stay unwritten and read as zeros\n",
@@ -1317,20 +1329,10 @@ int cetrafs_convert_pending_locked(struct inode *inode)
  */
 static void cetrafs_convert_prewrite(struct inode *inode)
 {
-    struct address_space *m = inode->i_mapping;
-    unsigned int bits = inode->i_blkbits;
-    u64 lo = U64_MAX, hi = 0, at = 0;
-    u64 first, last;
+    u64 lo, hi;
 
-    while (!cetrafs_pending_next(inode, at, &first, &last)) {
-        lo = min_t(u64, lo, first);
-        hi = max_t(u64, hi, last);
-        at = (u64) last + 1;
-    }
-    if (lo == U64_MAX)
-        return;
-    (void) filemap_fdatawrite_range(m, (loff_t) (lo << bits), (loff_t) (((hi + 1) << bits) - 1));
-    (void) filemap_fdatawait_range_keep_errors(m, (loff_t) (lo << bits), (loff_t) (((hi + 1) << bits) - 1));
+    if (cetrafs_pending_span(inode, &lo, &hi))
+        (void) cetrafs_pending_writeback(inode->i_mapping, inode->i_blkbits, lo, hi, true);
 }
 
 /*

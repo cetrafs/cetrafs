@@ -2009,6 +2009,24 @@ int cetrafs_pending_next(struct inode *inode, u64 from, u64 *first, u64 *last)
     return ret;
 }
 
+/* The span of the whole pending set: *lo (its first block) to *hi (its
+ * last). false if the set is empty. Lockless, like cetrafs_pending_next(). */
+bool cetrafs_pending_span(struct inode *inode, u64 *lo, u64 *hi)
+{
+    u64 first, last, at = 0;
+    bool any = false;
+
+    *lo = U64_MAX;
+    *hi = 0;
+    while (!cetrafs_pending_next(inode, at, &first, &last)) {
+        *lo = min_t(u64, *lo, first);
+        *hi = max_t(u64, *hi, last);
+        at = (u64) last + 1;
+        any = true;
+    }
+    return any;
+}
+
 /*
  * The preallocated ranges one O_DIRECT write mapped, from its mapping to
  * its completion. Carried as the DIO's b_private, which the DIO code
@@ -2413,17 +2431,13 @@ static void cetrafs_pending_forget_cached(struct inode *inode)
 {
     struct address_space *m = inode->i_mapping;
     unsigned int shift = PAGE_SHIFT - inode->i_blkbits;
-    u64 lo = U64_MAX, hi = 0, at = 0;
-    u64 first, last;
+    u64 lo, hi;
+    bool any;
 
     filemap_invalidate_lock(m);
-    while (!cetrafs_pending_next(inode, at, &first, &last)) {
-        lo = min_t(u64, lo, first);
-        hi = max_t(u64, hi, last);
-        at = (u64) last + 1;
-    }
+    any = cetrafs_pending_span(inode, &lo, &hi);
     cetrafs_pending_drop_all(inode);
-    if (lo != U64_MAX)
+    if (any)
         (void) invalidate_inode_pages2_range(m, (pgoff_t) (lo >> shift), (pgoff_t) (hi >> shift));
     filemap_invalidate_unlock(m);
 }
