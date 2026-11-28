@@ -261,8 +261,8 @@ of it forever.
 on `nlink` reaching 0, with **no regard for Mechanism 2's lock at all** —
 Node A could hold a file open for write while Node B unlinked it out from
 under A, freeing blocks A was still actively writing into, which could then
-be reallocated to something else entirely. Fixed by a new
-`cetrafs_lock_foreign_claim_exists()` (`lock.c`) that `unlink`/`rename`
+be reallocated to something else entirely. Fixed by a check
+(`cetrafs_lock_foreign_user_settled()`, `lock.c`) that `unlink`/`rename`
 call before touching anything, refusing with `-ETXTBSY` if a *live* other
 node holds the target's exclusive lock. This check only fires when the
 operation would actually free data (`nlink` about to hit 0, or any

@@ -3756,7 +3756,7 @@ static struct dentry *cetrafs_mkdir(struct mnt_idmap *idmap, struct inode *dir, 
  * anything, so a blocked unlink leaves the dirent (and everything else)
  * untouched. Removing one of several hardlinked names (nlink staying
  * above 0) never destroys data, so it's never blocked by this check --
- * see cetrafs_lock_foreign_claim_exists()'s own comment for why a lock
+ * see cetrafs_foreign_claim_from_raw() (lock.c) for why a lock
  * held by a now-stale node doesn't block either.
  */
 /*

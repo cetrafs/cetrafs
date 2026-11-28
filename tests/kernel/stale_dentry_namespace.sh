@@ -12,7 +12,7 @@
 # resolved to, and the record decrement correctly follows that. But
 # everything DECIDED before it ran used the stale d_inode:
 #
-#   - cetrafs_lock_foreign_claim_exists() and _reader_exists() -- the
+#   - the foreign lock and foreign reader checks -- the
 #     two checks that stop this node destroying a file a live peer is
 #     writing or reading -- were asked about the inode
 #     the dentry remembered, not the one about to lose its last name.

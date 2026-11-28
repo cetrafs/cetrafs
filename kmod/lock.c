@@ -3306,6 +3306,7 @@ MODULE_PARM_DESC(open_silent_peer_ok, "TEST ONLY: a nofilelock open ignores a si
  * tests/kernel/nofilelock_open_replays_dead.sh. */
 static bool cetrafs_open_replay_stale_off;
 cetrafs_test_param(open_replay_stale_off, cetrafs_open_replay_stale_off, bool, 0644);
+MODULE_PARM_DESC(open_replay_stale_off, "TEST ONLY: a nofilelock open does not replay a dead opener's journal");
 
 /* TEST ONLY: a nofilelock open past a not-yet-stale opener with a dirty
  * journal always waits for that node's next beat, as before -- the
@@ -8456,8 +8457,8 @@ static int cetrafs_foreign_reader_from_raw_mode(struct super_block *sb,
 /*
  * Does a LIVE node other than us currently hold 'ino' open for read?
  *
- * The read-side counterpart to cetrafs_lock_foreign_claim_exists()
- * below, and consulted by the same callers for the same reason: before
+ * The read-side counterpart to cetrafs_foreign_claim_from_raw() below,
+ * for the same reason: before
  * destroying a file's data blocks, find out whether anyone is still
  * looking at them. A reader holds no lock -- it only published a bit in
  * read_open_nodes -- so this is the only trace it leaves.
@@ -8553,8 +8554,10 @@ int cetrafs_lock_foreign_user_exists(struct super_block *sb,
     return cetrafs_lock_foreign_user_judged(sb, ino, my_node_id, out_writer, out_reader, NULL, NULL);
 }
 
-/* The decision half of cetrafs_lock_foreign_claim_exists(), working
- * from a record the caller has already read fresh. *out_repaired says
+/* Is 'ino' exclusively locked by a LIVE node other than 'my_node_id'?
+ * Judged from a record the caller has already read fresh. A lock held by
+ * a STALE node does not block: on that branch the holder is fenced and
+ * its journal replayed, as cetrafs_lock_open() does. *out_repaired says
  * whether this took the stale-holder branch, which replays that node's
  * journal and can therefore have rewritten ANY block -- including this
  * record -- so a caller that goes on to inspect the same record must
@@ -8677,36 +8680,6 @@ int cetrafs_lock_clear_dead_claims(struct super_block *sb, u64 ino, u32 my_node_
     if (ret)
         return ret;
     return (cetrafs_le64(raw.read_open_nodes) || cetrafs_le32(raw.lock_mode) != CETRAFS_LOCK_NONE) ? -EBUSY : 0;
-}
-
-/*
- * Is 'ino' currently exclusively locked (for write) by a *live* node other
- * than 'my_node_id'? Unlike cetrafs_lock_open(), this never claims the
- * lock: it is for a caller about to destroy 'ino's data (free its blocks
- * or its bitmap bit), which must first know whether a node that is still
- * alive might be writing it through an open fd of its own. Freeing on
- * nlink 0 alone let that writer go on writing into blocks already freed
- * and reallocated. No caller uses this wrapper today: unlink and rename
- * (cetrafs_lock_foreign_user_settled()) and evict
- * (cetrafs_lock_foreign_user_exists()) ask both questions from one read,
- * through the same decision half below.
- *
- * It is not read-only: a lock held by a STALE node does not block, and on
- * that branch the holder is fenced and its journal replayed
- * (cetrafs_foreign_claim_from_raw()), as cetrafs_lock_open() does --
- * nothing is using the file then, so there is nothing left to protect.
- */
-int cetrafs_lock_foreign_claim_exists(struct super_block *sb, u64 ino, u32 my_node_id, bool *out_exists)
-{
-    cetrafs_inode_t raw;
-    int ret;
-
-    *out_exists = false;
-    cetrafs_invalidate_raw_inode(sb, ino);
-    ret = cetrafs_read_raw_inode(sb, ino, &raw);
-    if (ret)
-        return ret;
-    return cetrafs_foreign_claim_from_raw(sb, &raw, my_node_id, out_exists, NULL);
 }
 
 /*
