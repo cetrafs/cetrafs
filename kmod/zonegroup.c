@@ -1258,6 +1258,12 @@ MODULE_PARM_DESC(zg_recount_locked, "TEST ONLY: a Zone Group claim recounts unde
 
 static void cetrafs_zg_claim_post(struct super_block *sb, u32 zg_id, bool took_unowned, bool epoch_always);
 
+/* TEST ONLY: a writer out of space does not wait for a claim of ours in
+ * flight -- the control of tests/kernel/zg_claim_inflight_writer.sh. */
+static bool cetrafs_zg_claim_wait_off;
+cetrafs_test_param(zg_claim_wait_off, cetrafs_zg_claim_wait_off, bool, 0644);
+MODULE_PARM_DESC(zg_claim_wait_off, "TEST ONLY: a writer out of space does not wait for a Zone Group claim in flight");
+
 static void cetrafs_zg_claim_finish(struct super_block *sb, struct cetrafs_zg_finish *f)
 {
     unsigned int nofs;
@@ -1828,7 +1834,8 @@ static int cetrafs_zg_claim_one_more(struct super_block *sb,
          * the mutex, and let the caller look again. Bounded by that one
          * recount -- no dead peer in it -- so a worker waits too: a DIO
          * completion failing ENOSPC with space seconds away is worse. */
-        if (cetrafs_sb_zg_any_claiming(sb) && !READ_ONCE(cetrafs_zg_recount_locked)) {
+        if (cetrafs_sb_zg_any_claiming(sb) && !READ_ONCE(cetrafs_zg_recount_locked) &&
+            !READ_ONCE(cetrafs_zg_claim_wait_off)) {
             if (locked)
                 cetrafs_sb_zg_claim_unlock(sb, nofs);
             ret = cetrafs_sb_zg_claiming_wait(sb);
@@ -1875,8 +1882,19 @@ static int cetrafs_zg_claim_one_more_locked(struct super_block *sb, u32 count, u
         if (ret)
             return ret;
 
+        /* Already ours -- not a claim candidate. Ours on disk is cached
+         * as ours on a live mount except while a claim of ours finishes:
+         * the claim marks it CLAIMING before the claim mutex drops, and
+         * cetrafs_zg_claim_finish() caches it before clearing the mark,
+         * under the mutex again -- and the caller above waits for any
+         * CLAIMING group before this scan. The cache is dropped only by a
+         * release or hand-back whose swap landed (the record no longer
+         * names us), and an undecided swap stops the mount rather than
+         * return (caw.c). So skipping it never leaves a writer ENOSPC
+         * beside a group of its own. tests/image/source_invariants.sh
+         * holds the orders this rests on. */
         if (info.owner_node_id == my_node_id)
-            continue; /* already ours -- not a claim candidate */
+            continue;
 
         if (info.owner_node_id != CETRAFS_NODE_ID_NONE) {
             /* An owner row we cannot read is one we cannot call stale:

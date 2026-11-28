@@ -346,6 +346,42 @@ MD="$(mutator_draws "$K"/*.c)"
 [ -z "$MD" ] && pass "CAS mutators: none draws a random value per attempt" ||
     fail "CAS mutators: a random draw inside a mutator: $(echo $MD) -- draw it once before the swap"
 
+# A Zone Group ours on disk and not in this node's cache exists only while
+# a claim of ours finishes: a writer's ENOSPC path skips such a group as
+# "already ours" (cetrafs_zg_claim_one_more_locked()), safe because the
+# claim's finish caches it BEFORE clearing CLAIMING (which that path waits
+# on), and because only a landed release or hand-back drops the cache.
+claim_finish_order() { # <zonegroup.c>: "ok" when the cache precedes the clear
+    awk '/^static void cetrafs_zg_claim_finish\(/ { m = 1 }
+         m && /cetrafs_sb_cache_zg_ownership\(/ && !c { c = NR }
+         m && /cetrafs_sb_zg_claiming_set\([^)]*false\)/ && !k { k = NR }
+         m && /^}/ { m = 0 }
+         END { print (c && k && c < k) ? "ok" : "bad " c " " k }' "$1"
+}
+uncache_callers() { # <files...>: file:function of every cache drop
+    awk 'FNR == 1 { fn = "" }
+         /^[a-z][a-z_0-9 *]*cetrafs_[a-z_0-9]+\(/ { fn = $0; sub(/\(.*/, "", fn); n = split(fn, a, " "); fn = a[n]; sub(/^\*/, "", fn) }
+         /^[[:space:]]*\*/ { next }
+         /cetrafs_sb_uncache_zg_ownership\(/ && fn != "cetrafs_sb_uncache_zg_ownership" { f = FILENAME; sub(/.*\//, "", f); print f ":" fn }' "$@" | sort -u | tr '\n' ' '
+}
+CFP="$(mktemp -d)"
+printf 'static void cetrafs_zg_claim_finish(struct super_block *sb, struct cetrafs_zg_finish *f)\n{\n    cetrafs_sb_zg_claiming_set(sb, f->zg_id, false);\n    cetrafs_sb_cache_zg_ownership(sb, f->zg_id);\n}\n' >"$CFP/zonegroup.c"
+[ "$(claim_finish_order "$CFP/zonegroup.c")" != ok ] && pass "ZG claim finish: control -- a planted clear-before-cache is found" ||
+    fail "ZG claim finish: control -- the planted reversed order read as ok"
+rm -rf "$CFP"
+CFO="$(claim_finish_order "$K/zonegroup.c")"
+[ "$CFO" = ok ] && pass "ZG claim finish: the group is cached before its CLAIMING mark is cleared" ||
+    fail "ZG claim finish: CLAIMING is cleared before the cache ($CFO) -- a writer's ENOSPC path skips the group in between"
+UCP="$(mktemp -d)"
+printf 'static int cetrafs_planted_drop(struct super_block *sb, u32 z)\n{\n    cetrafs_sb_uncache_zg_ownership(sb, z);\n    return 0;\n}\n' >"$UCP/planted.c"
+[ "$(uncache_callers "$UCP/planted.c")" = "planted.c:cetrafs_planted_drop " ] && pass "ZG cache drops: control -- a planted cache drop is found" ||
+    fail "ZG cache drops: control -- the planted drop gave '$(uncache_callers "$UCP/planted.c")'"
+rm -rf "$UCP"
+UCW='heartbeat.c:cetrafs_heartbeat_tick zonegroup.c:cetrafs_zg_release_all_rdonly zonegroup.c:cetrafs_zg_try_release_one '
+UCF="$(uncache_callers "$K"/*.c)"
+[ "$UCF" = "$UCW" ] && pass "ZG cache drops: only a landed release, the read-only hand-back and the test knob drop a Zone Group from the cache" ||
+    fail "ZG cache drops: '$UCF' (expected '$UCW') -- a new drop must leave the record not naming us, or the ENOSPC path's 'already ours' skip goes wrong"
+
 # Every place that marks a Block Group allocatable (owned_bgs) leaves a
 # group drained for a release out: a re-cached Zone Group re-marked one
 # between the release's emptiness check and its swap, and a write landed
