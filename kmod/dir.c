@@ -1866,6 +1866,16 @@ cetrafs_test_param(rename_record_fail_once, cetrafs_rename_record_fail_once, uin
 MODULE_PARM_DESC(rename_record_fail_once,
                  "TEST ONLY: fail the next record write after a landed rename dirent (1 retarget, 2 '..')");
 
+static bool cetrafs_dir_stamp_fallback_off;
+cetrafs_test_param(dir_stamp_fallback_off, cetrafs_dir_stamp_fallback_off, bool, 0644);
+MODULE_PARM_DESC(dir_stamp_fallback_off,
+                 "TEST ONLY: a failed directory record write after a landed dirent leaves dirent_seq as it was");
+
+static void cetrafs_dir_apply_seq(cetrafs_inode_t *rec, void *arg)
+{
+    rec->dirent_seq = cetrafs_cpu_to_le64(*(const u64 *) arg);
+}
+
 /*
  * A dirent block -- or a directory's extent leaf -- landed, and the
  * record write that was to carry the directory's new dirent_seq did not
@@ -1884,16 +1894,6 @@ MODULE_PARM_DESC(rename_record_fail_once,
  * write's own outcome is unknown, so the swap may land over a record
  * that already moved: one more fresh stamp, the safe direction.
  */
-static bool cetrafs_dir_stamp_fallback_off;
-cetrafs_test_param(dir_stamp_fallback_off, cetrafs_dir_stamp_fallback_off, bool, 0644);
-MODULE_PARM_DESC(dir_stamp_fallback_off,
-                 "TEST ONLY: a failed directory record write after a landed dirent leaves dirent_seq as it was");
-
-static void cetrafs_dir_apply_seq(cetrafs_inode_t *rec, void *arg)
-{
-    rec->dirent_seq = cetrafs_cpu_to_le64(*(const u64 *) arg);
-}
-
 void cetrafs_dir_stamp_after_failed_write(struct inode *dir, u64 generation, int werr)
 {
     struct super_block *sb = dir->i_sb;
@@ -2566,6 +2566,10 @@ static void cetrafs_new_inode_discard(struct inode *inode)
     iput(inode);
 }
 
+static bool cetrafs_born_unlocked; /* TEST ONLY: see the parameter */
+cetrafs_test_param(born_unlocked, cetrafs_born_unlocked, bool, 0644);
+MODULE_PARM_DESC(born_unlocked, "TEST ONLY: new records are written unlocked, as before BM-29");
+
 /*
  * A new record is written holding its own namespace lock, and keeps it
  * until its name lands (cetrafs_create_publish()). It used to be written
@@ -2581,10 +2585,6 @@ static void cetrafs_new_inode_discard(struct inode *inode)
  * release. A record this node cannot name itself the holder of (no node
  * id: nothing mounts that far without one) is written unlocked.
  */
-static bool cetrafs_born_unlocked; /* TEST ONLY: see the parameter */
-cetrafs_test_param(born_unlocked, cetrafs_born_unlocked, bool, 0644);
-MODULE_PARM_DESC(born_unlocked, "TEST ONLY: new records are written unlocked, as before BM-29");
-
 static void cetrafs_new_record_locked(struct super_block *sb, cetrafs_inode_t *raw)
 {
     u32 me;
@@ -2596,17 +2596,6 @@ static void cetrafs_new_record_locked(struct super_block *sb, cetrafs_inode_t *r
     raw->ns_lock_incarnation = cetrafs_cpu_to_le32(cetrafs_sb_incarnation(sb));
 }
 
-/*
- * A birth that failed after its record was written but before it had an
- * object to adopt the lock with (iget failed): the record goes back
- * dead and unlocked, then the number is freed (audit F-52). The free
- * zeroes nlink by a swap that leaves the lock alone, so the number went
- * back carrying this node's live lock and every allocator refused it
- * until this node's next mount swept it. Nothing else can touch the
- * record meanwhile: the number is ours by its birth claim and no name
- * reaches it. A rewrite the device refuses leaves it to that sweep, as
- * before -- a number leaked until the next mount, never shared.
- */
 static bool cetrafs_born_unwind_off; /* TEST ONLY: see the parameter */
 cetrafs_test_param(born_unwind_off, cetrafs_born_unwind_off, bool, 0644);
 MODULE_PARM_DESC(born_unwind_off, "TEST ONLY: a failed birth frees its number still locked, as before F-52");
@@ -2618,6 +2607,17 @@ MODULE_PARM_DESC(born_unwind_write_fail, "TEST ONLY: the next failed birth's dea
 
 /* Returns cetrafs_free_inode()'s answer: negative when the record could
  * not be shown dead, and the number stays allocated. */
+/*
+ * A birth that failed after its record was written but before it had an
+ * object to adopt the lock with (iget failed): the record goes back
+ * dead and unlocked, then the number is freed (audit F-52). The free
+ * zeroes nlink by a swap that leaves the lock alone, so the number went
+ * back carrying this node's live lock and every allocator refused it
+ * until this node's next mount swept it. Nothing else can touch the
+ * record meanwhile: the number is ours by its birth claim and no name
+ * reaches it. A rewrite the device refuses leaves it to that sweep, as
+ * before -- a number leaked until the next mount, never shared.
+ */
 static int cetrafs_new_record_unwind(struct super_block *sb, u64 ino, const cetrafs_inode_t *raw)
 {
     cetrafs_inode_t dead = *raw;
@@ -2640,6 +2640,10 @@ static int cetrafs_new_record_unwind(struct super_block *sb, u64 ino, const cetr
     return cetrafs_free_inode(sb, ino);
 }
 
+static bool cetrafs_mkdir_unwind_free_first;
+cetrafs_test_param(mkdir_unwind_free_first, cetrafs_mkdir_unwind_free_first, bool, 0644);
+MODULE_PARM_DESC(mkdir_unwind_free_first, "TEST ONLY: a failed mkdir frees its block before its record is dead");
+
 /*
  * A failed mkdir's '.'/'..' block, once the record naming it is written:
  * freed only after the record is shown dead (CLAUDE.md rule 21). It was
@@ -2649,10 +2653,6 @@ static int cetrafs_new_record_unwind(struct super_block *sb, u64 ino, const cetr
  * 2026-11-22, N-25). Not shown dead, the block stays allocated with the
  * number: a leak, which fsck reports.
  */
-static bool cetrafs_mkdir_unwind_free_first;
-cetrafs_test_param(mkdir_unwind_free_first, cetrafs_mkdir_unwind_free_first, bool, 0644);
-MODULE_PARM_DESC(mkdir_unwind_free_first, "TEST ONLY: a failed mkdir frees its block before its record is dead");
-
 static void cetrafs_mkdir_unwind_named(struct super_block *sb, u64 ino, const cetrafs_inode_t *raw, u64 lba)
 {
     bool first = READ_ONCE(cetrafs_mkdir_unwind_free_first);
@@ -4238,6 +4238,10 @@ static unsigned int cetrafs_rename_nlink_fail;
 cetrafs_test_param(rename_nlink_fail, cetrafs_rename_nlink_fail, uint, 0644);
 MODULE_PARM_DESC(rename_nlink_fail, "TEST ONLY: fail the next N rename link-count swaps with -EIO");
 
+static bool cetrafs_rename_dir_one_attempt;
+cetrafs_test_param(rename_dir_one_attempt, cetrafs_rename_dir_one_attempt, bool, 0644);
+MODULE_PARM_DESC(rename_dir_one_attempt, "TEST ONLY: a replaced directory's count gets one swap attempt");
+
 /*
  * A rename's link-count swap on a record whose NAME has already moved:
  * nothing can be undone by then, and the rename has happened. A count
@@ -4252,10 +4256,6 @@ MODULE_PARM_DESC(rename_nlink_fail, "TEST ONLY: fail the next N rename link-coun
  * shape: it keeps its name, but its last unlink then frees nothing. Returns the swap's result; 'd->out_nlink' is
  * valid on 0.
  */
-static bool cetrafs_rename_dir_one_attempt;
-cetrafs_test_param(rename_dir_one_attempt, cetrafs_rename_dir_one_attempt, bool, 0644);
-MODULE_PARM_DESC(rename_dir_one_attempt, "TEST ONLY: a replaced directory's count gets one swap attempt");
-
 static int cetrafs_rename_ns_delta(struct super_block *sb, u64 ino, struct cetrafs_ns_delta *d, const char *what)
 {
     cetrafs_inode_t raw;

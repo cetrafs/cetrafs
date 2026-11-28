@@ -404,6 +404,13 @@ bool cetrafs_bh_begin_update_was_uptodate(struct buffer_head *bh)
     return was;
 }
 
+static atomic64_t cetrafs_update_crcs = ATOMIC64_INIT(0);
+
+u64 cetrafs_update_crc_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_update_crcs);
+}
+
 /*
  * cetrafs_bh_begin_update() for a block that is about to be JOURNALED,
  * returning the CRC32C of the pristine image it just locked.
@@ -418,13 +425,6 @@ bool cetrafs_bh_begin_update_was_uptodate(struct buffer_head *bh)
  * never runs on the per-block data path -- see docs/PERFORMANCE.md
  * invariant 1 before moving it anywhere else.
  */
-static atomic64_t cetrafs_update_crcs = ATOMIC64_INIT(0);
-
-u64 cetrafs_update_crc_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_update_crcs);
-}
-
 u32 cetrafs_bh_begin_update_crc(struct buffer_head *bh)
 {
     cetrafs_bh_begin_update(bh);
@@ -511,24 +511,6 @@ void cetrafs_bh_end_update(struct super_block *sb, struct buffer_head *bh)
     cetrafs_bh_end_update_held(sb, bh, true);
 }
 
-/*
- * End an update of an allocation-bitmap block: HELD from the device, not
- * dirtied (BH_CetraHeld; kmod.h). Only cetrafs writes it, at its own
- * gated points -- a boundary's bitmap flush (cetrafs_alloc_flush_bitmaps(),
- * through cetrafs_sync_buffer_keep()), a heartbeat tick, sync_fs, unmount
- * (cetrafs_held_flush()) -- each of which refuses on a fenced mount. The
- * block layer's writeback never sees it, so a node that froze past its
- * lease cannot have writeback lay its stale bitmap over a peer's before
- * the self-fence drops it (audit 2026-11-14 A-15).
- *
- * 'changed' false: the update changed no bit, and the block is left as it
- * was -- dirtying an unchanged image is not free either: a bitmap block
- * dirtied by a free that cleared nothing outlived the hand-back of its
- * group and was written over the next owner's (audit 2026-11-14 A-3).
- *
- * Pinned (get_bh) while listed, so reclaim cannot drop the only copy.
- * Called with the buffer locked (cetrafs_bh_begin_update()); unlocks.
- */
 static bool cetrafs_bitmap_writeback;
 cetrafs_test_param(bitmap_writeback, cetrafs_bitmap_writeback, bool, 0644);
 MODULE_PARM_DESC(bitmap_writeback, "TEST ONLY: allocation bitmaps are left dirty for writeback (before A-15)");
@@ -560,6 +542,24 @@ u64 cetrafs_held_store_retry_count(void)
     return (u64) atomic64_read(&cetrafs_held_store_retries);
 }
 
+/*
+ * End an update of an allocation-bitmap block: HELD from the device, not
+ * dirtied (BH_CetraHeld; kmod.h). Only cetrafs writes it, at its own
+ * gated points -- a boundary's bitmap flush (cetrafs_alloc_flush_bitmaps(),
+ * through cetrafs_sync_buffer_keep()), a heartbeat tick, sync_fs, unmount
+ * (cetrafs_held_flush()) -- each of which refuses on a fenced mount. The
+ * block layer's writeback never sees it, so a node that froze past its
+ * lease cannot have writeback lay its stale bitmap over a peer's before
+ * the self-fence drops it (audit 2026-11-14 A-15).
+ *
+ * 'changed' false: the update changed no bit, and the block is left as it
+ * was -- dirtying an unchanged image is not free either: a bitmap block
+ * dirtied by a free that cleared nothing outlived the hand-back of its
+ * group and was written over the next owner's (audit 2026-11-14 A-3).
+ *
+ * Pinned (get_bh) while listed, so reclaim cannot drop the only copy.
+ * Called with the buffer locked (cetrafs_bh_begin_update()); unlocks.
+ */
 void cetrafs_bh_end_update_held(struct super_block *sb, struct buffer_head *bh, bool changed)
 {
     struct xarray *xa = cetrafs_sb_held(sb);
@@ -818,28 +818,6 @@ unsigned long cetrafs_held_drop_all(struct super_block *sb)
     return dropped;
 }
 
-/*
- * Write a dirty buffer synchronously and say whether it reached the
- * device. Use this, not sync_dirty_buffer(), wherever the answer matters.
- *
- * sync_dirty_buffer() decides failure by looking at BH_Uptodate AFTER
- * the write completes. In this module that is a race, not an answer: a
- * forced-fresh reader (cetrafs_bread_uncached(), every stat/lookup)
- * takes the buffer lock the moment the write's completion drops it and
- * clears BH_Uptodate to re-read. The writer then sees !uptodate and
- * reports -EIO for a write that landed -- measured as creates failing
- * EIO while `ls -la` loops ran (dir_concurrency.sh), the moment the
- * record writers started honouring the result. BH_Write_EIO is set by
- * the write's own completion and nothing else clears it, so it is the
- * one honest witness.
- *
- * Not dirty: nothing to write -- after waiting out a write already in
- * flight (the buffer lock). That write carried OUR update too, and when
- * it was writeback's nobody else will ever look at its result: a failure
- * it left behind (BH_Write_EIO) is this caller's lost update and is
- * reported as one, exactly as cetrafs_sync_buffer_keep() does (audit
- * 2026-11-05, class 16; tests/kernel/sync_buffer_sees_writeback_eio.sh).
- */
 static unsigned int cetrafs_sync_writeback_eio;
 cetrafs_test_param(sync_writeback_eio, cetrafs_sync_writeback_eio, uint, 0644);
 MODULE_PARM_DESC(sync_writeback_eio,
@@ -1013,6 +991,16 @@ done:
     return ret;
 }
 
+static bool cetrafs_meta_gate_unlocked_only;
+cetrafs_test_param(meta_gate_unlocked_only, cetrafs_meta_gate_unlocked_only, bool, 0644);
+MODULE_PARM_DESC(meta_gate_unlocked_only, "TEST ONLY: metadata writes ask the fence only before the buffer lock");
+static unsigned int cetrafs_meta_gate_stall_ms;
+cetrafs_test_param(meta_gate_stall_ms, cetrafs_meta_gate_stall_ms, uint, 0644);
+MODULE_PARM_DESC(meta_gate_stall_ms, "TEST ONLY: one-shot stall of the next synchronous metadata write, just after it locks its buffer");
+static unsigned long long cetrafs_meta_gate_stall_block;
+cetrafs_test_param(meta_gate_stall_block, cetrafs_meta_gate_stall_block, ullong, 0644);
+MODULE_PARM_DESC(meta_gate_stall_block, "TEST ONLY: meta_gate_stall_ms holds only a write of this block (0 = any)");
+
 /*
  * The fence, asked again UNDER the buffer lock. Every writer asks before
  * it starts, and then takes lock_buffer() -- which waits out a write of
@@ -1025,21 +1013,33 @@ done:
  * and the caller gets -ESHUTDOWN, which cetrafs_meta_write_result() reports as -EIO without
  * calling it a device error.
  */
-static bool cetrafs_meta_gate_unlocked_only;
-cetrafs_test_param(meta_gate_unlocked_only, cetrafs_meta_gate_unlocked_only, bool, 0644);
-MODULE_PARM_DESC(meta_gate_unlocked_only, "TEST ONLY: metadata writes ask the fence only before the buffer lock");
-static unsigned int cetrafs_meta_gate_stall_ms;
-cetrafs_test_param(meta_gate_stall_ms, cetrafs_meta_gate_stall_ms, uint, 0644);
-MODULE_PARM_DESC(meta_gate_stall_ms, "TEST ONLY: one-shot stall of the next synchronous metadata write, just after it locks its buffer");
-static unsigned long long cetrafs_meta_gate_stall_block;
-cetrafs_test_param(meta_gate_stall_block, cetrafs_meta_gate_stall_block, ullong, 0644);
-MODULE_PARM_DESC(meta_gate_stall_block, "TEST ONLY: meta_gate_stall_ms holds only a write of this block (0 = any)");
-
 static inline bool cetrafs_meta_gate_shut(struct super_block *sb)
 {
     return sb && !READ_ONCE(cetrafs_meta_gate_unlocked_only) && cetrafs_sb_is_fenced(sb);
 }
 
+/*
+ * Write a dirty buffer synchronously and say whether it reached the
+ * device. Use this, not sync_dirty_buffer(), wherever the answer matters.
+ *
+ * sync_dirty_buffer() decides failure by looking at BH_Uptodate AFTER
+ * the write completes. In this module that is a race, not an answer: a
+ * forced-fresh reader (cetrafs_bread_uncached(), every stat/lookup)
+ * takes the buffer lock the moment the write's completion drops it and
+ * clears BH_Uptodate to re-read. The writer then sees !uptodate and
+ * reports -EIO for a write that landed -- measured as creates failing
+ * EIO while `ls -la` loops ran (dir_concurrency.sh), the moment the
+ * record writers started honouring the result. BH_Write_EIO is set by
+ * the write's own completion and nothing else clears it, so it is the
+ * one honest witness.
+ *
+ * Not dirty: nothing to write -- after waiting out a write already in
+ * flight (the buffer lock). That write carried OUR update too, and when
+ * it was writeback's nobody else will ever look at its result: a failure
+ * it left behind (BH_Write_EIO) is this caller's lost update and is
+ * reported as one, exactly as cetrafs_sync_buffer_keep() does (audit
+ * 2026-11-05, class 16; tests/kernel/sync_buffer_sees_writeback_eio.sh).
+ */
 static int __cetrafs_sync_buffer(struct super_block *sb, struct buffer_head *bh, bool wait_space)
 {
     lock_buffer(bh);
@@ -1282,18 +1282,6 @@ const char *cetrafs_block_role(struct super_block *sb, u64 lba)
 #undef CETRAFS_IN
 }
 
-/*
- * A held block its caller's own write has just put on the device: off the
- * list, its pin dropped, now rather than at the next held flush (audit
- * 2026-11-15 F-27). Every in-place metadata update is held, defrag's
- * copied data blocks among them, and only the tick's flush unlisted: a
- * node writing fast pinned what it wrote over a whole heartbeat interval
- * or more, unreclaimable, and the flush then walked all of it.
- * Only while it is still not held: an update since the write holds it
- * again, and that one is the flush's. Under the buffer lock, as the flush
- * unlists (cetrafs_held_run()); a TRY: a buffer someone holds locked
- * stays listed, and the flush unlists it -- never a wait here.
- */
 static bool cetrafs_held_unlist_off; /* TEST ONLY: see the parameter */
 cetrafs_test_param(held_unlist_off, cetrafs_held_unlist_off, bool, 0644);
 MODULE_PARM_DESC(held_unlist_off, "TEST ONLY: a written held block stays listed until the held flush, as before F-27");
@@ -1319,6 +1307,18 @@ unsigned long cetrafs_held_listed(struct super_block *sb)
     return n;
 }
 
+/*
+ * A held block its caller's own write has just put on the device: off the
+ * list, its pin dropped, now rather than at the next held flush (audit
+ * 2026-11-15 F-27). Every in-place metadata update is held, defrag's
+ * copied data blocks among them, and only the tick's flush unlisted: a
+ * node writing fast pinned what it wrote over a whole heartbeat interval
+ * or more, unreclaimable, and the flush then walked all of it.
+ * Only while it is still not held: an update since the write holds it
+ * again, and that one is the flush's. Under the buffer lock, as the flush
+ * unlists (cetrafs_held_run()); a TRY: a buffer someone holds locked
+ * stays listed, and the flush unlists it -- never a wait here.
+ */
 void cetrafs_held_unlist(struct super_block *sb, struct buffer_head *bh)
 {
     struct xarray *xa = cetrafs_sb_held(sb);
@@ -1626,6 +1626,10 @@ int cetrafs_sync_buffer(struct super_block *sb, struct buffer_head *bh)
     return cetrafs_meta_write_result(sb, bh, __cetrafs_sync_buffer(sb, bh, true));
 }
 
+static bool cetrafs_replay_refusal_stops;
+cetrafs_test_param(replay_refusal_stops, cetrafs_replay_refusal_stops, bool, 0644);
+MODULE_PARM_DESC(replay_refusal_stops, "TEST ONLY: a replay write the device refuses stops the mount, as before");
+
 /*
  * cetrafs_sync_buffer() for a journal replay's redo and consume: the
  * device's DEFINITE refusal -- a thin pool out of space (BLK_STS_NOSPC),
@@ -1639,10 +1643,6 @@ int cetrafs_sync_buffer(struct super_block *sb, struct buffer_head *bh)
  * B-25, B-34). The cached copy, which holds the bytes that did not land,
  * is forgotten. Any other error still stops: it may have landed.
  */
-static bool cetrafs_replay_refusal_stops;
-cetrafs_test_param(replay_refusal_stops, cetrafs_replay_refusal_stops, bool, 0644);
-MODULE_PARM_DESC(replay_refusal_stops, "TEST ONLY: a replay write the device refuses stops the mount, as before");
-
 int cetrafs_sync_buffer_refusable(struct super_block *sb, struct buffer_head *bh)
 {
     int ret;

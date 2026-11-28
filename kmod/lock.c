@@ -3379,6 +3379,10 @@ static bool cetrafs_open_writer_bit_off;
 cetrafs_test_param(open_writer_bit_off, cetrafs_open_writer_bit_off, bool, 0644);
 MODULE_PARM_DESC(open_writer_bit_off, "TEST ONLY: a nofilelock write-open publishes no write_open_nodes bit");
 
+static bool cetrafs_lock_open_slow_held;
+cetrafs_test_param(lock_open_slow_held, cetrafs_lock_open_slow_held, bool, 0644);
+MODULE_PARM_DESC(lock_open_slow_held, "TEST ONLY: an open keeps lock_mutex across fence, replay and waits, as before");
+
 /*
  * The slow parts of an open -- a dead holder's fence and journal replay,
  * the watch on a silent opener, the wait for a mover to step aside --
@@ -3389,10 +3393,6 @@ MODULE_PARM_DESC(open_writer_bit_off, "TEST ONLY: a nofilelock write-open publis
  * 2026-11-15 M-27, BM-38). Nothing this open counts or claims happens
  * before those points, so there is nothing to undo.
  */
-static bool cetrafs_lock_open_slow_held;
-cetrafs_test_param(lock_open_slow_held, cetrafs_lock_open_slow_held, bool, 0644);
-MODULE_PARM_DESC(lock_open_slow_held, "TEST ONLY: an open keeps lock_mutex across fence, replay and waits, as before");
-
 static void cetrafs_lock_open_drop(struct cetrafs_inode_info *ci)
 {
     if (!READ_ONCE(cetrafs_lock_open_slow_held))
@@ -4212,23 +4212,6 @@ cetrafs_test_param(lock_clear_fail_once, cetrafs_lock_clear_fail_once, bool, 064
 MODULE_PARM_DESC(lock_clear_fail_once, "TEST ONLY: the next last-writer close's lock clear fails with -EIO");
 
 /*
- * The second half of the last writer's close, from the allocation
- * bitmaps to the lock clear: shared by cetrafs_lock_release() and the
- * heartbeat's retry of a close that could not finish
- * (cetrafs_lock_retry_deferred()). Caller holds ci->lock_mutex.
- *
- * 'may_clear' is false when there is no lock of ours to clear at all
- * (nofilelock, or a suspended lock) -- the publish still runs.
- *
- * Returns nonzero when the lock is still OURS for a reason a later
- * attempt can fix (a record read, the tree or record publish, the clear
- * CAS). The lock is kept on purpose in those cases -- handing the file
- * over without this writer's state is worse -- but kept by a node that
- * keeps heartbeating, nobody reclaims it: every other node got -ETXTBSY
- * until something on this node opened and closed the file again. The
- * caller queues it for the heartbeat instead.
- */
-/*
  * This node stops being a suspended WRITER of the file: clear its mark in
  * suspended_writer_nodes. The presence withdraw clears the mark too, but
  * only together with the presence bit -- and a local reader keeps the
@@ -4297,6 +4280,23 @@ static bool cetrafs_close_record_read_fail;
 cetrafs_test_param(close_record_read_fail, cetrafs_close_record_read_fail, bool, 0644);
 MODULE_PARM_DESC(close_record_read_fail, "TEST ONLY: the next close publish's record read fails with -EIO");
 
+/*
+ * The second half of the last writer's close, from the allocation
+ * bitmaps to the lock clear: shared by cetrafs_lock_release() and the
+ * heartbeat's retry of a close that could not finish
+ * (cetrafs_lock_retry_deferred()). Caller holds ci->lock_mutex.
+ *
+ * 'may_clear' is false when there is no lock of ours to clear at all
+ * (nofilelock, or a suspended lock) -- the publish still runs.
+ *
+ * Returns nonzero when the lock is still OURS for a reason a later
+ * attempt can fix (a record read, the tree or record publish, the clear
+ * CAS). The lock is kept on purpose in those cases -- handing the file
+ * over without this writer's state is worse -- but kept by a node that
+ * keeps heartbeating, nobody reclaims it: every other node got -ETXTBSY
+ * until something on this node opened and closed the file again. The
+ * caller queues it for the heartbeat instead.
+ */
 static int cetrafs_lock_publish_and_clear(struct inode *inode, cetrafs_inode_t *raw, bool may_clear,
                                           bool *lock_cleared)
 {
