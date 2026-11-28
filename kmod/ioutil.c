@@ -128,6 +128,12 @@ struct buffer_head *cetrafs_bread_retry(struct super_block *sb, sector_t block)
  * called damaged: 0.1, 0.2, 0.4 and 0.8 ms apart. */
 #define CETRAFS_BMAP_CRC_RETRIES 4
 
+/* TEST ONLY: a confirmed-damaged bitmap block is re-checked in full on
+ * every read, as before audit 2026-11-15 F-67 (tests/kernel/bmap_crc.sh). */
+static bool cetrafs_bmap_bad_unremembered;
+cetrafs_test_param(bmap_bad_unremembered, cetrafs_bmap_bad_unremembered, bool, 0644);
+MODULE_PARM_DESC(bmap_bad_unremembered, "TEST ONLY: a damaged bitmap block is re-read with retries on every read");
+
 /*
  * Read bitmap block 'lba' and check the sectors that hold buffer bit
  * offsets [lo, hi): the only way a bitmap block is read. Checked under
@@ -139,12 +145,6 @@ struct buffer_head *cetrafs_bread_retry(struct super_block *sb, sector_t block)
  * held) is newer than the device and cannot be re-read: a mismatch
  * there is ours, and damage at once.
  */
-/* TEST ONLY: a confirmed-damaged bitmap block is re-checked in full on
- * every read, as before audit 2026-11-15 F-67 (tests/kernel/bmap_crc.sh). */
-static bool cetrafs_bmap_bad_unremembered;
-cetrafs_test_param(bmap_bad_unremembered, cetrafs_bmap_bad_unremembered, bool, 0644);
-MODULE_PARM_DESC(bmap_bad_unremembered, "TEST ONLY: a damaged bitmap block is re-read with retries on every read");
-
 static struct buffer_head *__cetrafs_bmap_bread(struct super_block *sb, u64 lba, u64 lo, u64 hi, int *err,
                                                 bool scan)
 {
@@ -605,12 +605,6 @@ void cetrafs_bh_end_update_held(struct super_block *sb, struct buffer_head *bh, 
     unlock_buffer(bh);
 }
 
-/*
- * Write every held bitmap block, and unlist what is no longer held. A
- * gated write: nothing on a fenced or stopped mount. On a failed write
- * the block stays held -- its bytes are the only record of bits that did
- * not land (cetrafs_sync_buffer_keep()) -- and the error is returned.
- */
 /* TEST ONLY: write held blocks one at a time, each waited for before the
  * next is sent -- the flush before batching (tests/kernel/held_flush_batched.sh). */
 static bool cetrafs_held_flush_serial;
@@ -695,6 +689,12 @@ static struct buffer_head *cetrafs_held_next(struct xarray *xa, unsigned long *i
  */
 static int __cetrafs_held_flush(struct super_block *sb, bool trylock);
 
+/*
+ * Write every held bitmap block, and unlist what is no longer held. A
+ * gated write: nothing on a fenced or stopped mount. On a failed write
+ * the block stays held -- its bytes are the only record of bits that did
+ * not land (cetrafs_sync_buffer_keep()) -- and the error is returned.
+ */
 int cetrafs_held_flush(struct super_block *sb)
 {
     return __cetrafs_held_flush(sb, false);
@@ -1204,19 +1204,6 @@ void cetrafs_write_pending_buffer(struct super_block *sb, struct buffer_head *bh
 #endif
 }
 
-/*
- * A metadata write the device refused is fatal to the mount
- * (docs/internal/ERRORS.md, kind 3). The caller has usually written
- * other blocks of the same operation already, and its unwind -- more
- * metadata writes -- would go to the device that just failed one; what
- * is on the device from here on is something this node can only guess
- * at. Stopping turns it into a crash at this point, which the journal
- * and the peers' reclaim already recover from. dm-multipath retries a
- * failed path before an error gets this far.
- *
- * The callers still see -EIO and unwind as before; on a stopped mount
- * every write they attempt is refused at its own gate, without I/O.
- */
 /* TEST ONLY: a new block's definite NOSPC stops the mount, as before. */
 static bool cetrafs_nospc_stops;
 cetrafs_test_param(nospc_stops, cetrafs_nospc_stops, bool, 0644);
@@ -1319,6 +1306,19 @@ void cetrafs_held_unlist(struct super_block *sb, struct buffer_head *bh)
     unlock_buffer(bh);
 }
 
+/*
+ * A metadata write the device refused is fatal to the mount
+ * (docs/internal/ERRORS.md, kind 3). The caller has usually written
+ * other blocks of the same operation already, and its unwind -- more
+ * metadata writes -- would go to the device that just failed one; what
+ * is on the device from here on is something this node can only guess
+ * at. Stopping turns it into a crash at this point, which the journal
+ * and the peers' reclaim already recover from. dm-multipath retries a
+ * failed path before an error gets this far.
+ *
+ * The callers still see -EIO and unwind as before; on a stopped mount
+ * every write they attempt is refused at its own gate, without I/O.
+ */
 static int cetrafs_meta_write_result(struct super_block *sb, struct buffer_head *bh, int ret)
 {
     if (ret == -ESHUTDOWN)
@@ -1633,6 +1633,13 @@ int cetrafs_sync_buffer_refusable(struct super_block *sb, struct buffer_head *bh
     return cetrafs_meta_write_result(sb, bh, ret);
 }
 
+/* TEST ONLY: the next N new-block writes find the thin pool full: the
+ * write is not sent and answers ENOSPC (tests/kernel/thin_nospc_convert.sh).
+ * Only new blocks, so the heartbeat's own writes are not the ones hit. */
+static unsigned int cetrafs_new_block_nospc;
+cetrafs_test_param(new_block_nospc, cetrafs_new_block_nospc, uint, 0644);
+MODULE_PARM_DESC(new_block_nospc, "TEST ONLY: the next N new metadata block writes answer ENOSPC unsent");
+
 /*
  * cetrafs_sync_buffer() for a block allocated and initialised just now,
  * which nothing references yet: its caller publishes the reference only
@@ -1646,13 +1653,6 @@ int cetrafs_sync_buffer_refusable(struct super_block *sb, struct buffer_head *bh
  * and every other metadata write, still stops the mount (audit
  * 2026-11-14 A-4; tests/kernel/thin_nospc_new_block.sh).
  */
-/* TEST ONLY: the next N new-block writes find the thin pool full: the
- * write is not sent and answers ENOSPC (tests/kernel/thin_nospc_convert.sh).
- * Only new blocks, so the heartbeat's own writes are not the ones hit. */
-static unsigned int cetrafs_new_block_nospc;
-cetrafs_test_param(new_block_nospc, cetrafs_new_block_nospc, uint, 0644);
-MODULE_PARM_DESC(new_block_nospc, "TEST ONLY: the next N new metadata block writes answer ENOSPC unsent");
-
 int cetrafs_sync_new_buffer(struct super_block *sb, struct buffer_head *bh)
 {
     int ret;
@@ -2376,6 +2376,25 @@ struct buffer_head *cetrafs_getblk_overwrite(struct super_block *sb, sector_t bl
     return bh;
 }
 
+/* TEST ONLY: a one-shot stall, held halfway through the next in-place patch
+ * of a Zone Group table block. It is consumed (set back to 0) by that patch
+ * and holds the buffer lock across the stall, so a reader that copies the
+ * record without the lock sees the half-applied image. */
+static unsigned int cetrafs_zg_patch_stall_ms;
+cetrafs_test_param(zg_patch_stall_ms, cetrafs_zg_patch_stall_ms, uint, 0644);
+MODULE_PARM_DESC(zg_patch_stall_ms, "TEST ONLY: stall halfway through the next in-place patch of a ZG table block");
+
+static bool cetrafs_is_zg_table_block(struct super_block *sb, sector_t block)
+{
+    const cetrafs_superblock_t *raw = cetrafs_sb_raw(sb);
+    u64 start;
+
+    if (!raw)
+        return false;
+    start = le64_to_cpu(raw->zg_table_start);
+    return block >= start && block < start + le32_to_cpu(raw->zone_group_count);
+}
+
 /*
  * Patch a region of a cached block with content we KNOW is now on the
  * device, instead of dropping the cached copy.
@@ -2399,25 +2418,6 @@ struct buffer_head *cetrafs_getblk_overwrite(struct super_block *sb, sector_t bl
  * pending write and the write-back then put the old bytes back. A
  * buffer that is not uptodate has nothing stale to correct.
  */
-/* TEST ONLY: a one-shot stall, held halfway through the next in-place patch
- * of a Zone Group table block. It is consumed (set back to 0) by that patch
- * and holds the buffer lock across the stall, so a reader that copies the
- * record without the lock sees the half-applied image. */
-static unsigned int cetrafs_zg_patch_stall_ms;
-cetrafs_test_param(zg_patch_stall_ms, cetrafs_zg_patch_stall_ms, uint, 0644);
-MODULE_PARM_DESC(zg_patch_stall_ms, "TEST ONLY: stall halfway through the next in-place patch of a ZG table block");
-
-static bool cetrafs_is_zg_table_block(struct super_block *sb, sector_t block)
-{
-    const cetrafs_superblock_t *raw = cetrafs_sb_raw(sb);
-    u64 start;
-
-    if (!raw)
-        return false;
-    start = le64_to_cpu(raw->zg_table_start);
-    return block >= start && block < start + le32_to_cpu(raw->zone_group_count);
-}
-
 void cetrafs_cache_region_after_cas(struct super_block *sb, sector_t block, unsigned int off, const void *src,
                                     unsigned int len)
 {
@@ -2584,6 +2584,26 @@ void cetrafs_forget_block(struct super_block *sb, sector_t block)
     brelse(bh);
 }
 
+/* TEST ONLY: stamp every held-back edit's tail CRC at once, as before
+ * P9 -- the control of tests/kernel/deferred_tail_lazy.sh. */
+static bool cetrafs_tail_eager;
+cetrafs_test_param(deferred_tail_eager, cetrafs_tail_eager, bool, 0644);
+MODULE_PARM_DESC(deferred_tail_eager, "TEST ONLY: stamp a held-back tree block's tail CRC on every edit");
+
+/* Edits of a held-back block whose tail CRC was left for the boundary. */
+static atomic64_t cetrafs_tail_lazy = ATOMIC64_INIT(0);
+
+u64 cetrafs_tail_lazy_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_tail_lazy);
+}
+
+/* TEST ONLY: leave an extent block's eh_generation as it is (the
+ * control for tests/kernel/journal_redo_leaf_aba.sh). */
+static bool cetrafs_ext_gen_stamp_off;
+cetrafs_test_param(ext_gen_stamp_off, cetrafs_ext_gen_stamp_off, bool, 0644);
+MODULE_PARM_DESC(ext_gen_stamp_off, "TEST ONLY: do not stamp a new eh_generation on each extent-block write");
+
 /*
  * The {magic, crc} tail that whole-block structures carry so a lock-free
  * reader can tell a torn concurrent write from real corruption
@@ -2599,26 +2619,6 @@ void cetrafs_forget_block(struct super_block *sb, sector_t block)
  * logical sector and cannot tear. These span all eight
  * sectors of their block, so they can.
  */
-/* TEST ONLY: leave an extent block's eh_generation as it is (the
- * control for tests/kernel/journal_redo_leaf_aba.sh). */
-/* TEST ONLY: stamp every held-back edit's tail CRC at once, as before
- * P9 -- the control of tests/kernel/deferred_tail_lazy.sh. */
-static bool cetrafs_tail_eager;
-cetrafs_test_param(deferred_tail_eager, cetrafs_tail_eager, bool, 0644);
-MODULE_PARM_DESC(deferred_tail_eager, "TEST ONLY: stamp a held-back tree block's tail CRC on every edit");
-
-/* Edits of a held-back block whose tail CRC was left for the boundary. */
-static atomic64_t cetrafs_tail_lazy = ATOMIC64_INIT(0);
-
-u64 cetrafs_tail_lazy_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tail_lazy);
-}
-
-static bool cetrafs_ext_gen_stamp_off;
-cetrafs_test_param(ext_gen_stamp_off, cetrafs_ext_gen_stamp_off, bool, 0644);
-MODULE_PARM_DESC(ext_gen_stamp_off, "TEST ONLY: do not stamp a new eh_generation on each extent-block write");
-
 void cetrafs_blk_tail_stamp(struct buffer_head *bh, u32 magic)
 {
     cetrafs_blk_tail_t *tail = (cetrafs_blk_tail_t *) (bh->b_data + CETRAFS_BLK_TAIL_OFF);
@@ -2735,16 +2735,6 @@ bool cetrafs_blk_read_accepts(const struct buffer_head *bh, u32 magic)
     return !cetrafs_tear_injected() && cetrafs_blk_tail_valid(bh, magic);
 }
 
-/*
- * Forced-fresh read of a tail-checksummed block, retrying a mismatch.
- *
- * A mismatch is usually NOT corruption: it is a peer's in-flight 4 KiB
- * write seen torn, which converges as soon as that write completes. So
- * back off and re-read, with a budget measured in the time a peer's
- * write takes (milliseconds on a real LUN) rather than in microseconds
- * -- P5's rule, learned when three readers spent a five-attempt budget
- * in a few microseconds against a write that takes milliseconds.
- */
 /* TEST ONLY: for this many ms after it is set, every tail-checksummed
  * image read reads torn -- a peer's write that takes that long to land. */
 static unsigned int cetrafs_tail_tear_ms;
@@ -2912,6 +2902,16 @@ static int cetrafs_sr_blk_tail(struct buffer_head *bh, void *ctx)
 }
 
 /*
+ * Forced-fresh read of a tail-checksummed block, retrying a mismatch.
+ *
+ * A mismatch is usually NOT corruption: it is a peer's in-flight 4 KiB
+ * write seen torn, which converges as soon as that write completes. So
+ * back off and re-read, with a budget measured in the time a peer's
+ * write takes (milliseconds on a real LUN) rather than in microseconds
+ * -- P5's rule, learned when three readers spent a five-attempt budget
+ * in a few microseconds against a write that takes milliseconds.
+ */
+/*
  * 0 with the block in *keep (copy NULL) or copied (copy set); -EAGAIN
  * when some read was whole but no copy of it was (copy set only): a
  * block in motion, not damage; the copy's errno; -EIO otherwise,
@@ -3046,6 +3046,12 @@ static bool cetrafs_publish_flush_skip;
 cetrafs_test_param(publish_flush_skip, cetrafs_publish_flush_skip, bool, 0644);
 MODULE_PARM_DESC(publish_flush_skip, "TEST ONLY: skip the device cache flush at publish points");
 
+/* TEST ONLY: every publish-point flush sleeps this long first, as a slow
+ * array's cache flush would (tests/kernel/fsync_convert_stall.sh). */
+static unsigned int cetrafs_publish_flush_stall_ms;
+cetrafs_test_param(publish_flush_stall_ms, cetrafs_publish_flush_stall_ms, uint, 0644);
+MODULE_PARM_DESC(publish_flush_stall_ms, "TEST ONLY: sleep this long before each publish-point cache flush");
+
 /*
  * Make every write that has COMPLETED so far durable: a cache flush.
  *
@@ -3059,12 +3065,6 @@ MODULE_PARM_DESC(publish_flush_skip, "TEST ONLY: skip the device cache flush at 
  * them, not a completion. On a device without a volatile cache the block
  * layer completes the flush at once.
  */
-/* TEST ONLY: every publish-point flush sleeps this long first, as a slow
- * array's cache flush would (tests/kernel/fsync_convert_stall.sh). */
-static unsigned int cetrafs_publish_flush_stall_ms;
-cetrafs_test_param(publish_flush_stall_ms, cetrafs_publish_flush_stall_ms, uint, 0644);
-MODULE_PARM_DESC(publish_flush_stall_ms, "TEST ONLY: sleep this long before each publish-point cache flush");
-
 int cetrafs_publish_flush(struct super_block *sb)
 {
     if (READ_ONCE(cetrafs_publish_flush_skip) || !sb->s_bdev)
