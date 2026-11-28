@@ -4561,6 +4561,21 @@ static bool cetrafs_pf_apply_uncounted;
 cetrafs_test_param(pf_apply_uncounted, cetrafs_pf_apply_uncounted, bool, 0644);
 MODULE_PARM_DESC(pf_apply_uncounted, "TEST ONLY: pending-free applies count neither bad entries nor already-free bits");
 
+/* Applies that dropped a held-back copy of a block their entry frees
+ * (procfs pf_apply_deferred_dropped). TEST ONLY knob: the apply keeps
+ * them listed, as before -- the control of
+ * tests/kernel/pf_apply_drops_deferred.sh. */
+static atomic64_t cetrafs_pf_apply_deferred_dropped = ATOMIC64_INIT(0);
+
+u64 cetrafs_pf_apply_deferred_dropped_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_pf_apply_deferred_dropped);
+}
+
+static bool cetrafs_pf_apply_keeps_deferred;
+cetrafs_test_param(pf_apply_keeps_deferred, cetrafs_pf_apply_keeps_deferred, bool, 0644);
+MODULE_PARM_DESC(pf_apply_keeps_deferred, "TEST ONLY: a pending-free apply leaves held-back copies of the freed blocks listed");
+
 /*
  * Apply one pending-free queue entry to this node's OWN bitmaps -- the
  * drain-side half of the delegation above, called by zonegroup.c for a
@@ -4595,8 +4610,8 @@ int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 e
     u64 data_start, bit, b, freed = 0, total = 0;
     struct cetrafs_bmap_hold fh = {0}; /* the bitmap block the loop holds */
     u32 bg_id;
+    bool deferred_dropped = false;
     int ret;
-
 
     if (cetrafs_sb_is_fenced(sb))
         return -EIO; /* self-fenced */
@@ -4660,6 +4675,7 @@ int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 e
 
     bit = lba - data_start;
 
+relock:
     cetrafs_sb_alloc_lock(sb);
     if (cetrafs_sb_is_fenced(sb)) {
         cetrafs_sb_alloc_unlock(sb);
@@ -4688,6 +4704,31 @@ int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 e
                    (unsigned long long) stamp, (unsigned long long) now.free_gen);
             return 1;
         }
+    }
+    /*
+     * A held-back image of a block this entry frees (leafdefer.c) is an
+     * edit of a tree that no longer names it: the peer queued the free
+     * only after publishing the map without it (rule 21). Left listed,
+     * the next boundary writes it in place -- after the block has gone
+     * to its next owner here, and a new owner's write landing between
+     * that boundary's device check and its write is overwritten by the
+     * old tree, with nothing to tell. This node's own free drops such
+     * copies (__cetrafs_free_data_extent()); the apply must too.
+     * Judged here, under alloc_mutex with the stamp checked: the bits
+     * are still set, so no allocation can have reused a block of the
+     * range, and the scrub frees no range with a held-back copy -- every
+     * copy found is the dead tree's. The drop takes buffer locks, so it
+     * runs with the mutex let go; the bits stay set meanwhile, and the
+     * checks above are made again. Once: nothing lists a block of the
+     * range again while its bit is set and no tree names it.
+     */
+    if (!deferred_dropped && !READ_ONCE(cetrafs_pf_apply_keeps_deferred) &&
+        cetrafs_deferred_any_in_range(sb, lba, count)) {
+        cetrafs_sb_alloc_unlock(sb);
+        cetrafs_deferred_forget_range(sb, lba, count);
+        atomic64_inc(&cetrafs_pf_apply_deferred_dropped);
+        deferred_dropped = true;
+        goto relock;
     }
     for (b = 0; b < count; b++) {
         bool set = false;

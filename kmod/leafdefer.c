@@ -379,10 +379,11 @@ static unsigned long cetrafs_deferred_unlist_range(struct super_block *sb, unsig
  * Blocks [lba, lba + count) are being freed: a deferred copy of any of
  * them is an edit of a tree that no longer names it, and written later it
  * would land on the block's next owner. Dropped, image and all. Called by
- * __cetrafs_free_data_extent(), this node's free of a block. Not by the
+ * __cetrafs_free_data_extent(), this node's free of a block, and by the
  * owner's apply of a peer's queued free (cetrafs_apply_pending_free()),
- * which clears bits itself; the scrub asks cetrafs_deferred_any_in_range()
- * instead, and a trim release frees only blocks it claimed free.
+ * which clears the bits itself; the scrub asks
+ * cetrafs_deferred_any_in_range() instead, and a trim release frees only
+ * blocks it claimed free.
  */
 void cetrafs_deferred_forget_range(struct super_block *sb, u64 lba, u32 count)
 {

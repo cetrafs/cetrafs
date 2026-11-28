@@ -705,6 +705,7 @@ u64 cetrafs_sweep_name_walk_count(void);
 u64 cetrafs_bmap_gate_entry_count(void);
 u64 cetrafs_pf_apply_bmap_lookup_count(void);
 u64 cetrafs_pf_apply_already_free_count(void);
+u64 cetrafs_pf_apply_deferred_dropped_count(void);
 u64 cetrafs_run_claim_bmap_lookup_count(void);
 /* file.c: a loop over a flattened map -- up to millions of entries, under
  * exclusive locks -- yields every 4096 entries (audit 2026-11-22 N-18). */

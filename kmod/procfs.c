@@ -543,6 +543,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "free_bmap_lookups: %llu\n", cetrafs_free_bmap_lookup_count());
     seq_printf(m, "pf_apply_bmap_lookups: %llu\n", cetrafs_pf_apply_bmap_lookup_count());
     seq_printf(m, "pf_apply_already_free: %llu\n", cetrafs_pf_apply_already_free_count());
+    seq_printf(m, "pf_apply_deferred_dropped: %llu\n", cetrafs_pf_apply_deferred_dropped_count());
     seq_printf(m, "run_claim_bmap_lookups: %llu\n", cetrafs_run_claim_bmap_lookup_count());
     seq_printf(m, "defrag_run_bmap_lookups: %llu\n", cetrafs_defrag_run_bmap_lookup_count());
     seq_printf(m, "map_yields: %llu\n", cetrafs_map_yield_count());
