@@ -1566,11 +1566,11 @@ int cetrafs_node_register(struct super_block *sb,
  * delayed_work): bump our own row's hb_seq/last_seen so other nodes
  * watching it don't mistake a merely-slow node for a dead one.
  *
- * No separate lock here -- unlike the contested free-row claim above,
- * nobody else should ever be writing to our own row while we hold it,
- * so this is routine upkeep, not a race to arbitrate. It is one CAS of
- * the row's sector, which fails (and the mutator refuses) if the row is
- * no longer ours; there is no read-back after it.
+ * No separate lock here: the renewal is one CAS of the row's sector, and
+ * that is what arbitrates the peers that DO write our row while we hold
+ * it -- a reclaim bumps its fence_epoch, a node with our UUID may have
+ * re-attached to it. The mutator then writes nothing and reports why
+ * (fenced, lost); there is no read-back after it.
  */
 struct cetrafs_node_renew_ctx {
     u64 expect_epoch; /* the lease we registered with */
