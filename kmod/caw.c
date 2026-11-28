@@ -133,16 +133,6 @@ static char *caw_probe;
 module_param(caw_probe, charp, 0444);
 MODULE_PARM_DESC(caw_probe, "device to run a read-only ATS/CAW capability probe against at module load (diagnostic)");
 
-/*
- * Test-only: make cetrafs_caw_discover() fail, to exercise what a mount
- * does when it cannot determine the device's capability.
- *
- * A knob is needed because the real failure modes -- a kzalloc(64)
- * returning NULL, a target that stops answering INQUIRY mid-probe --
- * cannot be provoked from a test, and the behaviour they select is the
- * volume's entire safety model. Without this the "refuse the mount"
- * path would be reasoning nobody ever ran.
- */
 /* TEST ONLY: make the next COMPARE AND WRITE issued over a dm path fail
  * with a transport error, once. A second real path to the same LUN
  * cannot be fabricated on a single-path machine, so this is what
@@ -152,6 +142,12 @@ MODULE_PARM_DESC(caw_probe, "device to run a read-only ATS/CAW capability probe 
 static bool cetrafs_caw_fail_path_once;
 cetrafs_test_param(caw_fail_path_once, cetrafs_caw_fail_path_once, bool, 0644);
 MODULE_PARM_DESC(caw_fail_path_once, "TEST ONLY: fail the next CAW issued over a dm path, once");
+
+/* TEST ONLY: the next swap made through cetrafs_cas_region_judged() is
+ * executed and then reported timed out (tests/kernel/ibmap_cas_image_only.sh). */
+static bool cetrafs_cas_judged_timeout_once;
+cetrafs_test_param(cas_judged_timeout_once, cetrafs_cas_judged_timeout_once, bool, 0644);
+MODULE_PARM_DESC(cas_judged_timeout_once, "TEST ONLY: next judged CAS executes, then reports a timeout");
 
 /*
  * Test-only: report a timed-out command, with the two outcomes a real
@@ -165,12 +161,6 @@ MODULE_PARM_DESC(caw_fail_path_once, "TEST ONLY: fail the next CAW issued over a
  * Both must end with the mutator having been applied EXACTLY ONCE. A
  * mutator that adds a delta is the one that can tell the difference.
  */
-/* TEST ONLY: the next swap made through cetrafs_cas_region_judged() is
- * executed and then reported timed out (tests/kernel/ibmap_cas_image_only.sh). */
-static bool cetrafs_cas_judged_timeout_once;
-cetrafs_test_param(cas_judged_timeout_once, cetrafs_cas_judged_timeout_once, bool, 0644);
-MODULE_PARM_DESC(cas_judged_timeout_once, "TEST ONLY: next judged CAS executes, then reports a timeout");
-
 static bool cetrafs_caw_timeout_landed_once;
 cetrafs_test_param(caw_timeout_landed_once, cetrafs_caw_timeout_landed_once, bool, 0644);
 MODULE_PARM_DESC(caw_timeout_landed_once, "TEST ONLY: next CAW executes, then reports a timeout");
@@ -179,11 +169,6 @@ static bool cetrafs_caw_timeout_lost_once;
 cetrafs_test_param(caw_timeout_lost_once, cetrafs_caw_timeout_lost_once, bool, 0644);
 MODULE_PARM_DESC(caw_timeout_lost_once, "TEST ONLY: next CAW does not execute and reports a timeout");
 
-/* TEST ONLY: the late-landing half of a timeout. The next CAW is NOT
- * issued and reported as timed out -- so the re-read finds the pre-image
- * and the caller retries -- and is then executed just before the CAW
- * after it, the way a command still queued on the array lands behind
- * the host's back. */
 /*
  * The re-read that settles a command whose outcome is UNKNOWN. It has to
  * be the DEVICE talking: the whole verdict is "is our image on the
@@ -293,17 +278,22 @@ static int cetrafs_cas_verify_read(struct super_block *sb, u64 fs_lba, u8 *out)
     return ret;
 }
 
-/* TEST ONLY: the next no-CAW swap holds the fallback's mutex this much
- * longer, so a suite can kill a CAS waiting behind it
- * (cas_nocaw_wait_killable.sh). One-shot. */
 /* TEST ONLY: no fence test between the read and the swap (B-19's control). */
 static bool cetrafs_cas_gate_last_off;
 cetrafs_test_param(cas_gate_last_off, cetrafs_cas_gate_last_off, bool, 0644);
 
+/* TEST ONLY: the next no-CAW swap holds the fallback's mutex this much
+ * longer, so a suite can kill a CAS waiting behind it
+ * (cas_nocaw_wait_killable.sh). One-shot. */
 static unsigned int cetrafs_cas_nocaw_stall_ms;
 cetrafs_test_param(cas_nocaw_stall_ms, cetrafs_cas_nocaw_stall_ms, uint, 0644);
 MODULE_PARM_DESC(cas_nocaw_stall_ms, "TEST ONLY: the next no-CAW CAS holds its mutex this many ms longer (one-shot)");
 
+/* TEST ONLY: the late-landing half of a timeout. The next CAW is NOT
+ * issued and reported as timed out -- so the re-read finds the pre-image
+ * and the caller retries -- and is then executed just before the CAW
+ * after it, the way a command still queued on the array lands behind
+ * the host's back. */
 static bool cetrafs_caw_timeout_late_once;
 cetrafs_test_param(caw_timeout_late_once, cetrafs_caw_timeout_late_once, bool, 0644);
 MODULE_PARM_DESC(caw_timeout_late_once, "TEST ONLY: next CAW reports a timeout, then lands just before the next one");
@@ -362,6 +352,16 @@ static void cetrafs_caw_land_held(struct block_device *bdev)
     kfree(w);
 }
 
+/*
+ * Test-only: make cetrafs_caw_discover() fail, to exercise what a mount
+ * does when it cannot determine the device's capability.
+ *
+ * A knob is needed because the real failure modes -- a kzalloc(64)
+ * returning NULL, a target that stops answering INQUIRY mid-probe --
+ * cannot be provoked from a test, and the behaviour they select is the
+ * volume's entire safety model. Without this the "refuse the mount"
+ * path would be reasoning nobody ever ran.
+ */
 static bool cetrafs_caw_fail_discover;
 cetrafs_test_param(caw_fail_discover, cetrafs_caw_fail_discover, bool, 0644);
 MODULE_PARM_DESC(caw_fail_discover, "test-only: force CAW capability discovery to fail");

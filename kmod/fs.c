@@ -8548,16 +8548,17 @@ u32 cetrafs_sb_next_bmap_alloc_dirty(struct super_block *sb, u32 from)
     return cetrafs_bgc_next_bit(sbi, offsetof(struct cetrafs_bg_chunk, bmap_alloc_dirty), from);
 }
 
-/* Enter and leave the one allocation-bitmap flush. The in-flight count
- * is raised BEFORE the lock and before any mark is taken, so a reader
- * that sees no marks also sees the flush that took them. */
 /* TEST ONLY: the flush mutex is taken unkillably, as before (the
  * control of tests/kernel/bmap_flush_batched.sh). */
 static bool cetrafs_bmap_flush_unkillable;
 cetrafs_test_param(bmap_flush_unkillable, cetrafs_bmap_flush_unkillable, bool, 0644);
 MODULE_PARM_DESC(bmap_flush_unkillable, "TEST ONLY: a bitmap flush waits for the one in flight unkillably");
 
-/* Killable: a caller queued behind a long flush -- a large
+/* Enter and leave the one allocation-bitmap flush. The in-flight count
+ * is raised BEFORE the lock and before any mark is taken, so a reader
+ * that sees no marks also sees the flush that took them.
+ *
+ * Killable: a caller queued behind a long flush -- a large
  * preallocation's thousands of bitmap blocks -- was unkillable in D state
  * for as long as it took (audit 2026-11-15 B-29). -EINTR: not entered;
  * the caller publishes nothing. */
