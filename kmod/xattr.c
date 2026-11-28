@@ -213,9 +213,8 @@ struct cetrafs_xattr_copy {
  * take the private copy and check THAT. The buffer was validated, then
  * copied: another reader's forced-fresh re-read of the same block can
  * land in between and put a peer's half-written image in the buffer.
- * The copy is what gets parsed, so the copy is what is checked (audit
- * 2026-11-06 L3); a torn one is read again like any other tear, in the
- * shared loop (audit 2026-11-22 N-281).
+ * The copy is what gets parsed, so the copy is what is checked; a torn
+ * one is read again like any other tear, in the shared loop (N-281).
  */
 static int cetrafs_xattr_take_copy(struct buffer_head *bh, void *ctx)
 {
@@ -226,8 +225,8 @@ static int cetrafs_xattr_take_copy(struct buffer_head *bh, void *ctx)
         msleep(READ_ONCE(cetrafs_xattr_copy_pause_ms)); /* TEST ONLY: see the parameter */
     c->first = false;
     /* A whole image: this node's own xattr writers edit the cached
-     * block in place under the buffer lock (cetrafs_bh_read_lock()). */
-    /* The knob is read once: two reads could unbalance the lock. */
+     * block in place under the buffer lock (cetrafs_bh_read_lock()).
+     * The knob is read once: two reads could unbalance the lock. */
     locked = likely(!READ_ONCE(cetrafs_xattr_copy_unlocked));
     if (locked)
         cetrafs_bh_read_lock(bh);
@@ -438,16 +437,6 @@ int cetrafs_xattr_caps_size(struct inode *inode)
     return cetrafs_xattr_get(inode, "security.capability", NULL, 0);
 }
 
-/*
- * Core setxattr/removexattr (value==NULL means remove, matching
- * vfs_removexattr's call into handler->set()). 'name' is already the full
- * namespaced name, as in cetrafs_xattr_get(). Allocates the inode's one
- * xattr block on first use; frees it again if removing the last entry
- * empties it -- the same "revert when empty" shape as the extent leaf
- * block's depth-1->0 reversion in cetrafs_truncate_shrink(). Only ever one
- * block (no chaining), so a block that's full returns -ENOSPC, same scope
- * limit as the external extent leaf block.
- */
 /* TEST ONLY, one-shot: pause right after a new xattr block is published in
  * the record -- the instant a node dying would leave the device in
  * (tests/kernel/xattr_block_bitmap_order.sh). Cleared by the pause. */
@@ -497,9 +486,8 @@ struct cetrafs_xattr_guard {
  * -ETXTBSY if a live peer holds this file's lock or has it open; 0 if
  * not. Asked at the start of a setxattr -- 'settle': a peer's
  * background mover is asked to yield and waited out, as nothing has
- * been read yet -- and again, without waiting, before the publish
- * (audit 2026-11-11 X2; a wait there would hold an allocated, unnamed
- * block through it: audit 2026-11-15 BM N-74).
+ * been read yet -- and again, without waiting, before the publish (a
+ * wait there would hold an allocated, unnamed block through it).
  *
  * Neither ask is the last word: a peer's open takes no namespace lock,
  * and the publish is one or more device round trips after the second
@@ -767,7 +755,15 @@ static int cetrafs_xattr_swap_block(struct inode *inode, cetrafs_inode_t *raw, s
     return 0;
 }
 
-/* 'now': the ctime to stamp, in seconds; 0 stamps none. */
+/*
+ * Core setxattr/removexattr (value==NULL means remove, matching
+ * vfs_removexattr's call into handler->set()). 'name' is already the full
+ * namespaced name, as in cetrafs_xattr_get(). Allocates the inode's one
+ * xattr block on first use; frees it again if removing the last entry
+ * empties it. Only ever one block (no chaining), so a block that's full
+ * returns -ENOSPC. 'now': the ctime to stamp,
+ * in seconds; 0 stamps none.
+ */
 static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const void *value, size_t size, int flags,
                                     u64 now, bool may_defer)
 {
@@ -785,22 +781,13 @@ static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const
     if (size > CETRAFS_XATTR_VALUE_MAX)
         return -E2BIG;
 
-    /* found via ctest's new xattrs scenario on the real
-     * two-node hardware: holding the namespace lock
-     * serializes two nodes' xattr mutations, but deciding from a STALE
-     * cached read inside that mutex still loses the race it was meant
-     * to close -- node B, reading its old cached copy of the record,
-     * sees xattr_block == 0 even though node A (microseconds earlier,
-     * under the same mutex) just allocated one, so B allocates a second
-     * block and its blind record write erases A's pointer: A's
-     * attributes silently vanish and A's block leaks. The mutex is only
-     * as good as the freshness of the read it protects. */
-    /* CLAUDE.md cross-node review rules): a record
-     * exclusively locked by a LIVE other node is that node's to write --
-     * an xattr set rewrites the whole record, racing the holder's own
-     * in-flight size/extent updates. Same refusal (and same stale-holder
-     * journal-replay-then-proceed posture) as unlink and setattr. */
-    /* The LOCK is not the only mark a live writer leaves. A node that
+    /* A record exclusively locked by a LIVE other node is that node's
+     * to write -- an xattr set rewrites the whole record, racing the
+     * holder's own in-flight size/extent updates. Same refusal (and same
+     * stale-holder journal-replay-then-proceed posture) as unlink and
+     * setattr.
+     *
+     * The LOCK is not the only mark a live writer leaves. A node that
      * has SUSPENDED this file's automatic lock (lock.c, the handoff
      * window) is still writing it through an open fd and publishes
      * itself only in read_open_nodes -- so asking about the lock alone
@@ -816,6 +803,13 @@ static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const
     if (READ_ONCE(cetrafs_xattr_set_stall_ms))
         msleep(xchg(&cetrafs_xattr_set_stall_ms, 0)); /* TEST ONLY: see the parameter */
 
+    /* Forced fresh: the namespace lock serializes two nodes' xattr
+     * mutations, but a decision from a STALE cached read inside it still
+     * loses the race -- node B, reading its old copy of the record, sees
+     * xattr_block == 0 though node A, under the same lock, just allocated
+     * one, so B allocates a second block and its record write erases A's
+     * pointer: A's attributes silently vanish and A's block leaks. The
+     * lock is only as good as the freshness of the read it protects. */
     cetrafs_invalidate_raw_inode(sb, inode->i_ino);
     ret = cetrafs_read_raw_inode(sb, inode->i_ino, &raw);
     if (ret)
@@ -912,17 +906,16 @@ static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const
         kfree(img);
         /*
          * No block for the copy -- a full volume, or no free block in
-         * this node's groups: edit in place instead, as before the copy
-         * (audit 2026-11-15 F-20). Removing an attribute is how an
-         * operator makes room, and it must not need room itself. That
-         * path's write is not inside a swap, so a peer's open landing
-         * during it is not refused: the window N-74 closed, open again
-         * for exactly this case and said when it is taken.
+         * this node's groups: edit in place instead. Removing an
+         * attribute is how an operator makes room, and it must not need
+         * room itself. That path's write is not inside a swap, so a
+         * peer's open landing during it is not refused; the log line
+         * says when it is taken.
+         *
+         * Only the copy's own block missing counts: an edit that found
+         * the xattr block full (-ENOSPC from the edit, all slots taken)
+         * is full in place too, and is no fallback.
          */
-        /* Only the copy's own block missing: an edit that found the
-         * xattr block full (-ENOSPC from the edit, all slots taken) is
-         * full in place too, and used to be logged and counted as a
-         * fallback that could only fail again (audit N-192). */
         if (no_copy_block && !READ_ONCE(cetrafs_xattr_cow_nospc_fails)) {
             atomic64_inc(&cetrafs_xattr_inplace_fallbacks);
             pr_info_ratelimited("setxattr: ino=%llu: no free block for the copy -- editing the xattr block in "
