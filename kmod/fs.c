@@ -6286,13 +6286,13 @@ bool cetrafs_sb_release_ended_since(struct super_block *sb, int seq)
     return cetrafs_sb_release_seq(sb) != seq;
 }
 
-/* Hold off every release while a Block Group is claimed into a Zone
- * Group this node owns (zonegroup.c). Killable; -EINTR when killed.
- * TEST ONLY release_claim_unlocked: the old, unlocked claim. */
 static bool cetrafs_release_claim_unlocked;
 cetrafs_test_param(release_claim_unlocked, cetrafs_release_claim_unlocked, bool, 0644);
 MODULE_PARM_DESC(release_claim_unlocked, "TEST ONLY: a pool claim does not wait out a Zone Group release");
 
+/* Hold off every release while a Block Group is claimed into a Zone
+ * Group this node owns (zonegroup.c). Killable; -EINTR when killed.
+ * TEST ONLY release_claim_unlocked: the old, unlocked claim. */
 int cetrafs_sb_release_read_lock(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
@@ -7010,6 +7010,16 @@ static bool cetrafs_lease_disable;
 cetrafs_test_param(lease_disable, cetrafs_lease_disable, bool, 0644);
 MODULE_PARM_DESC(lease_disable, "TEST ONLY: never arm the in-core lease");
 
+static unsigned int cetrafs_lease_clock_skew_secs;
+cetrafs_test_param(lease_clock_skew_secs, cetrafs_lease_clock_skew_secs, uint, 0644);
+MODULE_PARM_DESC(lease_clock_skew_secs, "TEST ONLY: seconds added to the clock leases are judged by");
+
+/* TEST ONLY: judge leases by jiffies, as before -- which do not see the
+ * skew above, as they do not see a suspend (lease_clock_boottime.sh's
+ * control). Read once per mount's life: set it before mounting. */
+static bool cetrafs_lease_clock_jiffies;
+cetrafs_test_param(lease_clock_jiffies, cetrafs_lease_clock_jiffies, bool, 0644);
+
 /*
  * The clock a lease is judged by: boottime, in ns. jiffies stop across a
  * suspend and a stunned guest's catch up only as its ticks are
@@ -7021,16 +7031,6 @@ MODULE_PARM_DESC(lease_disable, "TEST ONLY: never arm the in-core lease");
  * "slept", which boottime sees and jiffies do not -- so a suite can wake
  * it past its lease without suspending the box.
  */
-static unsigned int cetrafs_lease_clock_skew_secs;
-cetrafs_test_param(lease_clock_skew_secs, cetrafs_lease_clock_skew_secs, uint, 0644);
-MODULE_PARM_DESC(lease_clock_skew_secs, "TEST ONLY: seconds added to the clock leases are judged by");
-
-/* TEST ONLY: judge leases by jiffies, as before -- which do not see the
- * skew above, as they do not see a suspend (lease_clock_boottime.sh's
- * control). Read once per mount's life: set it before mounting. */
-static bool cetrafs_lease_clock_jiffies;
-cetrafs_test_param(lease_clock_jiffies, cetrafs_lease_clock_jiffies, bool, 0644);
-
 u64 cetrafs_lease_clock(void)
 {
     if (READ_ONCE(cetrafs_lease_clock_jiffies))
@@ -8070,24 +8070,6 @@ static bool cetrafs_zg_unreadable_recheck_always;
 cetrafs_test_param(zg_unreadable_recheck_always, cetrafs_zg_unreadable_recheck_always, bool, 0644);
 MODULE_PARM_DESC(zg_unreadable_recheck_always, "TEST ONLY: re-read a Zone Group record marked unreadable every time");
 
-/*
- * A record marked unreadable is answered from the mark for a while
- * instead of read again. Each read of one pays the whole tear budget
- * (cetrafs_read_stable()), about a quarter of a second, and the
- * allocator asks for every record on every ENOSPC: a node that owned no
- * group behind one damaged record took half a second per failed block.
- * Every 30 s (zg_unreadable_recheck_secs) one read does go to the
- * device, so a record misjudged -- a tear that outlasted the budget --
- * is taken back (cetrafs_sb_zg_note_readable()).
- */
-/*
- * The deadline is each record's own. It was one per mount: the first
- * marked record read after it expired, still damaged, re-armed it for
- * every marked record, and the sweeps read records in ascending order --
- * so while a lower-numbered one stayed damaged, a higher-numbered one
- * misjudged was never read again, unclaimable until remount (audit
- * 2026-11-22 N-283).
- */
 static unsigned int cetrafs_zg_unreadable_recheck_secs = 30;
 cetrafs_test_param(zg_unreadable_recheck_secs, cetrafs_zg_unreadable_recheck_secs, uint, 0644);
 MODULE_PARM_DESC(zg_unreadable_recheck_secs, "TEST ONLY: seconds a Zone Group record marked unreadable is answered from the mark");
@@ -8097,6 +8079,22 @@ static bool cetrafs_zg_unreadable_rearm_all;
 cetrafs_test_param(zg_unreadable_rearm_all, cetrafs_zg_unreadable_rearm_all, bool, 0644);
 MODULE_PARM_DESC(zg_unreadable_rearm_all, "TEST ONLY: a damaged Zone Group record re-read re-arms every marked one");
 
+/*
+ * A record marked unreadable is answered from the mark for a while
+ * instead of read again. Each read of one pays the whole tear budget
+ * (cetrafs_read_stable()), about a quarter of a second, and the
+ * allocator asks for every record on every ENOSPC: a node that owned no
+ * group behind one damaged record took half a second per failed block.
+ * Every 30 s (zg_unreadable_recheck_secs) one read does go to the
+ * device, so a record misjudged -- a tear that outlasted the budget --
+ * is taken back (cetrafs_sb_zg_note_readable()).
+ *
+ * The deadline is each record's own: a shared one is re-armed by the
+ * first marked record read after it expires, and the sweeps read records
+ * in ascending order, so while a lower-numbered one stays damaged a
+ * higher-numbered one misjudged is never read again -- unclaimable until
+ * remount (N-283).
+ */
 bool cetrafs_sb_zg_unreadable_skip(struct super_block *sb, u32 zg_id)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
@@ -8984,6 +8982,12 @@ u64 cetrafs_sb_bg_epoch(struct super_block *sb, u32 bg_id)
     return c ? READ_ONCE(c->bg_count_epoch[i]) : 0;
 }
 
+/* TEST ONLY: pause an epoch move that drops a delta, between its two
+ * steps on the delta and its flush mark (tests/kernel/bg_epoch_move_race.sh). */
+static unsigned int cetrafs_bg_epoch_move_stall_ms;
+cetrafs_test_param(bg_epoch_move_stall_ms, cetrafs_bg_epoch_move_stall_ms, uint, 0644);
+MODULE_PARM_DESC(bg_epoch_move_stall_ms, "TEST ONLY: pause an epoch move between taking the delta and its flush mark");
+
 /*
  * Move a BG count's epoch -- and DISCARD whatever delta this node still
  * has accrued for it, because the epoch only ever moves when somebody
@@ -9004,14 +9008,8 @@ u64 cetrafs_sb_bg_epoch(struct super_block *sb, u32 bg_id)
  * path already takes for a foreign epoch: the member bitmaps are the
  * truth, the recount just read them, and nothing of ours is lost that
  * the recount did not already record.
- */
-/* TEST ONLY: pause an epoch move that drops a delta, between its two
- * steps on the delta and its flush mark (tests/kernel/bg_epoch_move_race.sh). */
-static unsigned int cetrafs_bg_epoch_move_stall_ms;
-cetrafs_test_param(bg_epoch_move_stall_ms, cetrafs_bg_epoch_move_stall_ms, uint, 0644);
-MODULE_PARM_DESC(bg_epoch_move_stall_ms, "TEST ONLY: pause an epoch move between taking the delta and its flush mark");
-
-/* Returns the accrued delta the move dropped (0 if none). */
+ *
+ * Returns the accrued delta the move dropped (0 if none). */
 s64 cetrafs_sb_set_bg_epoch(struct super_block *sb, u32 bg_id, u64 seq)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;

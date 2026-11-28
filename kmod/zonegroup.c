@@ -2351,6 +2351,14 @@ out_unlock:
     return ret;
 }
 
+static int cetrafs_zg_release_surplus_locked(struct super_block *sb, u32 my_node_id);
+
+/* TEST ONLY: the surplus release pass does nothing while set, so a
+ * suite can choose the moment it runs (grow_live_owned_race.sh). */
+static bool cetrafs_zg_release_hold;
+cetrafs_test_param(zg_release_hold, cetrafs_zg_release_hold, bool, 0644);
+MODULE_PARM_DESC(zg_release_hold, "TEST ONLY: skip the surplus release pass");
+
 /*
  * The release-side counterpart to cetrafs_zg_claim_one_more(): under
  * "claim the minimum, grow on demand" a node can end up holding more ZGs
@@ -2385,16 +2393,8 @@ out_unlock:
  * more than one ZG per call: giving back everything genuinely surplus
  * has no equivalent fairness risk, and releasing sooner is strictly
  * better for a peer that actually needs the capacity.
- */
-static int cetrafs_zg_release_surplus_locked(struct super_block *sb, u32 my_node_id);
-
-/* TEST ONLY: the surplus release pass does nothing while set, so a
- * suite can choose the moment it runs (grow_live_owned_race.sh). */
-static bool cetrafs_zg_release_hold;
-cetrafs_test_param(zg_release_hold, cetrafs_zg_release_hold, bool, 0644);
-MODULE_PARM_DESC(zg_release_hold, "TEST ONLY: skip the surplus release pass");
-
-/* Under release_rwsem for write: every drain this pass makes is undone
+ *
+ * Under release_rwsem for write: every drain this pass makes is undone
  * or completed before the allocator is told to look again. */
 int cetrafs_zg_release_surplus(struct super_block *sb, u32 my_node_id)
 {
@@ -3982,39 +3982,6 @@ int cetrafs_alloc_pick_run_resv(struct super_block *sb, u64 count, u64 *out_lba,
     return -ENOSPC;
 }
 
-/*
- * an earlier phase: pick a Block Group to allocate a new data block
- * from -- a BG with free space, drawn only from a ZG this node owns.
- * This is what actually makes "a node only allocates from its own
- * zones" true; every real data-block allocation call site (file growth,
- * a new directory's data block, a lazily-allocated xattr block, ...)
- * goes through this instead of the historical hardcoded bg_id = 0.
- *
- * Scans every owned ZG's member BGs and picks the one with the LEAST
- * free_data_blocks (but > 0) -- i.e. already the most used-up -- rather
- * than just the first with any free space. This "pack
- * tight, don't spread" choice is deliberate, not an arbitrary
- * tiebreak: it drives whichever BG is already fullest towards
- * completely full, leaving any other owned-but-emptier BG/ZG
- * untouched -- which is what makes cetrafs_zg_release_surplus() (below)
- * able to find a genuinely, completely empty ZG to give back at all.
- * Spreading new writes evenly across every owned ZG instead would mean
- * none of them ever goes back to fully empty after its first use. Same
- * I/O cost either way: cetrafs_bg_data_block_stats() already reads
- * every owned BG descriptor up to the first free match; this just
- * keeps going through the rest of them too (the normal, cached, fast
- * path per ioutil.c -- not a new real device round trip).
- *
- * this is now also the *only* place a node ever grows beyond
- * its current minimum ZG holding (see cetrafs_zg_claim_unowned()'s
- * comment above for the mount/heartbeat side of this same policy
- * change). If every BG in every ZG this node owns is full, that's not
- * yet -ENOSPC -- it's "running low," so this claims exactly one more
- * eligible ZG (cetrafs_zg_claim_one_more()) and retries the scan once
- * before actually giving up. This is the on-demand half the design always intended, paired
- * with the mount-time side's "claim just the minimum" fix -- a node
- * should ask for more exactly when it needs more, never speculatively.
- */
 /* How often cetrafs_alloc_pick_bg() answered from the allocation cursor
  * vs had to run the full owned-BG scan. Exposed in procfs so a test (and
  * an operator chasing write throughput) can see that the per-block
@@ -4110,6 +4077,38 @@ u64 cetrafs_enospc_drain_rescan_count(void)
     return (u64) atomic64_read(&cetrafs_enospc_drain_rescans);
 }
 
+/*
+ * Pick a Block Group to allocate a new data block from -- a BG with free
+ * space, drawn only from a ZG this node owns. This is what actually
+ * makes "a node only allocates from its own zones" true; every real
+ * data-block allocation call site (file growth, a new directory's data
+ * block, a lazily-allocated xattr block, ...) goes through this.
+ *
+ * Scans every owned ZG's member BGs and picks the one with the LEAST
+ * free_data_blocks (but > 0) -- i.e. already the most used-up -- rather
+ * than just the first with any free space. This "pack
+ * tight, don't spread" choice is deliberate, not an arbitrary
+ * tiebreak: it drives whichever BG is already fullest towards
+ * completely full, leaving any other owned-but-emptier BG/ZG
+ * untouched -- which is what makes cetrafs_zg_release_surplus() (below)
+ * able to find a genuinely, completely empty ZG to give back at all.
+ * Spreading new writes evenly across every owned ZG instead would mean
+ * none of them ever goes back to fully empty after its first use. Same
+ * I/O cost either way: cetrafs_bg_data_block_stats() already reads
+ * every owned BG descriptor up to the first free match; this just
+ * keeps going through the rest of them too (the normal, cached, fast
+ * path per ioutil.c -- not a new real device round trip).
+ *
+ * this is now also the *only* place a node ever grows beyond
+ * its current minimum ZG holding (see cetrafs_zg_claim_unowned()'s
+ * comment above for the mount/heartbeat side of this same policy
+ * change). If every BG in every ZG this node owns is full, that's not
+ * yet -ENOSPC -- it's "running low," so this claims exactly one more
+ * eligible ZG (cetrafs_zg_claim_one_more()) and retries the scan once
+ * before actually giving up. This is the on-demand half the design always intended, paired
+ * with the mount-time side's "claim just the minimum" fix -- a node
+ * should ask for more exactly when it needs more, never speculatively.
+ */
 int cetrafs_alloc_pick_bg(struct super_block *sb, u32 *out_bg_id)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);

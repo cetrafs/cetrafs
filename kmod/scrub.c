@@ -635,18 +635,6 @@ static int scrub_build_refset(struct cetrafs_scrub *s, struct scrub_ctx *ctx, bo
     return 0;
 }
 
-/* Read a BG's whole data bitmap, block after block, into a freshly
- * allocated buffer -- each block checked (cetrafs_bmap_bread()), its
- * trailers kept in place: scrub_bit_set() maps a bit as on the device.
- * Caller frees. */
-/*
- * A group's bitmap, whole. NULL on failure, with *err: -ENOMEM, -EIO, or
- * -EUCLEAN for a block that fails its checksum. A damaged block is that
- * GROUP's problem -- its bits decide nothing, so it has no candidates
- * this cycle -- not the cycle's: every other group's leaks stay
- * reclaimable, as the allocator goes on past a damaged block (audit
- * 2026-11-22 N-64; the whole cycle used to stop at it, every cycle).
- */
 static atomic64_t cetrafs_scrub_bmap_damaged = ATOMIC64_INIT(0);
 
 u64 cetrafs_scrub_bmap_damaged_count(void)
@@ -689,6 +677,18 @@ static int scrub_read_bitmap_blk(u64 blk, struct buffer_head *bh, u64 off, u64 n
     return 0;
 }
 
+/*
+ * Read a BG's whole data bitmap, block after block, into a freshly
+ * allocated buffer -- each block checked (cetrafs_bmap_bread()), its
+ * trailers kept in place: scrub_bit_set() maps a bit as on the device.
+ * Caller frees.
+ *
+ * NULL on failure, with *err: -ENOMEM, -EIO, or -EUCLEAN for a block that
+ * fails its checksum. A damaged block is that GROUP's problem -- its bits
+ * decide nothing, so it has no candidates this cycle -- not the cycle's:
+ * every other group's leaks stay reclaimable, as the allocator goes on
+ * past a damaged block (N-64, tests/kernel/scrub_skips_damaged_bitmap.sh).
+ */
 static u8 *scrub_read_bitmap(struct super_block *sb, const struct scrub_bg *b, int *errp)
 {
     struct scrub_read_bitmap_ctx c = {.b = b, .buf = kvmalloc(b->bmap_blocks * CETRAFS_BLOCK_SIZE, GFP_NOFS)};
