@@ -70,6 +70,8 @@ void cetrafs_sb_set_bg_owner(struct super_block *sb, u32 bg_id, u32 zg_id);
 u32 cetrafs_sb_next_owned_bg(struct super_block *sb, u32 from);
 struct cetrafs_sb_info;
 static bool cetrafs_sb_bg_discard_pending_ignored(struct cetrafs_sb_info *sbi, u32 bg_id);
+struct cetrafs_bg_chunk;
+static bool cetrafs_bgc_drained(const struct cetrafs_bg_chunk *c, u32 i);
 
 /* ------ private superblock info kept in s_fs_info ------ */
 struct cetrafs_lba_range {
@@ -166,6 +168,14 @@ struct cetrafs_bg_chunk {
      */
     u16 bg_owner_zg[CETRAFS_BGC_SIZE];
     DECLARE_BITMAP(owned_bgs, CETRAFS_BGC_SIZE);
+    /* Taken out of owned_bgs for a release (cetrafs_sb_drain_bg()) and
+     * not yet put back or given away. Every deriver of owned_bgs leaves
+     * a drained group out (cetrafs_bgc_drained()): a Zone Group
+     * re-cached while one of its groups is between the release's
+     * emptiness check and its swap re-marked it allocatable, and a
+     * block allocated there was published FREE (audit 2026-11-22
+     * N-83's sibling). Under owned_lock, like owned_bgs. */
+    DECLARE_BITMAP(drained_bgs, CETRAFS_BGC_SIZE);
 
     /*
      * Where each Block Group's DESCRIPTOR lives.
@@ -2101,8 +2111,9 @@ static void cetrafs_sb_owned_bgs_derive(struct cetrafs_sb_info *sbi, u32 zg_id, 
         if (READ_ONCE(c->bg_owner_zg[i]) != (u16) zg_id)
             continue;
         /* A group with a discard outstanding is never allocatable,
-         * whoever owns it (CETRAFS_BG_FLAG_DISCARD_PENDING). */
-        if (own && !cetrafs_sb_bg_discard_pending_ignored(sbi, b))
+         * whoever owns it (CETRAFS_BG_FLAG_DISCARD_PENDING), nor one a
+         * release has drained (cetrafs_bgc_drained()). */
+        if (own && !cetrafs_bgc_drained(c, i) && !cetrafs_sb_bg_discard_pending_ignored(sbi, b))
             set_bit(i, c->owned_bgs), set_bit(i, c->release_check);
         else
             clear_bit(i, c->owned_bgs);
@@ -2713,7 +2724,7 @@ static void cetrafs_layout_publish(struct super_block *sb, struct cetrafs_bg_lay
         u32 i = b & CETRAFS_BGC_MASK;
         u16 z = READ_ONCE(c->bg_owner_zg[i]);
 
-        if (z < CETRAFS_MAX_ZONE_GROUPS && test_bit(z, sbi->owned_zgs) &&
+        if (z < CETRAFS_MAX_ZONE_GROUPS && test_bit(z, sbi->owned_zgs) && !cetrafs_bgc_drained(c, i) &&
             !cetrafs_sb_bg_discard_pending_ignored(sbi, b))
             set_bit(i, c->owned_bgs), set_bit(i, c->release_check);
     }
@@ -8321,11 +8332,58 @@ bool cetrafs_sb_drain_bg(struct super_block *sb, u32 bg_id)
         return true; /* not a group we track: nothing to take away */
     mutex_lock(&sbi->alloc_mutex);
     if (!sbi->trim_count || sbi->trim_bg != bg_id) {
+        /* Marked drained under owned_lock, the lock every deriver holds:
+         * one that runs after this leaves the group out, one before has
+         * finished and its set is cleared here. owned_derive_unlocked
+         * takes it away here too, with the derive's: the control of
+         * tests/kernel/grow_live_owned_race.sh B, whose release drains
+         * every group of the Zone Group inside a held publish. */
+        bool locked = !READ_ONCE(cetrafs_owned_derive_unlocked);
+
+        if (locked)
+            spin_lock(&sbi->owned_lock);
+        set_bit(i, c->drained_bgs);
         clear_bit(i, c->owned_bgs);
+        if (locked)
+            spin_unlock(&sbi->owned_lock);
         drained = true;
     }
     mutex_unlock(&sbi->alloc_mutex);
     return drained;
+}
+
+/* A drained group is out of every deriver's reach (cetrafs_bg_chunk's
+ * drained_bgs). TEST ONLY drain_rederive_ignored: derivers ignore the
+ * mark, as before -- the control of tests/kernel/fitrim_pool_rederive.sh. */
+static bool cetrafs_drain_rederive_ignored;
+cetrafs_test_param(drain_rederive_ignored, cetrafs_drain_rederive_ignored, bool, 0644);
+MODULE_PARM_DESC(drain_rederive_ignored, "TEST ONLY: owned_bgs derivers ignore a release's drain");
+
+static bool cetrafs_bgc_drained(const struct cetrafs_bg_chunk *c, u32 i)
+{
+    return test_bit(i, c->drained_bgs) && !READ_ONCE(cetrafs_drain_rederive_ignored);
+}
+
+bool cetrafs_sb_bg_drained(struct super_block *sb, u32 bg_id)
+{
+    struct cetrafs_sb_info *sbi = sb ? sb->s_fs_info : NULL;
+    struct cetrafs_bg_chunk *c = cetrafs_bgc(sbi, bg_id, &bg_id);
+
+    return c && cetrafs_bgc_drained(c, bg_id);
+}
+
+/* A Zone Group given away takes its drained groups with it: they were
+ * drained for its release, which landed. */
+void cetrafs_sb_bg_drain_clear(struct super_block *sb, u32 bg_id)
+{
+    struct cetrafs_sb_info *sbi = sb ? sb->s_fs_info : NULL;
+    struct cetrafs_bg_chunk *c = cetrafs_bgc(sbi, bg_id, &bg_id);
+
+    if (!c)
+        return;
+    spin_lock(&sbi->owned_lock);
+    clear_bit(bg_id, c->drained_bgs);
+    spin_unlock(&sbi->owned_lock);
 }
 
 void cetrafs_sb_undrain_bg(struct super_block *sb, u32 bg_id)
@@ -8352,6 +8410,7 @@ void cetrafs_sb_undrain_bg(struct super_block *sb, u32 bg_id)
      * already closes. */
     mutex_lock(&sbi->alloc_mutex);
     spin_lock(&sbi->owned_lock);
+    clear_bit(i, c->drained_bgs);
     if (READ_ONCE(c->bg_owner_zg[i]) < CETRAFS_MAX_ZONE_GROUPS && test_bit(c->bg_owner_zg[i], sbi->owned_zgs))
         set_bit(i, c->owned_bgs), set_bit(i, c->release_check);
     spin_unlock(&sbi->owned_lock);
@@ -8384,8 +8443,12 @@ void cetrafs_sb_set_bg_owner(struct super_block *sb, u32 bg_id, u32 zg_id)
      * (tests/kernel/grow_live_owned_race.sh B). */
     if (!unlocked)
         spin_lock(&sbi->owned_lock);
+    /* A drain is of the group as this Zone Group's: an owner that moves
+     * (the release's own swap to FREE among them) ends it. */
+    if (READ_ONCE(c->bg_owner_zg[i]) != (u16) zg_id)
+        clear_bit(i, c->drained_bgs);
     WRITE_ONCE(c->bg_owner_zg[i], (u16) zg_id);
-    if (zg_id < CETRAFS_MAX_ZONE_GROUPS && test_bit(zg_id, sbi->owned_zgs) &&
+    if (zg_id < CETRAFS_MAX_ZONE_GROUPS && test_bit(zg_id, sbi->owned_zgs) && !cetrafs_bgc_drained(c, i) &&
         !cetrafs_sb_bg_discard_pending_ignored(sbi, bg_id))
         set_bit(i, c->owned_bgs), set_bit(i, c->release_check);
     else

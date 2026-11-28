@@ -346,6 +346,25 @@ MD="$(mutator_draws "$K"/*.c)"
 [ -z "$MD" ] && pass "CAS mutators: none draws a random value per attempt" ||
     fail "CAS mutators: a random draw inside a mutator: $(echo $MD) -- draw it once before the swap"
 
+# Every place that marks a Block Group allocatable (owned_bgs) leaves a
+# group drained for a release out: a re-cached Zone Group re-marked one
+# between the release's emptiness check and its swap, and a write landed
+# in the group being given away (tests/kernel/fitrim_pool_rederive.sh).
+owned_sets() { # <files...>: file:line setting owned_bgs with no drained test in its condition
+    awk '/^[[:space:]]*\*/ || /^[[:space:]]*\/\*/ { next }
+         { l[FNR % 4] = $0 }
+         /set_bit\([^;]*owned_bgs\)/ { ok = 0; for (k = 0; k < 4; k++) if (l[k] ~ /drained/) ok = 1
+                                       if (!ok) print FILENAME ":" FNR }' "$@"
+}
+OSP="$(mktemp -d)"
+printf 'static void planted_derive(struct cetrafs_bg_chunk *c, u32 i, bool own)\n{\n    if (own)\n        set_bit(i, c->owned_bgs);\n}\n' >"$OSP/planted.c"
+[ "$(owned_sets "$OSP/planted.c" | wc -l)" = 1 ] && pass "owned_bgs: control -- a planted set with no drain test is found" ||
+    fail "owned_bgs: control -- the planted set was not found"
+rm -rf "$OSP"
+OS="$(owned_sets "$K"/*.c)"
+[ -z "$OS" ] && pass "owned_bgs: every set of a group's owned bit leaves a drained group out" ||
+    fail "owned_bgs: set with no drained test: $(echo $OS) -- see cetrafs_bgc_drained()"
+
 # An edited extent-tree block leaves its update through
 # cetrafs_tree_edit_end() alone, which stamps its tail for its level and
 # then holds it back: ten open-coded stamp-then-hold pairs, where one
@@ -969,7 +988,7 @@ spin_lines() { # <files...>: file:line:code for every line run with a spinlock h
     }' "$@"
 }
 SPIN_SLEEPERS_RE='\b(msleep|usleep_range|ssleep|mutex_lock[a-z_]*|down|down_[a-z_]+|wait_event[a-z_]*|wait_for_[a-z_]+|schedule(_timeout[a-z_]*|_hrtimeout[a-z_]*)?|cond_resched|lock_buffer|wait_on_buffer|[a-z_]*bread[a-z_]*|submit_bh|sync_dirty_buffer|iput|brelse|vmalloc|kvmalloc|copy_(to|from)_user|cancel_[a-z_]*_sync|flush_[a-z_]+|synchronize_[a-z_]+)\('
-SPIN_OK='cetrafs_resv_chunks cetrafs_resv_left_locked cetrafs_atime_disk cetrafs_ctime_disk cetrafs_mtime_disk cetrafs_peer_window_floor_secs cetrafs_run_left cetrafs_sb_own_renewal_overdue cetrafs_deferred_on_list cetrafs_deferred_eager cetrafs_ext_key_matches cetrafs_inode_deferred cetrafs_inode_fd_copy cetrafs_inode_get_generation cetrafs_inode_wb_failed cetrafs_le16 cetrafs_le32 cetrafs_le64 cetrafs_nswait_is_current cetrafs_pending_any cetrafs_resv_publish cetrafs_resv_unpublish cetrafs_row_mark_of cetrafs_row_mark_same cetrafs_sb_bg_discard_pending_ignored cetrafs_sb_layout_of cetrafs_sb_stale_secs'
+SPIN_OK='cetrafs_resv_chunks cetrafs_resv_left_locked cetrafs_atime_disk cetrafs_bgc_drained cetrafs_ctime_disk cetrafs_mtime_disk cetrafs_peer_window_floor_secs cetrafs_run_left cetrafs_sb_own_renewal_overdue cetrafs_deferred_on_list cetrafs_deferred_eager cetrafs_ext_key_matches cetrafs_inode_deferred cetrafs_inode_fd_copy cetrafs_inode_get_generation cetrafs_inode_wb_failed cetrafs_le16 cetrafs_le32 cetrafs_le64 cetrafs_nswait_is_current cetrafs_pending_any cetrafs_resv_publish cetrafs_resv_unpublish cetrafs_row_mark_of cetrafs_row_mark_same cetrafs_sb_bg_discard_pending_ignored cetrafs_sb_layout_of cetrafs_sb_stale_secs'
 SL="$(spin_lines "$K"/*.c)"
 [ "$(wc -l <<<"$SL")" -gt 100 ] || fail "class 19 spinlock: setup -- only $(wc -l <<<"$SL") lines found under a spinlock (the scan no longer matches)"
 SPIN_BAD="$(grep -E "$SPIN_SLEEPERS_RE" <<<"$SL" | grep -vE 'GFP_ATOMIC|GFP_NOWAIT' | head -5 || true)"

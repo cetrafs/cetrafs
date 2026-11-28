@@ -1578,6 +1578,8 @@ int cetrafs_bg_release_empty(struct super_block *sb, u32 zg_id, bool keep_empty,
                              u32 *out_deferred, unsigned long *pass_started);
 bool cetrafs_sb_drain_bg(struct super_block *sb, u32 bg_id);
 void cetrafs_sb_undrain_bg(struct super_block *sb, u32 bg_id);
+bool cetrafs_sb_bg_drained(struct super_block *sb, u32 bg_id);
+void cetrafs_sb_bg_drain_clear(struct super_block *sb, u32 bg_id);
 
 /* Iterate every Block Group this node may allocate from. Flat: it does
  * not care which Zone Group each one belongs to, or whether a Zone

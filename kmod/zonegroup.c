@@ -2353,8 +2353,10 @@ static int cetrafs_zg_try_release_one(struct super_block *sb, u32 zg_id, u32 my_
      * back, and used to be reported -- and counted -- as a release
      * (audit N-121). */
     for (b = 0; b < nbg; b++)
-        if (cetrafs_sb_bg_owner(sb, b) == zg_id)
+        if (cetrafs_sb_bg_owner(sb, b) == zg_id) {
             cetrafs_bg_release_drop_bitmap(sb, b);
+            cetrafs_sb_bg_drain_clear(sb, b); /* drained for this release, which landed */
+        }
     *out_released = ctx_released;
     if (ctx_released)
         pr_info("ZG release: gave back ZG %u (empty, surplus to this node's needs)\n", zg_id);

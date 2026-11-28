@@ -6086,7 +6086,11 @@ void cetrafs_bg_refresh_owner_map(struct super_block *sb)
     for (b = 0; b < nbg; b++) {
         u64 lba;
 
-        if (cetrafs_sb_bg_is_ours(sb, b))
+        /* Ours, or ours and drained for a release: this node is their
+         * only writer, and a drained one's owner and discard mark are
+         * the release's to change, not a refresh's from a read that may
+         * predate them. */
+        if (cetrafs_sb_bg_is_ours(sb, b) || cetrafs_sb_bg_drained(sb, b))
             continue;
         lba = cetrafs_sb_bg_desc_lba(sb, b);
         cetrafs_invalidate_block(sb, lba);
@@ -6096,7 +6100,7 @@ void cetrafs_bg_refresh_owner_map(struct super_block *sb)
         struct cetrafs_bg_geom geom;
         u32 owner;
 
-        if (cetrafs_sb_bg_is_ours(sb, b))
+        if (cetrafs_sb_bg_is_ours(sb, b) || cetrafs_sb_bg_drained(sb, b))
             continue;
         if (cetrafs_read_bg_geom(sb, b, &geom) != 0) {
             pr_warn("BG %u: descriptor unreadable while refreshing ownership -- leaving it out of reach\n", b);

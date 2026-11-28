@@ -34,9 +34,10 @@
 #     while the publish is held. Since audit A-2 (3047019) the release
 #     sets its groups' owner under owned_lock too, so it waits the hold
 #     out and lands after the publish: nothing stray. The control takes
-#     both locks away (bg_owner_unlocked=1, owned_derive_unlocked=1): the
-#     release then lands inside the hold and leaves the new group marked
-#     ours.
+#     the locks away (bg_owner_unlocked=1, owned_derive_unlocked=1, the
+#     latter also the release's drain, which marks each group drained
+#     under owned_lock): the release then lands inside the hold and
+#     leaves the new group marked ours.
 #
 # DISCRIMINATION: the controls are the lock removed, selected by the knob
 # (A: owned_derive_unlocked; B: that and bg_owner_unlocked).
