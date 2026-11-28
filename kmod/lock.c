@@ -6239,15 +6239,51 @@ struct cetrafs_own_claims_ctx {
     bool mark_unverified; /* its recount failed: flag the record as the lock is cleared */
 };
 
+/* The claims 'me' holds that an earlier incarnation left in a record: the
+ * file lock, and the presence, suspended-writer and writer bits. Only an
+ * earlier incarnation's: one stamped by this mount is its own open's,
+ * whatever the sweep's other tests say (F10). True when it changed rec. */
+static bool cetrafs_claims_clear_earlier(cetrafs_inode_t *rec, u32 me, u32 my_incarnation)
+{
+    u64 bit = 1ULL << (me % CETRAFS_MAX_READER_NODES);
+    bool changed = false;
+
+    if (cetrafs_le32(rec->lock_owner_node) == me && cetrafs_le32(rec->lock_mode) != CETRAFS_LOCK_NONE &&
+        cetrafs_le32(rec->lock_owner_incarnation) != my_incarnation) {
+        rec->lock_owner_node = cetrafs_cpu_to_le32(CETRAFS_NODE_ID_NONE);
+        rec->lock_owner_incarnation = cetrafs_cpu_to_le32(0);
+        rec->lock_mode = cetrafs_cpu_to_le32(CETRAFS_LOCK_NONE);
+        changed = true;
+    }
+    if ((cetrafs_le64(rec->read_open_nodes) & bit) &&
+        cetrafs_le32(rec->read_open_incarnation[me % CETRAFS_MAX_READER_NODES]) != my_incarnation) {
+        rec->read_open_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec->read_open_nodes) & ~bit);
+        rec->suspended_writer_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec->suspended_writer_nodes) & ~bit);
+        rec->write_open_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec->write_open_nodes) & ~bit);
+        rec->read_open_incarnation[me % CETRAFS_MAX_READER_NODES] = cetrafs_cpu_to_le32(0);
+        changed = true;
+    }
+    if ((cetrafs_le64(rec->suspended_writer_nodes) & bit) && !(cetrafs_le64(rec->read_open_nodes) & bit)) {
+        /* A mark without the presence it must ride on: no open has it. */
+        rec->suspended_writer_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec->suspended_writer_nodes) & ~bit);
+        changed = true;
+    }
+    if ((cetrafs_le64(rec->write_open_nodes) & bit) && !(cetrafs_le64(rec->read_open_nodes) & bit)) {
+        /* The same for a writer bit (write_open_nodes). */
+        rec->write_open_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec->write_open_nodes) & ~bit);
+        changed = true;
+    }
+    return changed;
+}
+
 /* Clear every claim 'me' holds in one record: the file lock, the
  * presence and suspended-writer bits, the namespace lock (which also
  * carries a create's birth claim and a scrub's reclaim claim). */
 static int cetrafs_own_claims_mutate(void *image, unsigned int len, void *priv)
 {
     struct cetrafs_own_claims_ctx *ctx = priv;
-    u64 bit = 1ULL << (ctx->me % CETRAFS_MAX_READER_NODES);
     cetrafs_inode_t rec;
-    bool changed = false;
+    bool changed;
 
     if (len < CETRAFS_INODE_NS_BYTES)
         return -EINVAL;
@@ -6257,33 +6293,7 @@ static int cetrafs_own_claims_mutate(void *image, unsigned int len, void *priv)
         return -EUCLEAN; /* restamping it would bless the damage (cetrafs_lock_cas_mutate()) */
     if (cetrafs_le64(rec.generation) != ctx->generation)
         return -ESTALE;
-    /* Only an earlier incarnation's claims: one stamped by this mount is
-     * its own open's, whatever the sweep's other tests say (F10). */
-    if (cetrafs_le32(rec.lock_owner_node) == ctx->me && cetrafs_le32(rec.lock_mode) != CETRAFS_LOCK_NONE &&
-        cetrafs_le32(rec.lock_owner_incarnation) != ctx->my_incarnation) {
-        rec.lock_owner_node = cetrafs_cpu_to_le32(CETRAFS_NODE_ID_NONE);
-        rec.lock_owner_incarnation = cetrafs_cpu_to_le32(0);
-        rec.lock_mode = cetrafs_cpu_to_le32(CETRAFS_LOCK_NONE);
-        changed = true;
-    }
-    if ((cetrafs_le64(rec.read_open_nodes) & bit) &&
-        cetrafs_le32(rec.read_open_incarnation[ctx->me % CETRAFS_MAX_READER_NODES]) != ctx->my_incarnation) {
-        rec.read_open_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec.read_open_nodes) & ~bit);
-        rec.suspended_writer_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec.suspended_writer_nodes) & ~bit);
-        rec.write_open_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec.write_open_nodes) & ~bit);
-        rec.read_open_incarnation[ctx->me % CETRAFS_MAX_READER_NODES] = cetrafs_cpu_to_le32(0);
-        changed = true;
-    }
-    if ((cetrafs_le64(rec.suspended_writer_nodes) & bit) && !(cetrafs_le64(rec.read_open_nodes) & bit)) {
-        /* A mark without the presence it must ride on: no open has it. */
-        rec.suspended_writer_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec.suspended_writer_nodes) & ~bit);
-        changed = true;
-    }
-    if ((cetrafs_le64(rec.write_open_nodes) & bit) && !(cetrafs_le64(rec.read_open_nodes) & bit)) {
-        /* The same for a writer bit (write_open_nodes). */
-        rec.write_open_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec.write_open_nodes) & ~bit);
-        changed = true;
-    }
+    changed = cetrafs_claims_clear_earlier(&rec, ctx->me, ctx->my_incarnation);
     if (cetrafs_le32(rec.ns_lock_owner) == ctx->me &&
         cetrafs_le32(rec.ns_lock_incarnation) != ctx->my_incarnation) {
         rec.ns_lock_owner = cetrafs_cpu_to_le32(CETRAFS_NODE_ID_NONE);
@@ -6320,6 +6330,39 @@ struct cetrafs_sweep_pending {
     u32 names[CETRAFS_SWEEP_RECOUNT_BATCH];
     u32 n;
 };
+
+/* A recount that failed for the file the sweep is releasing. The file is
+ * flagged for the next acquirer (CETRAFS_INODE_COUNT_UNVERIFIED, set by the
+ * release) and refused here if it is damaged. -ESTALE is no failure: the
+ * record was reborn meanwhile, and the release says so too. */
+static void cetrafs_sweep_recount_verdict(struct super_block *sb, u64 ino, int ret,
+                                          struct cetrafs_own_claims_ctx *ctx)
+{
+    if (!ret || ret == -ESTALE)
+        return;
+    pr_err("mount: ino=%llu: could not recount it after this node stopped inside an operation on "
+           "it (%d) -- flagged for the next acquirer%s\n",
+           (unsigned long long) ino, ret, ret == -EUCLEAN ? ", and refused here until fsck" : "");
+    if (ret == -EUCLEAN)
+        cetrafs_sb_corrupt(sb, ino);
+    ctx->mark_unverified = true;
+}
+
+/* Clear this node's claims on one record and count it when they are
+ * cleared. Nonzero: they could not be, and the sweep stops. */
+static int cetrafs_own_claims_release(struct super_block *sb, u64 ino, struct cetrafs_own_claims_ctx *ctx, u64 *cleared)
+{
+    int ret = cetrafs_cas_record(sb, cetrafs_inode_lba(sb, ino), cetrafs_own_claims_mutate, ctx);
+
+    if (ret == -ESTALE)
+        ret = 0; /* reborn meanwhile: a peer's now, not ours */
+    else if (!ret)
+        (*cleared)++;
+    if (ret)
+        pr_err("mount: ino=%llu still carries this node's claims and they could not be cleared: %d\n",
+               (unsigned long long) ino, ret);
+    return ret;
+}
 
 /* Recount and release the files the sweep held back. Their names are
  * counted in ONE walk of the volume: each recount was a whole-volume walk
@@ -6358,27 +6401,10 @@ static int cetrafs_sweep_recount_flush(struct super_block *sb, struct cetrafs_sw
             cetrafs_sb_layout_refresh(sb);
             ret = cetrafs_ns_reconcile_counted(sb, ino, ctx.generation, NULL, NULL);
         }
-        if (ret == -ESTALE) {
-            ret = 0; /* reborn meanwhile: the release below says so too */
-        } else if (ret) {
-            pr_err("mount: ino=%llu: could not recount it after this node stopped inside an operation on "
-                   "it (%d) -- flagged for the next acquirer%s\n",
-                   (unsigned long long) ino, ret, ret == -EUCLEAN ? ", and refused here until fsck" : "");
-            if (ret == -EUCLEAN)
-                cetrafs_sb_corrupt(sb, ino);
-            ctx.mark_unverified = true;
-            ret = 0;
-        }
-        ret = cetrafs_cas_record(sb, cetrafs_inode_lba(sb, ino), cetrafs_own_claims_mutate, &ctx);
-        if (ret == -ESTALE)
-            ret = 0; /* reborn meanwhile: a peer's now, not ours */
-        else if (!ret)
-            (*cleared)++;
-        if (ret) {
-            pr_err("mount: ino=%llu still carries this node's claims and they could not be cleared: %d\n",
-                   (unsigned long long) ino, ret);
+        cetrafs_sweep_recount_verdict(sb, ino, ret, &ctx);
+        ret = cetrafs_own_claims_release(sb, ino, &ctx, cleared);
+        if (ret)
             break;
-        }
     }
     pd->n = 0;
     return ret;
@@ -6606,29 +6632,12 @@ int cetrafs_lock_sweep_own_claims(struct super_block *sb, u32 my_node_id)
                     cetrafs_sb_layout_refresh(sb);
                     ret = cetrafs_ns_reconcile(sb, ino, ctx.generation, NULL);
                 }
-                if (ret == -ESTALE) {
-                    ret = 0; /* reborn meanwhile: the release below says so too */
-                } else if (ret) {
-                    pr_err("mount: ino=%llu: could not recount it after this node stopped inside an operation on "
-                           "it (%d) -- flagged for the next acquirer%s\n",
-                           (unsigned long long) ino, ret, ret == -EUCLEAN ? ", and refused here until fsck" : "");
-                    if (ret == -EUCLEAN)
-                        cetrafs_sb_corrupt(sb, ino);
-                    ctx.mark_unverified = true;
-                    ret = 0;
-                }
+                cetrafs_sweep_recount_verdict(sb, ino, ret, &ctx);
             }
         release:
-            ret = cetrafs_cas_record(sb, cetrafs_inode_lba(sb, ino), cetrafs_own_claims_mutate, &ctx);
-            if (ret == -ESTALE)
-                ret = 0; /* reborn meanwhile: a peer's now, not ours */
-            else if (!ret)
-                cleared++;
-            if (ret) {
-                pr_err("mount: ino=%llu still carries this node's claims and they could not be cleared: %d\n",
-                       (unsigned long long) ino, ret);
+            ret = cetrafs_own_claims_release(sb, ino, &ctx, &cleared);
+            if (ret)
                 break;
-            }
         }
         brelse(bh);
     }
@@ -6687,9 +6696,8 @@ struct cetrafs_late_claims_ctx {
 static int cetrafs_late_claims_mutate(void *image, unsigned int len, void *priv)
 {
     struct cetrafs_late_claims_ctx *ctx = priv;
-    u64 bit = 1ULL << (ctx->me % CETRAFS_MAX_READER_NODES);
     cetrafs_inode_t rec;
-    bool changed = false;
+    bool changed;
 
     if (len < CETRAFS_INODE_NS_BYTES)
         return -EINVAL;
@@ -6699,33 +6707,7 @@ static int cetrafs_late_claims_mutate(void *image, unsigned int len, void *priv)
         return -EUCLEAN;
     if (cetrafs_le64(rec.generation) != ctx->generation || cetrafs_le32(rec.nlink) == 0)
         return -ESTALE;
-    /* Only an earlier incarnation's claims: one stamped by this mount is
-     * its own open's, whatever the sweep's other tests say (F10). */
-    if (cetrafs_le32(rec.lock_owner_node) == ctx->me && cetrafs_le32(rec.lock_mode) != CETRAFS_LOCK_NONE &&
-        cetrafs_le32(rec.lock_owner_incarnation) != ctx->my_incarnation) {
-        rec.lock_owner_node = cetrafs_cpu_to_le32(CETRAFS_NODE_ID_NONE);
-        rec.lock_owner_incarnation = cetrafs_cpu_to_le32(0);
-        rec.lock_mode = cetrafs_cpu_to_le32(CETRAFS_LOCK_NONE);
-        changed = true;
-    }
-    if ((cetrafs_le64(rec.read_open_nodes) & bit) &&
-        cetrafs_le32(rec.read_open_incarnation[ctx->me % CETRAFS_MAX_READER_NODES]) != ctx->my_incarnation) {
-        rec.read_open_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec.read_open_nodes) & ~bit);
-        rec.suspended_writer_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec.suspended_writer_nodes) & ~bit);
-        rec.write_open_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec.write_open_nodes) & ~bit);
-        rec.read_open_incarnation[ctx->me % CETRAFS_MAX_READER_NODES] = cetrafs_cpu_to_le32(0);
-        changed = true;
-    }
-    if ((cetrafs_le64(rec.suspended_writer_nodes) & bit) && !(cetrafs_le64(rec.read_open_nodes) & bit)) {
-        /* A mark without the presence it must ride on: no open has it. */
-        rec.suspended_writer_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec.suspended_writer_nodes) & ~bit);
-        changed = true;
-    }
-    if ((cetrafs_le64(rec.write_open_nodes) & bit) && !(cetrafs_le64(rec.read_open_nodes) & bit)) {
-        /* The same for a writer bit (write_open_nodes). */
-        rec.write_open_nodes = cetrafs_cpu_to_le64(cetrafs_le64(rec.write_open_nodes) & ~bit);
-        changed = true;
-    }
+    changed = cetrafs_claims_clear_earlier(&rec, ctx->me, ctx->my_incarnation);
     if (!changed)
         return 1;
     cetrafs_inode_stamp_crc_ns(&rec);
