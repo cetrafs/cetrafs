@@ -1068,20 +1068,6 @@ int cetrafs_dmpath_probe(struct block_device *bdev, struct scsi_device **out)
     return ret;
 }
 
-/*
- * The scsi_device to send 'bdev's passthrough commands to, when 'bdev'
- * itself is not SCSI (a dm node). Returns a REFERENCED sdev the caller
- * must scsi_device_put(), or NULL.
- *
- * Cached: a sysfs walk plus an open and a READ per CAW would be absurd
- * on the cluster hot path. A cached path is revalidated with
- * scsi_device_online(), which is a field test and costs nothing -- so a
- * path that goes offline (cable, controller, fabric) is dropped and the
- * next call re-walks the slaves and picks another. A path that stays
- * "online" while failing every command -- an ALUA transition, a flaky
- * link -- is handled by cetrafs_dmpath_failed() below, which caw.c calls
- * on a transport error so the rotation is driven by the failure itself.
- */
 /* TEST ONLY: the next path lookup finds no path, as an outage of every
  * path would (tests/kernel/dmpath_no_path_eio.sh). */
 static bool cetrafs_dmpath_no_path_once;
@@ -1140,6 +1126,20 @@ static void cetrafs_dmpath_upgrade(struct block_device *bdev, struct cetrafs_dmp
         cetrafs_dmpath_drop_refs(&tmp); /* the slot moved on meanwhile */
 }
 
+/*
+ * The scsi_device to send 'bdev's passthrough commands to, when 'bdev'
+ * itself is not SCSI (a dm node). Returns a REFERENCED sdev the caller
+ * must scsi_device_put(), or NULL.
+ *
+ * Cached: a sysfs walk plus an open and a READ per CAW would be absurd
+ * on the cluster hot path. A cached path is revalidated with
+ * scsi_device_online(), which is a field test and costs nothing -- so a
+ * path that goes offline (cable, controller, fabric) is dropped and the
+ * next call re-walks the slaves and picks another. A path that stays
+ * "online" while failing every command -- an ALUA transition, a flaky
+ * link -- is handled by cetrafs_dmpath_failed() below, which caw.c calls
+ * on a transport error so the rotation is driven by the failure itself.
+ */
 struct scsi_device *cetrafs_dmpath_sdev(struct block_device *bdev, bool killable)
 {
     struct cetrafs_dmpath_entry *slot = NULL, *free_slot = NULL, tmp = {0};

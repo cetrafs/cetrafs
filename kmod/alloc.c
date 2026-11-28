@@ -1039,9 +1039,6 @@ static unsigned int cetrafs_birth_check_fail;
 cetrafs_test_param(birth_check_fail, cetrafs_birth_check_fail, uint, 0644);
 MODULE_PARM_DESC(birth_check_fail, "test-only: fail the next N post-claim inode-bit checks with -EIO");
 
-/* One forced-fresh read of an inode record, raw: see the comment at its
- * first use in cetrafs_alloc_inode() for why not cetrafs_read_raw_inode().
- * *have is whether the record verifies. */
 /* TEST ONLY: the next birth claim's seed reads torn once, as a peer's
  * record write caught mid-flight would (tests/kernel/birth_seed_checked.sh). */
 static bool cetrafs_birth_seed_tear_once;
@@ -1101,6 +1098,9 @@ static bool cetrafs_birth_wait_uninterruptible;
 cetrafs_test_param(birth_wait_uninterruptible, cetrafs_birth_wait_uninterruptible, bool, 0644);
 MODULE_PARM_DESC(birth_wait_uninterruptible, "TEST ONLY: the birth wait for a peer's reclaim ignores SIGKILL");
 
+/* One forced-fresh read of an inode record, raw: see the comment at its
+ * first use in cetrafs_alloc_inode() for why not cetrafs_read_raw_inode().
+ * *have is whether the record verifies. */
 static int cetrafs_birth_read(struct super_block *sb, u64 ino, cetrafs_inode_t *raw, bool *have)
 {
     struct buffer_head *bh;
@@ -4874,31 +4874,6 @@ int cetrafs_count_free_inodes(struct super_block *sb, u64 *out_free)
  * read) instead of scanning the whole data bitmap, now that
  * cetrafs_alloc_data_block()/cetrafs_free_data_block() keep it in sync.
  */
-/*
- * Recompute a Block Group's cached free-block count from its own data
- * bitmap, and correct the descriptor if the two disagree.
- *
- * Every free-space number this filesystem uses at runtime is a CACHE:
- * seeded once (by mkfs, or by one scan at mount for inodes) and
- * maintained purely by increment and decrement from then on. Nothing
- * ever recomputed one from the bitmap that is the actual truth, so an
- * unclean crash -- which loses whatever deltas had accrued but not yet
- * been applied -- left it permanently wrong. Permanently matters here:
- * `statfs` keeps reporting the wrong figure for the life of the volume,
- * and cetrafs_alloc_pick_bg() CHOOSES which Block Group to write into
- * on these numbers. P16 found the sharp end of it -- a Zone Group whose
- * aggregate had drifted to 0 was skipped by every node's claim
- * preference, so nobody ever claimed it, so nobody ever discovered the
- * number was wrong, and the space was lost to the whole cluster.
- *
- * Reconciling is cheap and bounded: a 1 GiB BG's bitmap is 8 blocks.
- * The caller decides WHEN (see cetrafs_zg_reconcile_free_counts()), and
- * the answer is only trustworthy at a moment when this node provably
- * owns the Block Group and no peer can be mutating its bitmap.
- *
- * *out_delta receives (truth - cached) so the caller can correct the
- * owning Zone Group's aggregate without scanning it a second time.
- */
 /* TEST ONLY: one-shot pause between a reconcile's recount and its write,
  * so a free or an allocation can be driven into that window
  * (tests/kernel/reconcile_vs_free.sh). */
@@ -4973,6 +4948,31 @@ int cetrafs_bg_reconcile_free_count_uncached(struct super_block *sb, u32 bg_id, 
     return cetrafs_bg_reconcile_free_count(sb, bg_id, out_delta, keep_epoch);
 }
 
+/*
+ * Recompute a Block Group's cached free-block count from its own data
+ * bitmap, and correct the descriptor if the two disagree.
+ *
+ * Every free-space number this filesystem uses at runtime is a CACHE:
+ * seeded once (by mkfs, or by one scan at mount for inodes) and
+ * maintained purely by increment and decrement from then on. Nothing
+ * ever recomputed one from the bitmap that is the actual truth, so an
+ * unclean crash -- which loses whatever deltas had accrued but not yet
+ * been applied -- left it permanently wrong. Permanently matters here:
+ * `statfs` keeps reporting the wrong figure for the life of the volume,
+ * and cetrafs_alloc_pick_bg() CHOOSES which Block Group to write into
+ * on these numbers. P16 found the sharp end of it -- a Zone Group whose
+ * aggregate had drifted to 0 was skipped by every node's claim
+ * preference, so nobody ever claimed it, so nobody ever discovered the
+ * number was wrong, and the space was lost to the whole cluster.
+ *
+ * Reconciling is cheap and bounded: a 1 GiB BG's bitmap is 8 blocks.
+ * The caller decides WHEN (see cetrafs_zg_reconcile_free_counts()), and
+ * the answer is only trustworthy at a moment when this node provably
+ * owns the Block Group and no peer can be mutating its bitmap.
+ *
+ * *out_delta receives (truth - cached) so the caller can correct the
+ * owning Zone Group's aggregate without scanning it a second time.
+ */
 int cetrafs_bg_reconcile_free_count(struct super_block *sb, u32 bg_id, s64 *out_delta, bool keep_epoch)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);

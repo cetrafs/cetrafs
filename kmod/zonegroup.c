@@ -2183,16 +2183,6 @@ static int cetrafs_zg_is_fully_empty(struct super_block *sb, u32 zg_id, bool *ou
     return 0;
 }
 
-/*
- * Try to release ZG #zg_id -- the release-side mirror of
- * cetrafs_zg_try_claim_one() above. Re-verifies both that it's still
- * owned by 'my_node_id' and still completely empty immediately before
- * writing (the same "decide right before you act" shape the claim path
- * already uses) -- not an error if either has changed since the
- * caller's own check (already released, reclaimed by someone else, or
- * a local allocation landed in it in the meantime); *out_released just
- * stays false.
- */
 /* TEST ONLY: a release goes ahead with a member's delta still accrued,
  * as before P3 -- the control of tests/kernel/zg_release_held_delta.sh. */
 static bool cetrafs_release_delta_guard_off;
@@ -2214,6 +2204,16 @@ static unsigned int cetrafs_zg_release_stall_ms;
 cetrafs_test_param(zg_release_stall_ms, cetrafs_zg_release_stall_ms, uint, 0644);
 MODULE_PARM_DESC(zg_release_stall_ms, "TEST ONLY: stall the next Zone Group release before its CAS, once");
 
+/*
+ * Try to release ZG #zg_id -- the release-side mirror of
+ * cetrafs_zg_try_claim_one() above. Re-verifies both that it's still
+ * owned by 'my_node_id' and still completely empty immediately before
+ * writing (the same "decide right before you act" shape the claim path
+ * already uses) -- not an error if either has changed since the
+ * caller's own check (already released, reclaimed by someone else, or
+ * a local allocation landed in it in the meantime); *out_released just
+ * stays false.
+ */
 static int cetrafs_zg_try_release_one(struct super_block *sb, u32 zg_id, u32 my_node_id, bool *out_released)
 {
     cetrafs_zone_group_t *zg; /* heap, not stack -- see the comment above */

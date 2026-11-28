@@ -1630,15 +1630,6 @@ int cetrafs_dir_add_entry(struct inode *dir, const struct qstr *name, u64 ino, u
     return 0;
 }
 
-/*
- * Find the dirent matching 'name' in 'dir' (scanning its existing inline,
- * depth-0 extents' data blocks), zero it out, and update dir's on-disk and
- * in-core size/mtime/ctime (and nlink, if the removed entry was itself a
- * directory -- the counterpart to cetrafs_dir_add_entry()'s bump). On
- * success, stores the removed entry's inode number and file type in
- * out_ino/out_file_type. Returns 0, or a negative errno (-ENOENT if no
- * dirent matches).
- */
 /* TEST ONLY: the next unlink pauses between verifying its name and
  * removing it (ms, one-shot), so a name retargeted on the device in that
  * gap reaches cetrafs_dir_remove_entry() -- and remove_expect_off, the
@@ -1684,6 +1675,15 @@ static bool cetrafs_dir_entry_is_dir(struct super_block *sb, u64 dir_ino, u64 in
     return is_dir;
 }
 
+/*
+ * Find the dirent matching 'name' in 'dir' (scanning the data blocks its
+ * extent tree maps, at any depth), zero it out, and update dir's on-disk and
+ * in-core size/mtime/ctime (and nlink, if the removed entry was itself a
+ * directory -- the counterpart to cetrafs_dir_add_entry()'s bump). On
+ * success, stores the removed entry's inode number and file type in
+ * out_ino/out_file_type. Returns 0, or a negative errno (-ENOENT if no
+ * dirent matches).
+ */
 int cetrafs_dir_remove_entry(struct inode *dir, const struct qstr *name, u64 expect_ino, umode_t expect_mode,
                              u64 *out_ino, u8 *out_file_type)
 {

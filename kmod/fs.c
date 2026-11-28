@@ -1531,13 +1531,6 @@ static int cetrafs_ranges_add(struct cetrafs_lba_range **r, u32 *n, u32 *cap, u6
     return 0;
 }
 
-/*
- * The inode table's chain: l->isegs, the implicit first segment then
- * each appended one, and every appended segment's blocks added to the
- * table-segment ranges the overlap checks and the address guard use.
- * 'gp' (a grow being validated before it links) supplies the link the
- * device does not have yet.
- */
 /* TEST ONLY: the walk skips the new Block Groups' header check, so
  * tests/crash/growfs_live_crash.sh's control can still record a grow
  * that publishes over regions nobody initialised. Also the new inode
@@ -1605,6 +1598,13 @@ static int cetrafs_layout_isegs_extend(const struct cetrafs_bg_layout *l, const 
     return 0;
 }
 
+/*
+ * The inode table's chain: l->isegs, the implicit first segment then
+ * each appended one, and every appended segment's blocks added to the
+ * table-segment ranges the overlap checks and the address guard use.
+ * 'gp' (a grow being validated before it links) supplies the link the
+ * device does not have yet.
+ */
 static int cetrafs_layout_walk_inodes(struct super_block *sb, struct cetrafs_bg_layout *l, bool fresh,
                                       struct cetrafs_grow_plan *gp, struct cetrafs_lba_range **segs, u32 *nsegs,
                                       u32 *segcap)
@@ -7333,9 +7333,6 @@ const struct cetrafs_caw_info *cetrafs_sb_caw(struct super_block *sb)
     return sbi ? &sbi->caw : NULL;
 }
 
-/* True when this mount can use atomic compare-and-swap for cluster
- * coordination; false means a single-node mount whose claims take the
- * node-local fallback (cetrafs_cas_nocaw()). */
 /*
  * TEST ONLY. Make the MOUNT decisions of a node with atomic CAW on a
  * device without it: skip the single-mounter gate, advertise no
@@ -7356,6 +7353,9 @@ bool cetrafs_sb_mount_has_caw(struct super_block *sb)
     return cetrafs_sb_caw_available(sb) || READ_ONCE(cetrafs_mount_assume_caw);
 }
 
+/* True when this mount can use atomic compare-and-swap for cluster
+ * coordination; false means a single-node mount whose claims take the
+ * node-local fallback (cetrafs_cas_nocaw()). */
 bool cetrafs_sb_caw_available(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;

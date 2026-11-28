@@ -7577,6 +7577,20 @@ static int cetrafs_give_back_cas(struct inode *inode, void *arg)
     return cetrafs_lock_cas(inode, arg, NULL);
 }
 
+/* TEST ONLY: flock claims without first asking whether a peer has the
+ * file open (before audit 2026-11-14 M-26; flock_waits_quietly.sh). */
+static bool cetrafs_flock_no_precheck;
+cetrafs_test_param(flock_no_precheck, cetrafs_flock_no_precheck, bool, 0644);
+MODULE_PARM_DESC(flock_no_precheck, "TEST ONLY: nofilelock flock claims before asking about peer openers");
+
+/* Claims flock took and gave back on finding a peer opener (procfs). */
+static atomic64_t cetrafs_flock_backouts = ATOMIC64_INIT(0);
+
+u64 cetrafs_flock_backout_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_flock_backouts);
+}
+
 /*
  * The non-blocking claim behind flock(fd, LOCK_EX) (cetrafs_flock below).
  * Claims the whole-file exclusive lock for this node: the on-disk lock it
@@ -7595,20 +7609,6 @@ static int cetrafs_give_back_cas(struct inode *inode, void *arg)
  * (a peer holds the lock) are the contended results the flock wrapper maps
  * to -EWOULDBLOCK / retries on; everything else is terminal.
  */
-/* TEST ONLY: flock claims without first asking whether a peer has the
- * file open (before audit 2026-11-14 M-26; flock_waits_quietly.sh). */
-static bool cetrafs_flock_no_precheck;
-cetrafs_test_param(flock_no_precheck, cetrafs_flock_no_precheck, bool, 0644);
-MODULE_PARM_DESC(flock_no_precheck, "TEST ONLY: nofilelock flock claims before asking about peer openers");
-
-/* Claims flock took and gave back on finding a peer opener (procfs). */
-static atomic64_t cetrafs_flock_backouts = ATOMIC64_INIT(0);
-
-u64 cetrafs_flock_backout_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_flock_backouts);
-}
-
 static int cetrafs_lock_explicit_acquire(struct inode *inode, struct file *file)
 {
     struct cetrafs_inode_info *ci = CETRAFS_I(inode);

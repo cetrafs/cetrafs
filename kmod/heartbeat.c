@@ -623,13 +623,6 @@ int cetrafs_heartbeat_start(struct super_block *sb, struct cetrafs_heartbeat **o
     return 0;
 }
 
-/*
- * cancel_delayed_work_sync() correctly handles a delayed_work that
- * re-arms itself from inside its own callback (it keeps retrying the
- * cancel until no further requeue beats it) -- no separate "stop"
- * flag needed. Safe to call with hb == NULL (every cetrafs_free_sb_info()
- * call site before fill_super() reaches cetrafs_heartbeat_start()).
- */
 /* TEST ONLY: stop the renewal before waiting for a maintenance pass, as
  * before audit 2026-11-15 BM-23 (tests/kernel/unmount_maint_lease.sh). */
 static bool cetrafs_hb_stop_tick_first;
@@ -652,6 +645,13 @@ void cetrafs_heartbeat_maint_now(struct cetrafs_heartbeat *hb)
     flush_delayed_work(&hb->maint);
 }
 
+/*
+ * cancel_delayed_work_sync() correctly handles a delayed_work that
+ * re-arms itself from inside its own callback (it keeps retrying the
+ * cancel until no further requeue beats it) -- no separate "stop"
+ * flag needed. Safe to call with hb == NULL (every cetrafs_free_sb_info()
+ * call site before fill_super() reaches cetrafs_heartbeat_start()).
+ */
 void cetrafs_heartbeat_stop(struct cetrafs_heartbeat *hb)
 {
     if (!hb)

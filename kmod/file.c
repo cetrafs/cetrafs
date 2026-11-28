@@ -1163,25 +1163,6 @@ static int cetrafs_dio_end_io(struct kiocb *iocb, loff_t offset, ssize_t size, v
     return ret;
 }
 
-/*
- * Mark a regular file's pending buffered-write blocks written (enum
- * cetrafs_gb_mode, BUF). Rule 8 is the whole job: the extent that says
- * "written" may not become durable before the data -- so the data is
- * written back, the writeback checked for errors, and the device cache
- * flushed BEFORE the first conversion dirties a leaf or the shadow.
- *
- * A writeback error since the set began means some of its blocks may
- * never have received their data, and which ones is not recorded: none
- * is converted, the set is dropped, and those blocks keep reading as
- * zeros -- a loss the caller reports, never a disclosure.
- *
- * Caller holds invalidate_lock EXCLUSIVELY (the set's writers, and the
- * tree's mutators, rule 18) and keeps write(2) out -- inode_lock, or by
- * construction (the last writer's close). A write between its
- * write_begin and write_end holds neither invalidate_lock nor a dirty
- * page, so the writeback below would miss it and the conversion would
- * declare a block whose data has not even been copied yet.
- */
 /* TEST ONLY: the cache flush before a pending conversion fails, as a
  * refused SYNCHRONIZE CACHE would (tests/kernel/pending_flush_error.sh). */
 static bool cetrafs_pending_flush_fail;
@@ -1381,6 +1362,25 @@ static void cetrafs_convert_prewrite(struct inode *inode)
     (void) filemap_fdatawait_range_keep_errors(m, (loff_t) (lo << bits), (loff_t) (((hi + 1) << bits) - 1));
 }
 
+/*
+ * Mark a regular file's pending buffered-write blocks written (enum
+ * cetrafs_gb_mode, BUF). Rule 8 is the whole job: the extent that says
+ * "written" may not become durable before the data -- so the data is
+ * written back, the writeback checked for errors, and the device cache
+ * flushed BEFORE the first conversion dirties a leaf or the shadow.
+ *
+ * A writeback error since the set began means some of its blocks may
+ * never have received their data, and which ones is not recorded: none
+ * is converted, the set is dropped, and those blocks keep reading as
+ * zeros -- a loss the caller reports, never a disclosure.
+ *
+ * Caller holds invalidate_lock EXCLUSIVELY (the set's writers, and the
+ * tree's mutators, rule 18) and keeps write(2) out -- inode_lock, or by
+ * construction (the last writer's close). A write between its
+ * write_begin and write_end holds neither invalidate_lock nor a dirty
+ * page, so the writeback below would miss it and the conversion would
+ * declare a block whose data has not even been copied yet.
+ */
 int cetrafs_convert_pending(struct inode *inode)
 {
     struct super_block *sb = inode->i_sb;
@@ -10518,12 +10518,6 @@ int cetrafs_flush_tree_blocks(struct inode *inode, const cetrafs_inode_t *raw, b
  * reads correctly; the other order leaves a size that claims data the
  * extents cannot map.
  */
-/*
- * Everything of fsync past the data writeback of its range: the pending
- * buffered blocks, then the allocation bits, the tree blocks, the record
- * and the device cache. `locked`: the caller already holds inode_lock and
- * invalidate_lock (exclusively) -- the lock suspension does.
- */
 /* TEST ONLY: fsync_meta's final cache flush is skipped -- the negative
  * control of tests/crash/fsync_volatile.sh. Only that flush, not the
  * ones inside the metadata publishes, so the crash test must show what the
@@ -10594,6 +10588,12 @@ static bool cetrafs_fsync_publish_after_fail;
 cetrafs_test_param(fsync_publish_after_fail, cetrafs_fsync_publish_after_fail, bool, 0644);
 MODULE_PARM_DESC(fsync_publish_after_fail, "TEST ONLY: fsync publishes the record after a failed tree flush");
 
+/*
+ * Everything of fsync past the data writeback of its range: the pending
+ * buffered blocks, then the allocation bits, the tree blocks, the record
+ * and the device cache. `locked`: the caller already holds inode_lock and
+ * invalidate_lock (exclusively) -- the lock suspension does.
+ */
 static int cetrafs_fsync_meta(struct inode *inode, int ret, bool locked, bool datasync)
 {
     struct super_block *sb = inode->i_sb;

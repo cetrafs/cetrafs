@@ -1109,16 +1109,6 @@ u64 cetrafs_journal_held_slots(struct super_block *sb)
     return (j && j->area_start) ? READ_ONCE(j->held) : 0;
 }
 
-/*
- * Take a free journal slot for an entry about to be written for 'lba'
- * (a slot a failed write of the same block kept is taken over), marking
- * our area DIRTY first if this is the session's first entry. On success
- * the slot is busy and *txn_id is its sequence number.
- *
- * nowait: return -EAGAIN instead of waiting when every slot is in
- * flight -- for a caller that already holds slots, which must not wait
- * for one while holding others (cetrafs_journal_write_deferred()).
- */
 /* TEST ONLY: the next slot take finds the mount fenced at its last
  * check, after the slot was chosen (tests/kernel/journal_kept_slot_kept.sh). */
 static bool cetrafs_journal_take_fenced_once;
@@ -1138,6 +1128,16 @@ static bool cetrafs_journal_slot_wait_fenced(struct super_block *sb)
     return !READ_ONCE(cetrafs_journal_slot_wait_fence_blind) && cetrafs_sb_is_fenced(sb);
 }
 
+/*
+ * Take a free journal slot for an entry about to be written for 'lba'
+ * (a slot a failed write of the same block kept is taken over), marking
+ * our area DIRTY first if this is the session's first entry. On success
+ * the slot is busy and *txn_id is its sequence number.
+ *
+ * nowait: return -EAGAIN instead of waiting when every slot is in
+ * flight -- for a caller that already holds slots, which must not wait
+ * for one while holding others (cetrafs_journal_write_deferred()).
+ */
 static int cetrafs_journal_take_slot(struct super_block *sb, struct cetrafs_journal *j, u64 lba, bool nowait,
                                      u64 *out_slot, u64 *txn_id, bool *out_reused)
 {

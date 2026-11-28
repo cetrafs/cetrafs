@@ -657,16 +657,6 @@ static int cetrafs_caw_nvme(struct block_device *bdev,
     return -EOPNOTSUPP;
 }
 
-/*
- * Discover the transport class, logical block size, and maximum atomic
- * compare-and-write length (in logical blocks) of 'bdev'. Always fills
- * *out and returns 0 on a usable bdev; a caller checks out->klass /
- * out->max_caw_blocks. max_caw_blocks == 0 means "no atomic CAW here".
- *
- * This issues a VPD INQUIRY on the SCSI path, so it's not free -- callers
- * should discover ONCE (e.g. at mount) and cache the result, not call it
- * per operation.
- */
 /* TEST ONLY: the next N Block Limits VPD reads fail as a transient
  * error would -- the page-list read included (C1). */
 static unsigned int cetrafs_caw_vpd_fail;
@@ -709,6 +699,16 @@ static int cetrafs_caw_vpd_b0(struct scsi_device *sdev, unsigned char *vpd)
     return -ENODATA;
 }
 
+/*
+ * Discover the transport class, logical block size, and maximum atomic
+ * compare-and-write length (in logical blocks) of 'bdev'. Always fills
+ * *out and returns 0 on a usable bdev; a caller checks out->klass /
+ * out->max_caw_blocks. max_caw_blocks == 0 means "no atomic CAW here".
+ *
+ * This issues a VPD INQUIRY on the SCSI path, so it's not free -- callers
+ * should discover ONCE (e.g. at mount) and cache the result, not call it
+ * per operation.
+ */
 int cetrafs_caw_discover(struct block_device *bdev, struct cetrafs_caw_info *out)
 {
     struct scsi_device *sdev;

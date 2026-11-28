@@ -228,11 +228,6 @@ void cetrafs_inode_stamp_crc_ns(cetrafs_inode_t *in)
  * stamps. (Over-stamping -- a publish that changed nothing -- only
  * costs a peer one extra fresh read, which is the safe direction.)
  */
-/* A file_seq carrying WHO stamped it -- see the layout comment on the
- * field. The node id must survive intact, so it is placed, not xor'd:
- * cetrafs_inode_new_generation() xors the id into the high byte, which
- * is fine for a value only ever compared for equality but cannot be
- * decoded back. */
 /* TEST ONLY: stamp every file_seq with this value (low 48 bits) instead
  * of the clock -- the top of the range, to stage the wrap
  * (tests/kernel/file_seq_wrap.sh). 0 = off. */
@@ -261,6 +256,11 @@ static u64 cetrafs_file_seq_new_as(struct super_block *sb, u32 node_id)
     return ((u64) (node_id & 0xFFFFu) << CETRAFS_FILE_SEQ_NODE_SHIFT) | val;
 }
 
+/* A file_seq carrying WHO stamped it -- see the layout comment on the
+ * field. The node id must survive intact, so it is placed, not xor'd:
+ * cetrafs_inode_new_generation() xors the id into the high byte, which
+ * is fine for a value only ever compared for equality but cannot be
+ * decoded back. */
 u64 cetrafs_file_seq_new(struct super_block *sb)
 {
     u32 node_id = 0;
@@ -2235,15 +2235,6 @@ int cetrafs_write_raw_inode_new(struct super_block *sb, u64 ino, const cetrafs_i
     return __cetrafs_write_raw_inode(sb, ino, in, true);
 }
 
-/*
- * The whole-record write for a record whose in-core object 'self' this
- * node holds (a directory's create/rename/link, an unlink's target, a
- * directory's size growth). It publishes the file sector too, without
- * a note, so a refresh of 'self' that read the record before this write
- * must not apply it over the write: fd_pub_mutex covers the write, the
- * same as every other file-sector publisher (BUG-CLASSES class 29).
- * Lock order: the caller's namespace lock or inode_lock, then fd_pub.
- */
 /* TEST ONLY: the whole-record writer publishes without fd_pub_mutex --
  * the unordered publish, for tests/kernel/refresh_dir_growth_publish.sh. */
 static bool cetrafs_record_publish_unlocked;
@@ -2256,6 +2247,15 @@ bool cetrafs_record_publish_locked(void)
     return !READ_ONCE(cetrafs_record_publish_unlocked);
 }
 
+/*
+ * The whole-record write for a record whose in-core object 'self' this
+ * node holds (a directory's create/rename/link, an unlink's target, a
+ * directory's size growth). It publishes the file sector too, without
+ * a note, so a refresh of 'self' that read the record before this write
+ * must not apply it over the write: fd_pub_mutex covers the write, the
+ * same as every other file-sector publisher (BUG-CLASSES class 29).
+ * Lock order: the caller's namespace lock or inode_lock, then fd_pub.
+ */
 int cetrafs_write_raw_inode_self(struct inode *self, const cetrafs_inode_t *in)
 {
     bool locked = !READ_ONCE(cetrafs_record_publish_unlocked);

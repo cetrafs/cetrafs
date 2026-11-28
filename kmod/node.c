@@ -1140,12 +1140,6 @@ static u32 cetrafs_row_stale_window(struct super_block *sb, const cetrafs_node_e
     return window;
 }
 
-/*
- * Watch row 'idx' (as read into 'ne') for as long as a peer would wait
- * before calling it dead: 0 if it did not beat, -EBUSY if it did. The
- * advertised interval is clamped so a corrupt row cannot park the mount
- * for days.
- */
 /* TEST ONLY: the watch is two advertised beats plus 5 s, as before
  * a2c53e3 -- the control of ctest twin-watch. */
 static bool cetrafs_twin_watch_short;
@@ -1183,6 +1177,12 @@ static int cetrafs_node_watch_sleep(unsigned int ms)
     return fatal_signal_pending(current) ? -EINTR : 0;
 }
 
+/*
+ * Watch row 'idx' (as read into 'ne') for as long as a peer would wait
+ * before calling it dead: 0 if it did not beat, -EBUSY if it did. The
+ * advertised interval is clamped so a corrupt row cannot park the mount
+ * for days.
+ */
 static int cetrafs_node_row_quiet(struct super_block *sb, u32 idx, const cetrafs_node_entry_t *ne)
 {
     u32 pi = min_t(u32, cetrafs_le32(ne->hb_interval_secs), CETRAFS_HB_INTERVAL_MAX_SECS);
