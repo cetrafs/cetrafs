@@ -1061,6 +1061,7 @@ void cetrafs_cache_region_after_cas(struct super_block *sb,
 /* Call before modifying any cached buffer the forced-fresh readers above
  * can also reach -- see ioutil.c. */
 void cetrafs_bh_begin_update(struct buffer_head *bh);
+bool cetrafs_bh_begin_update_was_uptodate(struct buffer_head *bh);
 u32 cetrafs_bh_begin_update_crc(struct buffer_head *bh);
 /* begin_update on a block claimed WITHOUT reading it: for a write that
  * replaces every byte. See ioutil.c. */

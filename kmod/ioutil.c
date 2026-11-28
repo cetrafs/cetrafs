@@ -370,11 +370,38 @@ fail:
  */
 void cetrafs_bh_begin_update(struct buffer_head *bh)
 {
+    (void) cetrafs_bh_begin_update_was_uptodate(bh);
+}
+
+/*
+ * The same, saying whether the buffer was uptodate under the lock before
+ * this asserted it: the one honest answer to "does b_data hold an image
+ * the device had?" A caller that needs it must ask here -- after
+ * begin_update, buffer_uptodate() is true by construction (audit
+ * 2026-11-22 N-126).
+ *
+ * Asserting uptodate is honest for exactly two kinds of caller (N-137):
+ *  - one that read the block and has held a reference since: the bytes
+ *    are the device's image or a local update published under this lock.
+ *    A forced-fresh reader may have cleared the bit meanwhile -- it
+ *    clears it on a buffer whose bytes are still that image, and re-reads
+ *    into it -- so the bit must be set again before any modification;
+ *  - a complete overwrite (cetrafs_getblk_overwrite(), the whole-record
+ *    write), which never reads what it is about to destroy.
+ * What it is NOT honest for is a buffer whose re-read failed: its bytes
+ * are whatever the failed I/O left, and a partial update would publish
+ * them as the bytes it did not touch. Nothing here detects that case; a
+ * caller holding a buffer across another thread's forced-fresh read is
+ * relying on that read having succeeded (N-137, open).
+ */
+bool cetrafs_bh_begin_update_was_uptodate(struct buffer_head *bh)
+{
+    bool was;
+
     lock_buffer(bh);
-    /* The content at this instant is still the valid on-disk image, so
-     * asserting uptodate is honest -- and it must be set before any
-     * modification, since a reader may have cleared it. */
+    was = buffer_uptodate(bh);
     set_buffer_uptodate(bh);
+    return was;
 }
 
 /*

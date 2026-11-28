@@ -2160,11 +2160,15 @@ static int __cetrafs_write_raw_inode(struct super_block *sb, u64 ino, const cetr
     {
         u64 st;
 
-        cetrafs_bh_begin_update(bh);
-        /* Past the stamp on the device if this node has it, else past
-         * the caller's copy: unique by its token either way, and the
-         * count stays a count where it can (G-6 review). */
-        st = cetrafs_cas_stamp_next(sb, buffer_uptodate(bh)
+        /* Past the stamp in the cached image if this node has one, else
+         * past the caller's copy: unique by its token either way, and the
+         * count stays a count where it can (G-6 review). "Has one" is
+         * asked before begin_update asserts uptodate: after it, the test
+         * was always true, and a buffer sb_getblk() never read gave its
+         * uninitialised bytes as the base (audit 2026-11-22 N-126). */
+        bool cached = cetrafs_bh_begin_update_was_uptodate(bh);
+
+        st = cetrafs_cas_stamp_next(sb, cached
                                             ? get_unaligned_le64(bh->b_data + offsetof(cetrafs_inode_t, ns_cas_stamp))
                                             : cetrafs_le64(stamped.ns_cas_stamp));
         stamped.ns_cas_stamp = cetrafs_cpu_to_le64(st);

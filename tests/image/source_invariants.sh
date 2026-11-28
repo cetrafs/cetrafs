@@ -291,6 +291,29 @@ SC="$(scrub_raw_copies "$K/scrub.c")"
 [ -z "$SC" ] && pass "scrub bitmap: the scrub copies a bitmap block only under its buffer lock" ||
     fail "scrub bitmap: an unlocked copy of a buffer in scrub.c: $(echo $SC) -- use cetrafs_bh_copy_stable()"
 
+# After cetrafs_bh_begin_update(), buffer_uptodate() is true by
+# construction: a test of it there decides nothing, and the whole-record
+# write took an unread buffer's bytes as its stamp base that way (audit
+# 2026-11-22 N-126). Ask cetrafs_bh_begin_update_was_uptodate().
+uptodate_after_begin() { # <files...>: file:fn testing uptodate on a buffer it began updating
+    awk '/^[a-z].*\(/ && !/;$/ { match($0, /[a-z_0-9]+\(/); fn = substr($0, RSTART, RLENGTH - 1); delete held }
+         /^[[:space:]]*\*/ || /^[[:space:]]*\/\*/ { next }
+         match($0, /cetrafs_bh_begin_update(_crc)?\([a-z_0-9>.-]+\)/) {
+             v = substr($0, RSTART, RLENGTH); sub(/^[^(]*\(/, "", v); sub(/\)$/, "", v); held[v] = 1 }
+         match($0, /buffer_uptodate\([a-z_0-9>.-]+\)/) {
+             v = substr($0, RSTART, RLENGTH); sub(/^[^(]*\(/, "", v); sub(/\)$/, "", v)
+             if (v in held) print FILENAME ":" fn }' "$@" | sort -u
+}
+UBP="$(mktemp -d)"
+printf 'static int planted_write(struct buffer_head *bh)\n{\n    u64 st;\n\n    cetrafs_bh_begin_update(bh);\n    st = buffer_uptodate(bh) ? 1 : 2;\n    return (int) st;\n}\n' >"$UBP/planted.c"
+[ "$(uptodate_after_begin "$UBP/planted.c")" = "$UBP/planted.c:planted_write" ] &&
+    pass "begin_update: control -- a planted uptodate test after begin_update is found" ||
+    fail "begin_update: control -- the planted test gave '$(uptodate_after_begin "$UBP/planted.c")'"
+rm -rf "$UBP"
+UB="$(uptodate_after_begin "$K"/*.c)"
+[ -z "$UB" ] && pass "begin_update: no buffer is asked whether it is uptodate after its update began" ||
+    fail "begin_update: buffer_uptodate() after cetrafs_bh_begin_update(): $(echo $UB) -- use cetrafs_bh_begin_update_was_uptodate()"
+
 # A CAS mutator runs once per attempt: a value it draws at random is a
 # different value each retry, and the caller records only the last
 # (audit 2026-11-22 N-198, the re-attach incarnation). Draw before the swap.
