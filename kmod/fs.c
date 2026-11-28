@@ -35,10 +35,17 @@
 
 static unsigned int cetrafs_sb_releases_queued(struct super_block *sb);
 
-/* Used before their definitions further down (the resweep knob is a
- * tentative definition; its value is set where it is defined). */
+/* Used before its definition further down. */
 static void cetrafs_sb_resweep_work(struct work_struct *w);
-static unsigned int cetrafs_own_claim_resweep_secs;
+
+/* Seconds after an unclean re-attach before the own-claim sweep runs a
+ * second time; 0 turns it off. Past the longest steal-to-give-back a
+ * peer's reclaim can take (a fence and a journal replay). */
+static unsigned int cetrafs_own_claim_resweep_secs = 600;
+module_param_named(own_claim_resweep_secs, cetrafs_own_claim_resweep_secs, uint, 0644);
+MODULE_PARM_DESC(own_claim_resweep_secs,
+                 "seconds after an unclean re-attach before this node's claims are swept again (0 = off, default 600)");
+
 /* TEST ONLY: the free-inode count runs before the layout walk, over a
  * first segment the size of the whole table, as before audit 2026-11-22
  * N-6 -- the control of tests/kernel/grow_inodes_mount_clean.sh. */
@@ -7369,14 +7376,6 @@ bool cetrafs_sb_caw_available(struct super_block *sb)
     return sbi && sbi->caw.max_caw_blocks > 0 && sbi->caw.logical_block_size > 0 &&
            CETRAFS_BLOCK_SIZE % sbi->caw.logical_block_size == 0;
 }
-
-/* Seconds after an unclean re-attach before the own-claim sweep runs a
- * second time; 0 turns it off. Past the longest steal-to-give-back a
- * peer's reclaim can take (a fence and a journal replay). */
-static unsigned int cetrafs_own_claim_resweep_secs = 600;
-module_param_named(own_claim_resweep_secs, cetrafs_own_claim_resweep_secs, uint, 0644);
-MODULE_PARM_DESC(own_claim_resweep_secs,
-                 "seconds after an unclean re-attach before this node's claims are swept again (0 = off, default 600)");
 
 static bool cetrafs_sb_resweep_stop(struct super_block *sb)
 {
