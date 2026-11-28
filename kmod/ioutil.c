@@ -2515,15 +2515,6 @@ void cetrafs_invalidate_block(struct super_block *sb, sector_t block)
 }
 
 /*
- * A block is about to be FREED: drop this node's cached copy of it,
- * dirty or not. cetrafs_invalidate_block() above deliberately leaves a
- * dirty buffer alone -- right for a block we still own, whose pending
- * write is the newest content -- and exactly wrong for one we are
- * giving away: that pending write would land after the next owner's.
- * Taking the buffer lock waits out a write already in flight, which
- * lands while the block is still ours and is harmless.
- */
-/*
  * Self-fence: discard every dirty metadata buffer this node holds, without
  * writing it.
  *
@@ -2584,6 +2575,15 @@ unsigned long cetrafs_drop_dirty_metadata(struct super_block *sb)
     return dropped;
 }
 
+/*
+ * A block is about to be FREED: drop this node's cached copy of it,
+ * dirty or not. cetrafs_invalidate_block() above deliberately leaves a
+ * dirty buffer alone -- right for a block we still own, whose pending
+ * write is the newest content -- and exactly wrong for one we are
+ * giving away: that pending write would land after the next owner's.
+ * Taking the buffer lock waits out a write already in flight, which
+ * lands while the block is still ours and is harmless.
+ */
 void cetrafs_forget_block(struct super_block *sb, sector_t block)
 {
     struct buffer_head *bh = sb_find_get_block(sb, block);

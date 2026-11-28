@@ -2654,14 +2654,6 @@ struct cetrafs_lock_cas_ctx {
     /* out (READER_SET): the refusal was a peer's RELOCATING or YIELD
      * pin -- a background move the open may ask back, not a writer. */
     bool refused_by_mover;
-
-    /* Release path only: also stamp this inode's in-core stat fields
-     * into the same swap. The close path used to persist them with one
-     * full read-modify-write and then clear the lock bits with a SECOND
-     * one on the very same record, back to back -- two synchronous
-     * round trips where one does, which on a real LUN is tens of
-     * milliseconds per file. NULL keeps the lock-only
-     * behaviour for every other caller. */
 };
 
 /*
@@ -3303,15 +3295,15 @@ static unsigned int cetrafs_open_presence_stall_ms;
 cetrafs_test_param(open_presence_stall_ms, cetrafs_open_presence_stall_ms, uint, 0644);
 MODULE_PARM_DESC(open_presence_stall_ms, "TEST ONLY: pause one open before its presence swap");
 
-/* TEST ONLY: a nofilelock open does not replay a dead opener's journal
- * (before audit M-20) -- the control of
- * tests/kernel/nofilelock_open_replays_dead.sh. */
 /* TEST ONLY: an open goes on past a silent, not-yet-stale peer with a
  * dirty journal, as before (tests/kernel/nofilelock_open_silent_peer.sh). */
 static bool cetrafs_open_silent_peer_ok;
 cetrafs_test_param(open_silent_peer_ok, cetrafs_open_silent_peer_ok, bool, 0644);
 MODULE_PARM_DESC(open_silent_peer_ok, "TEST ONLY: a nofilelock open ignores a silent, not-yet-stale opener");
 
+/* TEST ONLY: a nofilelock open does not replay a dead opener's journal
+ * (before audit M-20) -- the control of
+ * tests/kernel/nofilelock_open_replays_dead.sh. */
 static bool cetrafs_open_replay_stale_off;
 cetrafs_test_param(open_replay_stale_off, cetrafs_open_replay_stale_off, bool, 0644);
 
@@ -5139,54 +5131,6 @@ void cetrafs_lock_retry_deferred(struct super_block *sb)
     kfree(raw);
 }
 
-/*
- * Does *this* node currently have 'inode' open for write (i.e. is it the
- * live holder of the cross-node exclusive lock right now, locally)?
- *
- * Exposed for dir.c's cetrafs_d_revalidate(), which refreshes an already-
- * cached positive dentry's stat fields from a fresh disk read on every
- * lookup (see its own comment) -- but must never do that while
- * *this* node is the one actively writing the file: its in-core i_size/
- * mtime/etc. are ahead of whatever is currently durable on disk, and
- * blindly overwriting them with a stale on-disk snapshot would regress
- * this node's own in-flight write, the exact regression inode.c's
- * cetrafs_apply_raw_to_vfs_inode() callers have always had to guard
- * against. Unlike that guard's old mtime-comparison approach, this one
- * doesn't miss metadata-only changes that don't bump mtime (chmod,
- * truncate, link's nlink bump) -- it's also strictly simpler and more
- * directly tied to the actual invariant that matters: whether a local
- * writer is mid-flight, not when the disk last happened to change.
- */
-/*
- * Does a LIVE node other than us currently have this file open? Routed
- * through cetrafs_lock_foreign_reader_exists(), which reads the on-disk
- * read_open_nodes presence mask FRESH (a peer sets its bit on the device,
- * invisible to our buffer cache otherwise) AND -- crucially -- ignores a
- * bit belonging to a STALE (dead) node, opportunistically clearing it. So
- * a peer that died holding the file open does NOT pin us on the slow fresh
- * path forever: once its row goes stale it is ignored, and the stale bit is
- * cleared so later checks are cheap again. Conservative on error: if we
- * cannot tell (no node id, or the read fails), assume a peer is present and
- * read fresh -- safe, just slow. (Under nofilelock the mask carries writers
- * too, since lock_open publishes them there, so "reader" here means "any
- * opener".)
- */
-/*
- * Test-only: force the foreign-opener verdict true, so a test can exercise
- * the "a peer is present -> read metadata fresh" path deterministically. A
- * real peer's presence cannot be simulated on the loop harness: poking a
- * foreign bit into read_open_nodes is overwritten by this node's OWN open
- * publishing its bit (the publish CAS's forced-fresh read returns the dirty
- * / loop-cached record, not the poke, then ORs our bit over it), and the
- * detection of a real live foreign opener is already covered by
- * read_presence.sh. Same approach as nocaw_force_live_peer / fence_skip_
- * precheck for an equally un-simulable condition.
- */
-/* Test-only: ignore file_seq, restoring the pre-fix predicate ("no peer
- * has it open right now" => trust the cache). This is the negative
- * control for the staleness tests: with it set they MUST fail, which is
- * the only thing proving they test anything. Never set in production. */
-
 u64 cetrafs_read_stamp_fill_count(void)
 {
     return (u64) atomic64_read(&cetrafs_read_stamp_fills);
@@ -5211,10 +5155,25 @@ static bool cetrafs_file_seq_ignore_owner;
 cetrafs_test_param(file_seq_ignore_owner, cetrafs_file_seq_ignore_owner, bool, 0644);
 MODULE_PARM_DESC(file_seq_ignore_owner, "TEST ONLY: treat our own file_seq publishes as a peer's");
 
+/* Test-only: ignore file_seq, restoring the pre-fix predicate ("no peer
+ * has it open right now" => trust the cache). This is the negative
+ * control for the staleness tests: with it set they MUST fail, which is
+ * the only thing proving they test anything. Never set in production. */
 static bool cetrafs_file_seq_ignore;
 cetrafs_test_param(file_seq_ignore, cetrafs_file_seq_ignore, bool, 0644);
 MODULE_PARM_DESC(file_seq_ignore, "TEST ONLY: ignore file_seq freshness (reproduces the stale-cache bug)");
 
+/*
+ * Test-only: force the foreign-opener verdict true, so a test can exercise
+ * the "a peer is present -> read metadata fresh" path deterministically. A
+ * real peer's presence cannot be simulated on the loop harness: poking a
+ * foreign bit into read_open_nodes is overwritten by this node's OWN open
+ * publishing its bit (the publish CAS's forced-fresh read returns the dirty
+ * / loop-cached record, not the poke, then ORs our bit over it), and the
+ * detection of a real live foreign opener is already covered by
+ * read_presence.sh. Same approach as nocaw_force_live_peer / fence_skip_
+ * precheck for an equally un-simulable condition.
+ */
 static bool cetrafs_force_foreign_opener;
 cetrafs_test_param(force_foreign_opener, cetrafs_force_foreign_opener, bool, 0644);
 MODULE_PARM_DESC(force_foreign_opener, "TEST ONLY: nofilelock metadata reads always treat a peer as present (fresh)");
@@ -5581,6 +5540,20 @@ bool cetrafs_inode_file_seq_current(struct inode *inode, const cetrafs_inode_t *
     return cetrafs_inode_seq_unwrap(inode, cetrafs_le64(raw->file_seq)) == ci->file_seq_cached;
 }
 
+/*
+ * Does a LIVE node other than us currently have this file open? Routed
+ * through cetrafs_lock_foreign_reader_exists(), which reads the on-disk
+ * read_open_nodes presence mask FRESH (a peer sets its bit on the device,
+ * invisible to our buffer cache otherwise) AND -- crucially -- ignores a
+ * bit belonging to a STALE (dead) node, opportunistically clearing it. So
+ * a peer that died holding the file open does NOT pin us on the slow fresh
+ * path forever: once its row goes stale it is ignored, and the stale bit is
+ * cleared so later checks are cheap again. Conservative on error: if we
+ * cannot tell (no node id, or the read fails), assume a peer is present and
+ * read fresh -- safe, just slow. (Under nofilelock the mask carries writers
+ * too, since lock_open publishes them there, so "reader" here means "any
+ * opener".)
+ */
 static bool cetrafs_inode_has_foreign_opener(struct inode *inode, bool inline_reclaim)
 {
     struct super_block *sb = inode->i_sb;
@@ -5837,6 +5810,24 @@ MODULE_PARM_DESC(lock_suspend_trust_cache,
                  "TEST ONLY: keep trusting cached metadata while suspended (reproduces the frozen "
                  "extent-tree bug)");
 
+/*
+ * Does *this* node currently have 'inode' open for write (i.e. is it the
+ * live holder of the cross-node exclusive lock right now, locally)?
+ *
+ * Exposed for dir.c's cetrafs_d_revalidate(), which refreshes an already-
+ * cached positive dentry's stat fields from a fresh disk read on every
+ * lookup (see its own comment) -- but must never do that while
+ * *this* node is the one actively writing the file: its in-core i_size/
+ * mtime/etc. are ahead of whatever is currently durable on disk, and
+ * blindly overwriting them with a stale on-disk snapshot would regress
+ * this node's own in-flight write, the exact regression inode.c's
+ * cetrafs_apply_raw_to_vfs_inode() callers have always had to guard
+ * against. Unlike that guard's old mtime-comparison approach, this one
+ * doesn't miss metadata-only changes that don't bump mtime (chmod,
+ * truncate, link's nlink bump) -- it's also strictly simpler and more
+ * directly tied to the actual invariant that matters: whether a local
+ * writer is mid-flight, not when the disk last happened to change.
+ */
 bool cetrafs_lock_held_for_write_locally(struct inode *inode)
 {
     /* The premise every caller builds on is "no peer can be modifying this
@@ -6126,24 +6117,6 @@ bool cetrafs_lock_identity_cache_trusted(struct inode *inode)
     return !cetrafs_inode_foreign_opener_cached(inode);
 }
 
-/*
- * Is 'ino' currently exclusively locked (for write) by a *live* node other
- * than 'my_node_id'? Unlike cetrafs_lock_open() above, this never claims or
- * mutates anything -- it's a plain read-only check for a caller about to do
- * something that would destroy 'ino's data (free its blocks/bitmap bit) and
- * needs to know first whether a different, still-alive node might be
- * actively writing to it through an open fd of its own.
- *
- * added for dir.c's cetrafs_unlink()/cetrafs_rename(), which
- * used to free a target inode's blocks purely based on nlink reaching 0,
- * with no regard for whether another node still had it open for write --
- * letting Node A keep writing into blocks Node B had just freed (and which
- * could be reallocated to something else entirely), a real cross-node
- * corruption path independent of the claim-race bug fixed above. A lock
- * held by a *stale* node is deliberately not blocking here, matching
- * cetrafs_lock_open()'s own reclaim posture: nothing is actually using the
- * file in that case, so there's nothing left to protect.
- */
 /* TEST ONLY: fail the next lock clear, as a CAS the device refused
  * would (tests/kernel/flock_clear_fails.sh). */
 static bool cetrafs_flock_clear_fail_once;
@@ -7242,17 +7215,6 @@ static int cetrafs_lock_raw_is_inode(struct inode *inode, const cetrafs_inode_t 
     return cetrafs_le64(raw->generation) == cetrafs_inode_get_generation(inode) ? 0 : -ESTALE;
 }
 
-/*
- * flock(fd, LOCK_EX) on a default mount: take the automatic lock back.
- *
- * Takes a holder's lock only from a DEAD holder, after fencing it and
- * replaying its journal (cetrafs_lock_arm_stale_steal(), audit
- * M-25); a live holder's lock simply means "you cannot have it back right
- * now". (This said it never steals, long after it did.)
- *
- * Returns -ETXTBSY when a peer holds it, which cetrafs_flock() maps to
- * -EWOULDBLOCK (or retries, for a blocking LOCK_EX).
- */
 /* TEST ONLY: bind the steal to the incarnation re-read after the fence
  * and replay, as d3985fd did (lock_steal_judged_inc.sh's control). */
 static bool cetrafs_lock_steal_reread_inc;
@@ -7263,13 +7225,6 @@ MODULE_PARM_DESC(lock_steal_reread_inc, "TEST ONLY: a flock/resume steal binds t
  * binding stands behind it: the knob turns off both, or the control of
  * tests/kernel/lock_steal_judged_inc.sh never reaches its window. */
 
-/*
- * The lock is held, and a claim was refused for it. If its holder is a
- * DEAD node nothing will ever release it: fence the holder, replay its
- * journal (it may have died mid-write on this very file), and arm 'ctx'
- * to displace exactly that holder's claim and no other. 0: armed, 'raw'
- * re-read; -ETXTBSY: a live holder (or it just let go) -- keep waiting.
- */
 /* TEST ONLY: the steal keeps lock_mutex across the fence and the replay,
  * as before audit N-21 -- the control of
  * tests/kernel/lock_steal_drops_mutex.sh. */
@@ -7284,6 +7239,12 @@ cetrafs_test_param(lock_steal_replay_stall_ms, cetrafs_lock_steal_replay_stall_m
 MODULE_PARM_DESC(lock_steal_replay_stall_ms, "TEST ONLY: stall a stale-lock steal between its fence and its replay");
 
 /*
+ * The lock is held, and a claim was refused for it. If its holder is a
+ * DEAD node nothing will ever release it: fence the holder, replay its
+ * journal (it may have died mid-write on this very file), and arm 'ctx'
+ * to displace exactly that holder's claim and no other. 0: armed, 'raw'
+ * re-read; -ETXTBSY: a live holder (or it just let go) -- keep waiting.
+ *
  * Called with ci->lock_mutex held. The fence and the replay run WITHOUT
  * it (*held false meanwhile): they are node-wide and take as long as the
  * dead node's journal does (the open path quotes ~210 s), and every local
@@ -7380,6 +7341,17 @@ static bool cetrafs_lock_resume_no_reclaim;
 cetrafs_test_param(lock_resume_no_reclaim, cetrafs_lock_resume_no_reclaim, bool, 0644);
 MODULE_PARM_DESC(lock_resume_no_reclaim, "TEST ONLY: flock(LOCK_EX) resume never reclaims a dead holder's lock");
 
+/*
+ * flock(fd, LOCK_EX) on a default mount: take the automatic lock back.
+ *
+ * Takes a holder's lock only from a DEAD holder, after fencing it and
+ * replaying its journal (cetrafs_lock_arm_stale_steal(), audit
+ * M-25); a live holder's lock simply means "you cannot have it back right
+ * now".
+ *
+ * Returns -ETXTBSY when a peer holds it, which cetrafs_flock() maps to
+ * -EWOULDBLOCK (or retries, for a blocking LOCK_EX).
+ */
 static int cetrafs_lock_resume(struct inode *inode)
 {
     struct cetrafs_inode_info *ci = CETRAFS_I(inode);
@@ -8345,23 +8317,6 @@ bool cetrafs_lock_has_local_writer(struct inode *inode)
     return atomic_read(&CETRAFS_I(inode)->lock_writer_count) > 0;
 }
 
-/*
- * Does a LIVE node other than us currently hold 'ino' open for read?
- *
- *
- * The read-side counterpart to cetrafs_lock_foreign_claim_exists()
- * above, and consulted by the same callers for the same reason: before
- * destroying a file's data blocks, find out whether anyone is still
- * looking at them. A reader holds no lock -- it only published a bit in
- * read_open_nodes -- so this is the only trace it leaves.
- *
- * A bit belonging to a STALE node is ignored and opportunistically
- * cleared: that node is gone, its fd went with it, and leaving the bit
- * set would block this file from ever being unlinked again. Same
- * reclaim posture as every other stale claim here. Our own bit is
- * ignored too -- a local reader is already handled correctly, since
- * this node's own frees are deferred to evict_inode().
- */
 /* Defined below, next to the public wrapper it came from. */
 static int cetrafs_foreign_claim_from_raw(struct super_block *sb,
                                           const cetrafs_inode_t *rawp,
@@ -8498,6 +8453,22 @@ static int cetrafs_foreign_reader_from_raw_mode(struct super_block *sb,
     return 0;
 }
 
+/*
+ * Does a LIVE node other than us currently hold 'ino' open for read?
+ *
+ * The read-side counterpart to cetrafs_lock_foreign_claim_exists()
+ * below, and consulted by the same callers for the same reason: before
+ * destroying a file's data blocks, find out whether anyone is still
+ * looking at them. A reader holds no lock -- it only published a bit in
+ * read_open_nodes -- so this is the only trace it leaves.
+ *
+ * A bit belonging to a STALE node is ignored and opportunistically
+ * cleared: that node is gone, its fd went with it, and leaving the bit
+ * set would block this file from ever being unlinked again. Same
+ * reclaim posture as every other stale claim here. Our own bit is
+ * ignored too -- a local reader is already handled correctly, since
+ * this node's own frees are deferred to evict_inode().
+ */
 int cetrafs_lock_foreign_reader_exists(struct super_block *sb, u64 ino, u32 my_node_id, bool *out_exists)
 {
     cetrafs_inode_t raw;
@@ -8708,6 +8679,23 @@ int cetrafs_lock_clear_dead_claims(struct super_block *sb, u64 ino, u32 my_node_
     return (cetrafs_le64(raw.read_open_nodes) || cetrafs_le32(raw.lock_mode) != CETRAFS_LOCK_NONE) ? -EBUSY : 0;
 }
 
+/*
+ * Is 'ino' currently exclusively locked (for write) by a *live* node other
+ * than 'my_node_id'? Unlike cetrafs_lock_open(), this never claims the
+ * lock: it is for a caller about to destroy 'ino's data (free its blocks
+ * or its bitmap bit), which must first know whether a node that is still
+ * alive might be writing it through an open fd of its own. Freeing on
+ * nlink 0 alone let that writer go on writing into blocks already freed
+ * and reallocated. No caller uses this wrapper today: unlink and rename
+ * (cetrafs_lock_foreign_user_settled()) and evict
+ * (cetrafs_lock_foreign_user_exists()) ask both questions from one read,
+ * through the same decision half below.
+ *
+ * It is not read-only: a lock held by a STALE node does not block, and on
+ * that branch the holder is fenced and its journal replayed
+ * (cetrafs_foreign_claim_from_raw()), as cetrafs_lock_open() does --
+ * nothing is using the file then, so there is nothing left to protect.
+ */
 int cetrafs_lock_foreign_claim_exists(struct super_block *sb, u64 ino, u32 my_node_id, bool *out_exists)
 {
     cetrafs_inode_t raw;
