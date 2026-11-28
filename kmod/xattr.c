@@ -246,6 +246,32 @@ static int cetrafs_xattr_take_copy(struct buffer_head *bh, void *ctx)
     return 0;
 }
 
+/* TEST ONLY: the copy the setxattr copy-on-write edits comes out torn,
+ * once -- a forced-fresh re-read of the block by another reader landing
+ * between the check and the copy -- and its control, the copy taken
+ * unchecked as before audit 2026-11-22 N-128
+ * (tests/kernel/xattr_cow_copy_torn.sh). */
+static bool cetrafs_xattr_cow_tear_once;
+cetrafs_test_param(xattr_cow_tear_once, cetrafs_xattr_cow_tear_once, bool, 0644);
+MODULE_PARM_DESC(xattr_cow_tear_once, "TEST ONLY: the next setxattr copy-on-write copy comes out torn");
+static bool cetrafs_xattr_cow_copy_unchecked;
+cetrafs_test_param(xattr_cow_copy_unchecked, cetrafs_xattr_cow_copy_unchecked, bool, 0644);
+MODULE_PARM_DESC(xattr_cow_copy_unchecked, "TEST ONLY: the setxattr copy-on-write copy is not checked");
+
+/* cetrafs_blk_tail_read_copy()'s judge for the setxattr copy-on-write:
+ * the whole image under the buffer lock, then checked as a block. */
+static int cetrafs_xattr_cow_take_copy(struct buffer_head *bh, void *ctx)
+{
+    cetrafs_bh_read_lock(bh);
+    memcpy(ctx, bh->b_data, CETRAFS_BLOCK_SIZE);
+    cetrafs_bh_read_unlock(bh);
+    if (unlikely(READ_ONCE(cetrafs_xattr_cow_tear_once)) && xchg(&cetrafs_xattr_cow_tear_once, false))
+        ((u8 *) ctx)[offsetof(cetrafs_xattr_entry_t, value)] ^= 0xff; /* TEST ONLY: see the parameter */
+    if (!READ_ONCE(cetrafs_xattr_cow_copy_unchecked) && !cetrafs_blk_image_valid(ctx, CETRAFS_XATTR_TAIL_MAGIC))
+        return CETRAFS_SR_TORN;
+    return 0;
+}
+
 static int cetrafs_xattr_read_block(struct inode *inode, void **out)
 {
     struct super_block *sb = inode->i_sb;
@@ -883,18 +909,19 @@ static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const
         u64 lba = 0;
         bool no_copy_block = false;
 
-        bh = cetrafs_blk_tail_bread(sb, inode->i_ino, cetrafs_inode_get_generation(inode), cetrafs_le64(raw.xattr_block), CETRAFS_XATTR_TAIL_MAGIC, "xattr");
-        if (!bh)
-            return -EIO;
         img = kmalloc(CETRAFS_BLOCK_SIZE, GFP_NOFS);
-        if (img) {
-            cetrafs_bh_read_lock(bh);
-            memcpy(img, bh->b_data, CETRAFS_BLOCK_SIZE);
-            cetrafs_bh_read_unlock(bh);
-        }
-        brelse(bh);
         if (!img)
             return -ENOMEM;
+        /* The copy is what gets edited and restamped, so the copy is what
+         * is checked: a stamp over a torn copy would make it valid for
+         * good (N-128). */
+        ret = cetrafs_blk_tail_read_copy(sb, inode->i_ino, cetrafs_inode_get_generation(inode),
+                                         cetrafs_le64(raw.xattr_block), CETRAFS_XATTR_TAIL_MAGIC, "xattr", NULL,
+                                         cetrafs_xattr_cow_take_copy, img);
+        if (ret) {
+            kfree(img);
+            return ret == -EAGAIN ? -EIO : ret;
+        }
 
         ret = cetrafs_xattr_edit(img, name, value, size, flags, &any_left);
         if (!ret)
