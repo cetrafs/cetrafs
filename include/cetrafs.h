@@ -1050,12 +1050,15 @@ typedef struct {
 #define CETRAFS_BG_FLAG_DISCARDED 0x0001u
 
 /*
- * DISCARD_PENDING (format 0x000A): the group's hand-back discard failed
- * with an UNKNOWN outcome -- a timeout, a path failure -- so the UNMAP may
+ * DISCARD_PENDING (format 0x000A): the group's hand-back discard may
+ * have an UNKNOWN outcome -- a timeout, a path failure -- so the UNMAP may
  * still execute, and anything written to the group meanwhile may be
- * destroyed by it. Set by compare-and-swap, on the device before the
- * release gives up on the group; cleared only by the release that hands
- * it back after a later discard of it has a KNOWN outcome. While it is
+ * destroyed by it. Set by compare-and-swap, on the device BEFORE the
+ * hand-back's UNMAP is sent (audit B-21), and kept if that discard's
+ * outcome is unknown. Cleared by the release swap that hands the group
+ * back after a discard of it has a KNOWN outcome (or the operator waived
+ * it, release_discards=now), or taken off again when the hand-back sent
+ * nothing (over its budget; cetrafs_bg_release_one()). While it is
  * set the group belongs to its Zone Group, is empty, and is allocated
  * from by nobody: not by its owner, not by a node that takes the Zone
  * Group over, not after a remount. Whoever owns it re-issues the
