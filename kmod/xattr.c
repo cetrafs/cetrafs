@@ -1100,16 +1100,14 @@ cetrafs_test_param(xattr_nested_wait, cetrafs_xattr_nested_wait, bool, 0644);
 MODULE_PARM_DESC(xattr_nested_wait, "TEST ONLY: a xattr set nested in a setattr waits on the namespace lock it holds");
 
 /*
- * Xattr mutation used to take NO cross-node
- * synchronization at all -- not dir.c's namespace cluster mutex (this
- * file never called it) and not lock.c's exclusive file lock either
- * (the VFS never calls .open for setxattr, so that lock can't cover
- * it). Two nodes setting xattrs on the same inode concurrently raced
- * each other on the lazily-allocated xattr_block pointer in the raw
- * inode (both allocate, one block leaks and one set of attributes
- * silently vanishes) and on the xattr entry-array block's own RMW.
- * Bracketed in the same per-inode namespace lock (nslock.c) every
- * dirent mutation already uses -- an xattr set is namespace-shaped
+ * lock.c's exclusive file lock cannot cover an xattr set (the VFS never
+ * calls .open for setxattr), and without cross-node exclusion two nodes
+ * setting xattrs on the same inode race on the lazily-allocated
+ * xattr_block pointer in the raw inode (both allocate, one block leaks
+ * and one set of attributes silently vanishes) and on the xattr
+ * entry-array block's own RMW. So the set is bracketed in the same
+ * per-inode namespace lock (nslock.c) every dirent mutation uses -- an
+ * xattr set is namespace-shaped
  * metadata mutation (rare, whole-op, cross-node contended), exactly what
  * that lock exists for; here it is held on the inode itself, which is
  * both the record carrying the xattr_block pointer and the object whose

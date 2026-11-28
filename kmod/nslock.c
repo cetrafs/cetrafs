@@ -2,15 +2,9 @@
 /*
  * nslock.c -- the per-inode namespace lock.
  *
- * Replaces the device-wide cluster mutex that used to bracket every
- * namespace mutation. That mutex was correct but maximally coarse: one
- * node creating a file in directory A blocked another node renaming
- * something in unrelated directory B, for the duration -- and on real
- * hardware each acquire/release pair cost two SCSI round trips (~95 ms
- * measured). This lock is instead taken on the single inode whose
- * record/dirents the operation actually mutates, so unrelated operations
- * never contend at all, and it is taken by one atomic compare-and-swap
- * of that inode's own CAS sector.
+ * Taken on the inodes whose records/dirents an operation actually
+ * mutates, so unrelated operations never contend, and taken by one
+ * atomic compare-and-swap of each inode's own CAS sector.
  *
  * Scope rule (who gets locked):
  *   create/mkdir/symlink/link/unlink/rmdir -> the PARENT DIRECTORY

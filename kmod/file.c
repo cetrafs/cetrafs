@@ -10442,13 +10442,12 @@ static int cetrafs_setattr_locked(struct mnt_idmap *idmap, struct dentry *dentry
     return sync_inode_metadata(inode, 1);
 }
 
-/* bracketed in the same namespace cluster mutex every dirent
- * mutation and xattr set uses -- setattr is a whole-record metadata
+/* Bracketed in the per-inode namespace lock (nslock.c) every dirent
+ * mutation and xattr set uses: setattr is a whole-record metadata
  * mutation any node may issue on any file at any time (it never goes
- * through .open), and previously ran with no cross-node serialization at
- * all: its read-decide-write of the record raced every ns-mutexed
- * operation on the same record. Same wrapper shape as dir.c's
- * *_locked() workers. */
+ * through .open), and its read-decide-write of the record must not race
+ * the other namespace-locked operations on the same record. Same wrapper
+ * shape as dir.c's *_locked() workers. */
 int cetrafs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr)
 {
     struct inode *set[] = {d_inode(dentry)}; /* the file's own record is what changes */

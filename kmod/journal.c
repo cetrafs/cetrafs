@@ -390,7 +390,7 @@ int cetrafs_journal_fence_park(struct super_block *sb, u32 node_id)
     return 0;
 }
 
-/* --- replay claim (replaces the cluster mutex) -------
+/* --- replay claim -------
  *
  * One compare-and-swap on the area's own flag block decides who replays
  * it. See cetrafs_node_journal_hdr_t.replay_owner for why exclusion is

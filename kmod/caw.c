@@ -6,8 +6,7 @@
  * Every contested claim in the filesystem goes through it -- node
  * registration, Zone Group ownership, the namespace and file locks, the
  * inode bitmap, the pending-free queues: one fused compare-and-swap on
- * one record (cetrafs_cas_record() and friends, below). It replaced the
- * device-wide SCSI PR mutex the cluster was first built on. A device
+ * one record (cetrafs_cas_record() and friends, below). A device
  * without CAW is mounted by one node only (fs.c's mount gate), and its
  * CAS falls back to a node-local mutex (cetrafs_cas_nocaw()).
  *
@@ -1004,9 +1003,8 @@ int cetrafs_caw(struct block_device *bdev, u64 lba, unsigned int nblocks, const 
  * The bridge between the raw CAW primitive above and the filesystem's
  * on-disk records: read the record's CAS region fresh, let the caller
  * mutate a copy, atomically swap it in, and retry the whole cycle if
- * another node changed the region first. It replaced the old "take the
- * device-wide PR mutex, read-decide-write, release" shape of every claim
- * -- same correctness, no device-wide serialization, one round trip.
+ * another node changed the region first: one round trip, and nothing
+ * serialised device-wide.
  *
  * The CAS region is the FIRST LOGICAL BLOCK of the given filesystem
  * block: 512 bytes on a 512-logical device (the hot sector --
@@ -1015,10 +1013,10 @@ int cetrafs_caw(struct block_device *bdev, u64 lba, unsigned int nblocks, const 
  * covering it, which is what makes it self-validating and swappable on
  * its own.
  *
- * On a device with no atomic CAW, this degrades to exactly the old
- * behavior -- cluster mutex around a fresh read-modify-write -- so a
- * caller can be migrated to this helper unconditionally and still work
- * on PR-only hardware (and on the loop-device test harness).
+ * On a device with no atomic CAW it is a fresh read-modify-write under
+ * the node-local cas_mutex (cetrafs_cas_nocaw()). The mount gate admits
+ * one node to such a device, so callers use this helper unconditionally
+ * there too (the loop-device test harness included).
  */
 #define CETRAFS_CAS_RETRIES 16
 
@@ -1679,16 +1677,11 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
          * "nlink=1 but 2 directory entries name it". Two unrelated files
          * sharing one inode record is as bad as it sounds.
          *
-         * The device-wide SCSI PR mutex this replaced happened to cover
-         * it: PR exclusion was same-node as well as cross-node (cm_excl).
-         * Removing PR removed that half too, and nothing replaced it --
-         * the comment on cetrafs_cas_stress() reasoned that every caller
-         * was already serialised by some higher lock, which held for
-         * lock.c and nslock.c but not for the inode bitmap, the ZG
+         * Nothing above this path serialises its callers: a higher lock
+         * covers lock.c and nslock.c, but not the inode bitmap, the ZG
          * record, the pending-free queue or the journal replay claim.
          *
-         * So: one node-local mutex across read-decide-write, restoring
-         * exactly the same-node exclusion PR used to provide. It is a
+         * So: one node-local mutex across read-decide-write. It is a
          * leaf (no CAS mutator takes any lock), and it never runs on
          * CAW-capable hardware, where the device does this for us and
          * serialising would throw away the whole point.

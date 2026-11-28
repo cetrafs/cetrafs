@@ -421,8 +421,7 @@ static int cetrafs_node_reattach_mutate(void *image, unsigned int len, void *pri
 
 /* --- the fence lease --------------------------------
  *
- * Replaces SCSI PR registration as the signal "a peer has declared me
- * dead". Any node that reclaims something from a stale peer bumps that
+ * The signal "a peer has declared me dead". Any node that reclaims something from a stale peer bumps that
  * peer's fence_epoch; the peer notices on its next heartbeat tick and
  * fences itself. See cetrafs_node_entry_t.fence_epoch.
  */
@@ -1489,8 +1488,8 @@ int cetrafs_node_register(struct super_block *sb,
      * and re-invokes the mutator, which now sees a taken row and says so
      * -- so a lost race is detected by construction rather than by a
      * verify-read that could itself be stale. On hardware without atomic
-     * CAW this degrades inside cetrafs_cas_record() to exactly the old
-     * behavior (cluster mutex around a fresh read-modify-write).
+     * CAW, cetrafs_cas_record() does a fresh read-modify-write under the
+     * node-local cas_mutex.
      *
      * Pass 3 (only when no row is FREE) takes over a row whose machine
      * left cleanly -- see cetrafs_node_claim_mutate(). Every new machine

@@ -2,10 +2,9 @@
 /*
  * heartbeat.c -- periodic heartbeat renewal + stale ZG reclaim.
  *
- * Phase 9's node heartbeat and phase 12's open-file lock are each only
- * ever written once (at claim time), with nothing refreshing or
- * re-checking them afterward -- so a node that crashes while holding a
- * ZG or a file lock strands it permanently. This file adds the missing
+ * A node's registry row and the claims it holds are written at claim
+ * time; without a periodic side, a node that crashes while holding a ZG
+ * or a file lock would strand it permanently. This file is that
  * periodic side: a self-rearming delayed_work, started in fs.c's
  * fill_super() and stopped synchronously in super_ops.c's put_super()
  * (via cetrafs_free_sb_info(), before the backing device is touched),
@@ -309,11 +308,7 @@ static void cetrafs_heartbeat_tick(struct work_struct *work)
     /* The registry lease: any peer that reclaimed
      * something of ours after deciding we were stale bumped our row's
      * fence_epoch. Checked BEFORE renewing: renewing would re-assert a
-     * liveness we are no longer entitled to, and fight the reclaim.
-     *
-     * This replaced watching our own SCSI PR registration:
-     * that worked only because the dead-holder recovery removed a
-     * stale-looking node's registration, and it went away with PR. */
+     * liveness we are no longer entitled to, and fight the reclaim. */
     if (!cetrafs_fence_skip_precheck) {
         bool fenced = false;
         int fret = cetrafs_node_self_fence_check(sb, my_node_id, &fenced);

@@ -61,8 +61,7 @@
  * to zeroing it -- CRC32C's running state still advances on a zero byte,
  * it just advances differently than on the field's real value. Omitting
  * the explicit zero bytes produced a checksum that could never match
- * mkfs's, surfacing as every ZG read failing -EUCLEAN (caught during
- * phase 10's own testing).
+ * mkfs's, surfacing as every ZG read failing -EUCLEAN.
  */
 static u32 cetrafs_zg_crc_half(const void *blk, size_t half_off, size_t half_len, size_t csum_off)
 {
@@ -250,7 +249,7 @@ static int __cetrafs_read_zg(struct super_block *sb, u32 zg_id, cetrafs_zone_gro
         return -EUCLEAN;
 
     /* Checksum-mismatch retries: ZG records are written
-     * synced under the cluster mutex (claims/releases) or by their owner
+     * by compare-and-swap (claims/releases) or by their owner
      * (counter rollups), but READERS of them -- claim-eligibility scans,
      * procfs, cetrafs_zg_get_info() -- are deliberately lockless, so a
      * reader can observe a peer's in-flight 4 KiB record write torn. A
@@ -967,9 +966,8 @@ loff_t cetrafs_max_file_size_for(u64 data_blocks)
  * gone stale does *not* count here -- there's no live owner to unsafely
  * coexist with, and treating it as one would mean a no-CAW device could
  * never recover a ZG abandoned by a crashed peer without physically
- * re-partitioning the device, permanently defeating phase 13's whole
- * point for exactly the devices that need its reclaim path most (the
- * ones with no PR mutex to fall back on). A stale claim here is instead
+ * re-partitioning the device, permanently defeating the reclaim path
+ * on exactly the devices that need it most. A stale claim here is instead
  * left for cetrafs_zg_claim_unowned() (below) to actually reclaim, right
  * after this gate passes.
  */
@@ -1346,13 +1344,11 @@ static int __cetrafs_zg_try_claim_one(struct super_block *sb,
     if (!zg)
         return -ENOMEM;
 
-    /* No PR mutex around any of this any more: the claim
-     * below is a single atomic compare-and-swap of the ZG's hot sector,
-     * which supplies its own cross-node atomicity. The reads and the
-     * staleness verdict leading up to it are advisory -- a wrong guess
-     * simply makes the swap fail, never corrupt. On no-CAW hardware
-     * cetrafs_cas_record() takes the cluster mutex internally for
-     * exactly the old critical section. */
+    /* The claim below is a single atomic compare-and-swap of the ZG's
+     * hot sector, which supplies its own cross-node atomicity. The reads
+     * and the staleness verdict leading up to it are advisory -- a wrong
+     * guess simply makes the swap fail, never corrupt. On no-CAW hardware
+     * cetrafs_cas_record() takes the node-local cas_mutex. */
 
     ret = cetrafs_read_zg(sb, zg_id, zg);
     if (ret)
@@ -1454,8 +1450,8 @@ static int __cetrafs_zg_try_claim_one(struct super_block *sb,
          * crashed in the middle of, possibly of a metadata block in this
          * very ZG's data region (or a completed held-back batch not yet
          * retired, which the replay judge skips or refuses) -- repair that
-         * first, while we already hold the cluster mutex that serializes
-         * every replayer. Idempotent and one-shot (the area's own flag
+         * first (the replay claims the area itself, which serializes
+         * every replayer). Idempotent and one-shot (the area's own flag
          * goes clean after the first successful replay), so reclaiming
          * several of its ZGs in a row only ever pays for this once. */
         /* Revoke the stale owner's lease first: from here on we are
@@ -1470,8 +1466,8 @@ static int __cetrafs_zg_try_claim_one(struct super_block *sb,
             goto out_unlock;
         cetrafs_zg_settle_test_stall(sb); /* one-shot: the settle outside the mutex took it */
 
-        /* We hold no cluster mutex here any more -- replay claims the
-         * area itself, which is what serializes concurrent replayers. */
+        /* The replay claims the area itself, which is what serializes
+         * concurrent replayers. */
         wait = may_wait || READ_ONCE(cetrafs_zg_claim_always_waits); /* test-only; see the parameter */
         /* Replayed outside the mutex by this very claim a moment ago
          * (cetrafs_zg_settle_owner()): a second whole pass, under the
@@ -2232,13 +2228,11 @@ static int cetrafs_zg_try_release_one(struct super_block *sb, u32 zg_id, u32 my_
     if (!zg)
         return -ENOMEM;
 
-    /* No PR mutex around any of this any more: the claim
-     * below is a single atomic compare-and-swap of the ZG's hot sector,
-     * which supplies its own cross-node atomicity. The reads and the
-     * staleness verdict leading up to it are advisory -- a wrong guess
-     * simply makes the swap fail, never corrupt. On no-CAW hardware
-     * cetrafs_cas_record() takes the cluster mutex internally for
-     * exactly the old critical section. */
+    /* The claim below is a single atomic compare-and-swap of the ZG's
+     * hot sector, which supplies its own cross-node atomicity. The reads
+     * and the staleness verdict leading up to it are advisory -- a wrong
+     * guess simply makes the swap fail, never corrupt. On no-CAW hardware
+     * cetrafs_cas_record() takes the node-local cas_mutex. */
 
     ret = cetrafs_read_zg(sb, zg_id, zg);
     if (ret)
@@ -2646,10 +2640,10 @@ int cetrafs_zg_release_all_rdonly(struct super_block *sb, u32 my_node_id)
  * see alloc.c for the full analysis). Instead the freeing node appends
  * a {lba, count} entry to the owning ZG's small on-disk queue
  * (sb.pending_free_start, CETRAFS_PENDING_FREE_BLOCKS_PER_ZG blocks per
- * ZG, zero-filled by mkfs) under the cluster mutex, and the owner
+ * ZG, zero-filled by mkfs) by compare-and-swap, and the owner
  * applies it to its own bitmaps -- at mount, at claim, and on every
- * heartbeat tick. The queue block itself is only ever RMW'd under the
- * cluster mutex (appenders and the draining owner alike), so it has no
+ * heartbeat tick. The queue block itself is only ever changed by
+ * compare-and-swap (appenders and the draining owner alike), so it has no
  * concurrent-writer problem of its own; reads of it are always uncached
  * for the same reason as every other cross-node-shared structure.
  *

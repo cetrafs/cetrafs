@@ -107,16 +107,14 @@ const struct file_operations cetrafs_dir_ops = {
  * wrapper that brackets it in nslock.c's per-inode namespace lock, held
  * on exactly the inodes that operation mutates.
  *
- * The per-inode namespace lock replaced the device-wide PR mutex this used
- * to use (cetrafs_ns_lock(), deleted) with that scoped lock: two nodes working
- * in two different directories no longer serialize against each other at
- * all, and an acquire is one atomic CAW instead of a SCSI
- * reserve/release pair.
+ * Scoped to the inodes an operation mutates, two nodes working in two
+ * different directories never serialize against each other, and an
+ * acquire is one atomic CAW.
  */
 
 /* --- Dirent-block tail checksum (v0x0007) -----------------
  *
- * Lookups/readdir deliberately take no cluster mutex, so a reader can
+ * Lookups/readdir deliberately take no namespace lock, so a reader can
  * observe a peer's in-flight dirent-block write torn -- and a torn
  * dirent block used to mis-parse silently (dirents had no integrity
  * check at all). Every dirent block now carries a {magic, crc} tail in

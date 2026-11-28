@@ -457,8 +457,7 @@ struct cetrafs_sb_info {
     /* This node's Node Registry row's fence_epoch as it stood when we
      * registered. The heartbeat compares the live value against this
      * every tick: a difference means a peer declared us dead and took
-     * something of ours, so we must fence (this is the replacement for the
-     * old SCSI PR registration lease). */
+     * something of ours, so we must fence. */
     u64 fence_epoch;
     u32 incarnation; /* this mount's, as stamped in the row (cetrafs_sb_incarnation()) */
 
@@ -572,9 +571,8 @@ struct cetrafs_sb_info {
      * write, and two local threads racing it both blind-write the whole
      * region -- last writer wins and the other update vanishes. That is
      * not theoretical: it put two files on one inode number (see
-     * caw.c's no-CAW branch for the measurements). The SCSI PR mutex
-     * this path used to take covered same-node exclusion as well as
-     * cross-node; this restores that half. */
+     * caw.c's no-CAW branch for the measurements). This mutex is the
+     * same-node exclusion the device's swap would otherwise give. */
     struct mutex cas_mutex;
 
     /* Self-fence latch: set once -- never
@@ -3692,10 +3690,7 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
                  * write the same records under incompatible exclusion.
                  *
                  * "Could not determine" is a reason to stop, not a
-                 * reason to assume the weaker model. (The old code
-                 * warned and carried on, with a message that still
-                 * claimed coordination fell back to the PR mutex --
-                 * deleted in v0x000E.) */
+                 * reason to assume the weaker model. */
                 pr_err(
                     "CAW discovery failed (%d) -- refusing the mount rather than "
                     "silently assuming this device has no atomic CAW\n",
@@ -4800,19 +4795,13 @@ bool cetrafs_free_sb_info(struct super_block *sb)
      * for it (audit 2026-11-15 BM-52). */
     WRITE_ONCE(sbi->proc_closing, true);
     cetrafs_proc_mount_exit(sbi->proc_mount);
-    /* Stop the heartbeat *before* doing any of our own final flush work
-     * below, not after: heartbeat.c's periodic tick calls zonegroup.c's
-     * cetrafs_zg_claim_unowned() every CETRAFS_HEARTBEAT_INTERVAL_SECS,
-     * which takes the same cluster mutex the journal/BG flush below also
-     * needs. With heartbeat_stop() running last (the old order), a real
-     * two-node unmount showed ticks still firing -- and taking the
-     * mutex -- for 40+ seconds *after* put_super() had already started,
-     * because the flush below kept contending with the next tick's own
-     * claim scan for the same mutex, over and over. cancel_delayed_
-     * work_sync() guarantees no further tick can run once this returns,
-     * so moving it first makes the flush below run uncontended. */
-    /* Drain background defrag FIRST: its worker uses the journal, the
-     * cluster mutex, and this node's registration -- all torn down
+    /* Stop the heartbeat *before* our own final flush work below, not
+     * after: each tick runs claim scans, renewals and reclaims
+     * (heartbeat.c), and cancel_delayed_work_sync() guarantees no further
+     * tick runs once this returns -- so none contends with the flush below
+     * or uses what it tears down. */
+    /* Drain background defrag FIRST: its worker uses the journal, CAS
+     * claims and this node's registration -- all torn down
      * below. destroy_workqueue() inside flushes queued+running work;
      * the draining flag makes an in-flight incremental move stop at its
      * next chunk boundary rather than stalling the unmount. */

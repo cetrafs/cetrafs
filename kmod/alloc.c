@@ -536,14 +536,7 @@ static long cetrafs_bitmap_count_free(struct super_block *sb, u64 bmap_lba, u64 
     return err < 0 ? err : (long) free;
 }
 
-/* The global inode bitmap used to be bracketed by the device-wide
- * cluster mutex here (it is the one allocator every node shares, unlike
- * the per-node-partitioned ZGs and their data bitmaps). A compare-and-swap
- * replaced that with the lock-free path below, so the
- * mutex helpers and the bitmap-wide invalidate they needed are gone --
- * a CAS reads each region fresh on its own and re-reads on contention.
- *
- * The per-BG DATA bitmaps deliberately keep the plain cached path: only
+/* The per-BG DATA bitmaps deliberately keep the plain cached path: only
  * a BG's owning node ever writes one, so
  * they are single-writer and need no atomic swap -- just the node-local
  * alloc mutex against this node's own threads.
@@ -552,11 +545,11 @@ static long cetrafs_bitmap_count_free(struct super_block *sb, u64 bmap_lba, u64 
 /* ---- global inode bitmap: lock-free allocation via CAS -------------
  *
  * The global inode bitmap is the one allocator every node shares (ZGs
- * and their data bitmaps are partitioned per-node by design), so it used
- * to be bracketed by the device-wide cluster mutex on every create and
- * every delete -- the single most contended claim in the filesystem.
- * A compare-and-swap of the 512-byte bitmap region holding the bit
- * replaces that.
+ * and their data bitmaps are partitioned per-node by design), so every
+ * create and every delete claims in it -- the most contended claim in the
+ * filesystem. Each is one compare-and-swap of the 512-byte bitmap region
+ * holding the bit, which reads the region fresh and re-reads on
+ * contention.
  *
  * The mutator searches for a free bit in the image it is handed rather
  * than being told which bit to take: when a peer wins the region and the
@@ -3469,28 +3462,6 @@ static int cetrafs_bitmap_test_bit(struct super_block *sb, u64 bmap_lba, u64 nbl
 }
 
 /*
- * Release a contiguous extent of data blocks back to its owning BG's data
- * bitmap -- which BG that is gets resolved from the LBA itself
- * (cetrafs_bg_id_for_lba()) rather than taken on faith from the caller.
- * An extent never crosses a BG (allocation is strictly per-BG), so one
- * resolution covers the whole range; a range that would cross is a
- * caller bug and is rejected loudly.
- *
- * Delegated frees: a node must NEVER touch the bitmap/counters
- * of a BG whose owning ZG belongs to a different node. Freeing is the
- * path that used to violate the "only the owner writes a BG's state"
- * model -- any node can unlink a file whose blocks live in someone
- * else's ZG, and the resulting unsynchronized cross-node RMW of the
- * bitmap block could silently revert the owner's concurrent allocations
- * (double-allocating those blocks to a second file later: hard, silent
- * corruption). So: blocks in a ZG this node owns (or any ZG, on a volume
- * with no cluster mutex -- the mount gate already guarantees single-node
- * there) are freed directly; blocks in anyone else's (or an unowned) ZG
- * are instead appended to that ZG's on-disk pending-free queue
- * (zonegroup.c, under the cluster mutex), for its owner to apply to its
- * own bitmaps on its next heartbeat tick / at claim time.
- */
-/*
  * Is inode number 'ino' (1-based) currently ALLOCATED in the global inode
  * bitmap? The scrub needs this because cetrafs_free_inode() clears only the
  * bitmap bit and leaves the stale record (extents and all) in place -- so a
@@ -4004,6 +3975,28 @@ static int cetrafs_free_batch_add(struct super_block *sb,
     return ret;
 }
 
+/*
+ * Release a contiguous extent of data blocks back to its owning BG's data
+ * bitmap -- which BG that is gets resolved from the LBA itself
+ * (cetrafs_bg_id_for_lba()) rather than taken on faith from the caller.
+ * An extent never crosses a BG (allocation is strictly per-BG), so one
+ * resolution covers the whole range; a range that would cross is a
+ * caller bug and is rejected loudly.
+ *
+ * Delegated frees: a node must NEVER touch the bitmap/counters
+ * of a BG whose owning ZG belongs to a different node. Freeing is the
+ * path that used to violate the "only the owner writes a BG's state"
+ * model -- any node can unlink a file whose blocks live in someone
+ * else's ZG, and the resulting unsynchronized cross-node RMW of the
+ * bitmap block could silently revert the owner's concurrent allocations
+ * (double-allocating those blocks to a second file later: hard, silent
+ * corruption). So: blocks in a ZG this node owns (or any ZG, on a device
+ * with no CAW -- the mount gate already guarantees single-node there)
+ * are freed directly; blocks in anyone else's (or an unowned) ZG are
+ * instead appended to that ZG's on-disk pending-free queue (zonegroup.c,
+ * by compare-and-swap), for its owner to apply to its
+ * own bitmaps on its next heartbeat tick / at claim time.
+ */
 static int __cetrafs_free_data_extent(struct super_block *sb,
                                       u64 lba,
                                       u32 count,

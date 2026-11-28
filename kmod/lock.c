@@ -2519,9 +2519,7 @@ void cetrafs_pending_drop_all(struct inode *inode)
  * The whole-file lock lives in three fields of the inode record, and the
  * record sits alone in the first sector of its own block (v0x0007/9), so
  * taking or releasing the lock is one CAS of that sector.
- * This replaces "take the PR mutex, read, decide, write, read back to
- * see whether the write stuck" -- the swap itself now carries the
- * decision: it only lands if the record is still byte-for-byte what the
+ * The swap itself carries the decision: it only lands if the record is still byte-for-byte what the
  * decision was made against, so a lost race cannot be mistaken for a
  * win. (That silent double-claim is the exact bug this file's
  * header describes; CAS makes it unrepresentable rather than merely
@@ -3511,12 +3509,9 @@ int cetrafs_lock_open(struct inode *inode, struct file *file)
             return ret;
     }
 
-    /* No PR mutex here any more: the claim below is a single
-     * atomic compare-and-swap, which supplies its own atomicity against
-     * every other node. On hardware without CAW, cetrafs_cas_record()
-     * takes the cluster mutex internally for exactly the old critical
-     * section -- so this path is unchanged there, just no longer
-     * hand-rolled here. */
+    /* The claim below is a single atomic compare-and-swap, which
+     * supplies its own atomicity against every other node; on hardware
+     * without CAW, cetrafs_cas_record() takes the node-local cas_mutex. */
 
     /* The one read in this function that must see a peer's current
      * claim, not whatever this node happened to cache earlier (e.g. a
@@ -3729,7 +3724,7 @@ reread:
          * exclusive lock protected), that must be repaired before anyone
          * reads or builds on those blocks. One-shot (the dead node's
          * flag goes clean on the first successful replay). */
-        /* We hold no cluster mutex here (the claim is a CAS), so the
+        /* Nothing is held here (the claim is a CAS), so the
          * fence and replay below take their own claim -- which is also
          * what serializes concurrent replayers of the same dead node. */
         /* ...unless this is a read-only mount, where both halves of
@@ -8591,10 +8586,9 @@ static int cetrafs_foreign_claim_from_raw(struct super_block *sb,
 
         /* Treating a stale holder's claim as "no live claim" lets the
          * caller (dir.c's unlink/rename-replace) go on to free this
-         * file's blocks -- so first replay the dead holder's journal
-         *, repairing anything it was mid-writing before
-         * those blocks are freed/reused. Callers run inside dir.c's
-         * ns-locked workers, so the cluster mutex is already held. */
+         * file's blocks -- so first replay the dead holder's journal,
+         * repairing anything it was mid-writing before those blocks are
+         * freed/reused. Callers run inside dir.c's ns-locked workers. */
         if (stale) {
             ret = cetrafs_node_fence_peer(sb, cetrafs_le32(raw.lock_owner_node), "a file lock");
             if (ret == -EBUSY)

@@ -19,7 +19,7 @@
  *  - ext4-style extent tree (header + leaves/index, depth 0-3).
  *  - Cross-node mutual exclusion is atomic COMPARE AND WRITE (caw.c); a
  *    device without it can only be mounted single-node (the mount gate
- *    enforces that). The earlier SCSI PR backend was removed.
+ *    enforces that).
  *
  * ENDIANNESS: the on-disk format is little-endian and PORTABLE across
  * host byte order. Every multi-byte field is __le16/__le32/__le64 and
@@ -303,7 +303,7 @@ typedef struct {
      * counters itself (an unsynchronized cross-node read-modify-write of
      * those blocks is exactly how blocks get double-allocated) -- it
      * appends a cetrafs_pending_free_t entry to the owning ZG's queue
-     * here instead, under the cluster mutex, and the ZG's owner applies
+     * here instead, by compare-and-swap, and the ZG's owner applies
      * it to its own bitmaps on its next heartbeat tick / at claim time.
      * Region: zone_group_count contiguous slices of
      * pending_free_blocks_per_zg blocks each, zero-filled by mkfs. */
@@ -566,7 +566,7 @@ static inline int cetrafs_pf_slot_is_entry(u64 slot)
 /* Per-node journal flag block -- the first block of each node's journal
  * slice (see cetrafs_superblock_t.node_journal_start above). The single
  * writer is the node itself (or, once that node is STALE, whichever peer
- * replays its journal under the cluster mutex). A fresh zero-filled
+ * claims its replay, see replay_owner below). A fresh zero-filled
  * block (magic == 0) reads as CLEAN -- correct for a fresh mkfs, and
  * safe afterward because the write path durably flips this to DIRTY
  * *before* committing its first journal entry of a session, so entries
@@ -581,10 +581,9 @@ typedef struct {
                    * is damage and reads DIRTY (audit BL-40) */
 
     /* Which node is replaying this area right now, or
-     * CETRAFS_NODE_ID_NONE. Replaying a dead node's journal used to be
-     * serialized by the device-wide cluster mutex; this field replaces
-     * it with a compare-and-swap claim on this very block, so no mutex
-     * is involved at all.
+     * CETRAFS_NODE_ID_NONE. Replaying a dead node's journal is claimed
+     * by a compare-and-swap of this field on this very block; no mutex
+     * is involved.
      *
      * Concurrent replay is not in itself harmful -- two nodes copying
      * the same payload over the same target produce the same bytes --
@@ -1162,8 +1161,7 @@ typedef struct {
 
     /* Bumped by any node that reclaims something from THIS node after
      * deciding it is stale -- its Zone Groups, a file lock, a namespace
-     * lock, its journal area. This is the lease that replaces SCSI PR
-     * registration.
+     * lock, its journal area. This is the fence lease.
      *
      * A node caches this value when it registers and re-reads its own
      * row every heartbeat tick: if the epoch has moved, somebody has
@@ -1914,7 +1912,7 @@ typedef struct {
 } CETRA_PACKED cetrafs_dirent_t;
 
 /* Dirent-block tail checksum (v0x0007): lookups/readdir
- * deliberately take no cluster mutex, so a reader can observe a peer's
+ * deliberately take no namespace lock, so a reader can observe a peer's
  * in-flight dirent-block write torn (a 4 KiB write is not atomic against
  * a concurrent read on a real transport). Without a checksum a torn read
  * mis-parses silently; with one, the reader detects it and simply
