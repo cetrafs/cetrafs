@@ -2458,8 +2458,8 @@ void cetrafs_bh_abort_update(struct buffer_head *bh)
      *
      * This matters for a buffer claimed by cetrafs_getblk_overwrite():
      * that one was never read, so its contents are whatever memory the
-     * buffer came with, and begin_update has already declared them
-     * uptodate. Leaving that behind would let the next CACHED read hand
+     * buffer came with, and cetrafs_bh_begin_update_was_uptodate() has
+     * already declared them uptodate. Leaving that behind would let the next CACHED read hand
      * out uninitialised memory as the block's real image. For a buffer
      * that really was read the clear is merely a wasted re-read on the
      * next access, and these are rare error paths. */
@@ -2479,11 +2479,12 @@ void cetrafs_bh_abort_update(struct buffer_head *bh)
  * journaled block (payload, header, consume).
  *
  * sb_getblk() allocates the buffer without reading it, and
- * cetrafs_bh_begin_update() marks it uptodate -- honest only because the
- * caller overwrites every byte before cetrafs_bh_end_update(sb, ) publishes
- * it. Returns the buffer LOCKED: exactly one of cetrafs_bh_end_update(sb, )
- * / cetrafs_bh_abort_update() must follow on every path, as for
- * begin_update itself.
+ * cetrafs_bh_begin_update_was_uptodate() locks it and marks it uptodate
+ * without the re-read cetrafs_bh_begin_update() would do for a cleared
+ * buffer -- honest only because the caller overwrites every byte before
+ * cetrafs_bh_end_update(sb, ) publishes it. Returns the buffer LOCKED:
+ * exactly one of cetrafs_bh_end_update(sb, ) / cetrafs_bh_abort_update()
+ * must follow on every path, as for begin_update itself.
  *
  * ONLY for a complete overwrite. A partial update must read the block
  * first, or it publishes uninitialised memory as the untouched bytes.
