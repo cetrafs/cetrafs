@@ -65,16 +65,6 @@ struct cetrafs_deferred {
     bool orphan;
 };
 
-/*
- * End an update by deferring the block instead of dirtying it. The
- * buffer must be locked in an update (cetrafs_bh_begin_update_crc()),
- * and prev_crc is what that returned: the image before THIS update,
- * which is the device's image the first time the block is deferred.
- *
- * 0: deferred, and the buffer is unlocked. Nonzero: nothing was done and
- * the buffer is STILL LOCKED -- the caller writes it now instead, through
- * cetrafs_journal_write_block() with the same prev_crc.
- */
 /* Blocks handed to the orphan list by an eviction, and orphans an edit
  * brought back to their inode's list (procfs). */
 static atomic64_t cetrafs_deferred_orphaned = ATOMIC64_INIT(0);
@@ -137,6 +127,16 @@ static bool cetrafs_leaf_defer_off;
 cetrafs_test_param(leaf_defer_off, cetrafs_leaf_defer_off, bool, 0644);
 MODULE_PARM_DESC(leaf_defer_off, "TEST ONLY: write tree-block edits through the journal at update time instead of deferring them");
 
+/*
+ * End an update by deferring the block instead of dirtying it. The
+ * buffer must be locked in an update (cetrafs_bh_begin_update_crc()),
+ * and prev_crc is what that returned: the image before THIS update,
+ * which is the device's image the first time the block is deferred.
+ *
+ * 0: deferred, and the buffer is unlocked. Nonzero: nothing was done and
+ * the buffer is STILL LOCKED -- the caller writes it now instead, through
+ * cetrafs_journal_write_block() with the same prev_crc.
+ */
 int cetrafs_bh_defer_update(struct inode *inode, struct buffer_head *bh, u32 prev_crc)
 {
     struct xarray *xa = cetrafs_sb_deferred(inode->i_sb);
@@ -281,15 +281,6 @@ void cetrafs_deferred_unlist_locked(struct super_block *sb, struct buffer_head *
     kfree(d);
 }
 
-/*
- * A boundary wrote this block's image, checksum 'written_crc' (buffer
- * LOCKED, as above). If that is still the image in core, the block is
- * done with. If not, an update edited it after the write -- the batch
- * holds no lock against a file that was not in core when it started
- * (cetrafs_deferred_flush_all()) -- and it stays listed, now against
- * the image the device holds, so the next boundary's entry carries a
- * replay guard that matches the device.
- */
 /* Under the buffer lock (listing and settle change together under it):
  * is the block still held back, and against which device image? */
 bool cetrafs_deferred_listed_crc_locked(struct super_block *sb, struct buffer_head *bh, u32 *disk_crc)
@@ -309,6 +300,15 @@ bool cetrafs_deferred_listed_crc_locked(struct super_block *sb, struct buffer_he
     return listed;
 }
 
+/*
+ * A boundary wrote this block's image, checksum 'written_crc' (buffer
+ * LOCKED, as above). If that is still the image in core, the block is
+ * done with. If not, an update edited it after the write -- the batch
+ * holds no lock against a file that was not in core when it started
+ * (cetrafs_deferred_flush_all()) -- and it stays listed, now against
+ * the image the device holds, so the next boundary's entry carries a
+ * replay guard that matches the device.
+ */
 void cetrafs_deferred_settle_locked(struct super_block *sb, struct buffer_head *bh, u32 written_crc)
 {
     struct xarray *xa = cetrafs_sb_deferred(sb);

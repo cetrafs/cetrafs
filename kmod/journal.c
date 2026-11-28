@@ -450,15 +450,8 @@ static int cetrafs_journal_claim_mutate(void *image, unsigned int len, void *pri
     return 0;
 }
 
-/*
- * Replay-claim outcomes, counted for the same reason cas_miscompares is:
- * the losing side of this race returns success and does nothing, so
- * without a counter a run in which two nodes never actually met is
- * indistinguishable from one in which the loser correctly walked away.
- * A contention test that cannot tell those apart is asserting nothing.
- */
-/* Journal ENTRIES committed. Each costs three device cache flushes and
- * two synchronous writes, so this is the number that says whether a
+/* Journal ENTRIES committed. Each costs two device cache flushes (before
+ * and after its target) and two synchronous writes, so this is the number that says whether a
  * write path is paying for the journal per block. */
 static atomic64_t cetrafs_journal_writes = ATOMIC64_INIT(0);
 
@@ -467,6 +460,13 @@ u64 cetrafs_journal_write_count(void)
     return (u64) atomic64_read(&cetrafs_journal_writes);
 }
 
+/*
+ * Replay-claim outcomes, counted for the same reason cas_miscompares is:
+ * the losing side of this race returns success and does nothing, so
+ * without a counter a run in which two nodes never actually met is
+ * indistinguishable from one in which the loser correctly walked away.
+ * A contention test that cannot tell those apart is asserting nothing.
+ */
 static atomic64_t cetrafs_journal_replays = ATOMIC64_INIT(0);
 static atomic64_t cetrafs_journal_replay_declines = ATOMIC64_INIT(0);
 /* Entries replay REFUSED to apply because the target no longer held the
@@ -903,35 +903,6 @@ int cetrafs_journal_attach_node(struct super_block *sb, u32 node_id)
     return 0;
 }
 
-/*
- * Log 'bh' (its current b_data, exactly one block) as the new post-image
- * of its own block, then mark it dirty, sync it, and consume the journal
- * entry -- the full write-ahead sequence as one call, so no call site
- * can reorder it. On a volume with journaling disabled this degrades to
- * plain mark_buffer_dirty() + sync_dirty_buffer().
- *
- * CONTRACT: 'bh' arrives LOCKED (the caller holds it via
- * cetrafs_bh_begin_update()) and NOT yet dirty, and this function owns
- * ending that update on every path.
- *
- * Both halves are load-bearing, and the previous contract -- "the caller
- * must not have marked the buffer dirty yet" -- was violated by all
- * eleven call sites, every one of which called cetrafs_bh_end_update(sb, )
- * (which marks it dirty) immediately before. That defeats write-ahead
- * logging: a dirty buffer can be flushed by ordinary background
- * writeback at any moment, so the target block could reach the device
- * before the journal entry committed. A crash tearing that early flush
- * leaves a half-written dirent block with no entry to repair it from --
- * precisely what the journal exists to prevent.
- *
- * Holding the buffer LOCK instead closes it completely: writeback takes
- * that lock to flush, so while this function holds it the target
- * physically cannot reach the device, and the entry is guaranteed
- * durable first. It also keeps forced-fresh readers out for the same
- * window, which marking it dirty up front would not (see ioutil.c's
- * comment on why that earlier approach was wrong in the other
- * direction).
- */
 /* Test-only: leave the entry LIVE instead of consuming it, simulating a
  * crash in the window between the target write landing and the consume.
  * Reaching that window by racing a real crash takes many attempts; the
@@ -1336,6 +1307,35 @@ u64 cetrafs_journal_reused_kept_count(void)
     return atomic64_read(&cetrafs_journal_reused_kept);
 }
 
+/*
+ * Log 'bh' (its current b_data, exactly one block) as the new post-image
+ * of its own block, then mark it dirty, sync it, and consume the journal
+ * entry -- the full write-ahead sequence as one call, so no call site
+ * can reorder it. On a volume with journaling disabled this degrades to
+ * plain mark_buffer_dirty() + sync_dirty_buffer().
+ *
+ * CONTRACT: 'bh' arrives LOCKED (the caller holds it via
+ * cetrafs_bh_begin_update()) and NOT yet dirty, and this function owns
+ * ending that update on every path.
+ *
+ * Both halves are load-bearing, and the previous contract -- "the caller
+ * must not have marked the buffer dirty yet" -- was violated by all
+ * eleven call sites, every one of which called cetrafs_bh_end_update(sb, )
+ * (which marks it dirty) immediately before. That defeats write-ahead
+ * logging: a dirty buffer can be flushed by ordinary background
+ * writeback at any moment, so the target block could reach the device
+ * before the journal entry committed. A crash tearing that early flush
+ * leaves a half-written dirent block with no entry to repair it from --
+ * precisely what the journal exists to prevent.
+ *
+ * Holding the buffer LOCK instead closes it completely: writeback takes
+ * that lock to flush, so while this function holds it the target
+ * physically cannot reach the device, and the entry is guaranteed
+ * durable first. It also keeps forced-fresh readers out for the same
+ * window, which marking it dirty up front would not (see ioutil.c's
+ * comment on why that earlier approach was wrong in the other
+ * direction).
+ */
 static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buffer_head *bh, u32 flags, u32 prev_crc,
                                              struct cetrafs_journal_owner owner)
 {

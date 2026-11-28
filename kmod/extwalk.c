@@ -147,11 +147,6 @@ static void cetrafs_tree_read_batch(struct inode *inode, const sector_t *lbas, u
     }
 }
 
-/*
- * The scrub's tree read: no struct inode, so no trust rule -- cached on
- * its proposing pass, forced fresh and tail-checked (with the tear retry)
- * on its deciding one. The address is checked first either way (rule 19).
- */
 /* cetrafs_read_stable()'s judge for the scrub: checked under the buffer
  * lock, kept. */
 static int cetrafs_sr_scrub_tree(struct buffer_head *bh, void *ctx)
@@ -166,7 +161,10 @@ static int cetrafs_sr_scrub_tree(struct buffer_head *bh, void *ctx)
 }
 
 /*
- * The scrub's read of an external tree block.
+ * The scrub's read of an external tree block: no struct inode, so no
+ * trust rule -- cached on its proposing pass, forced fresh and
+ * tail-checked (with the tear retry) on its deciding one. The address is
+ * checked first either way (rule 19).
  *
  * On the deciding pass ('fresh') this is a device read, tail-checked and
  * retried like every lockless reader's: the scrub FREES what the walk
