@@ -1621,6 +1621,7 @@ u32 cetrafs_seg_crc(const cetrafs_seg_hdr_t *seg);
 u32 cetrafs_seg_crc_prefix(const void *img, unsigned int len);
 u64 cetrafs_layout_refresh_count(void);
 u64 cetrafs_layout_refresh_calls_count(void);
+u64 cetrafs_tree_lock_violations_count(void);
 u64 cetrafs_owned_derive_overlap_count(void);
 void cetrafs_sb_owned_bgs_check(struct super_block *sb, u32 *stray, u32 *missing);
 u64 cetrafs_layout_refresh_refused_count(void);

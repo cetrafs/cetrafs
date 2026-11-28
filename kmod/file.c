@@ -6626,6 +6626,49 @@ static int cetrafs_tree_append_inner(struct inode *inode,
 }
 
 
+/*
+ * TEST ONLY: check, at every append, that the writer holds the lock that
+ * serialises this inode's tree -- invalidate_lock for a regular file
+ * (faults, write_begin, defrag, punch/truncate/fallocate all take it:
+ * CLAUDE.md rule 18), the inode's i_rwsem for a directory, whose only
+ * tree writer is cetrafs_dir_add_entry() under the VFS's directory lock
+ * (directories have no mmap and no preallocation, so invalidate_lock
+ * guards nothing there). The lockdep asserts in the tree sit behind
+ * S_ISREG gates and state the regular-file half; no test kernel has
+ * lockdep, so this counts what they would catch (tree_lock_violations in
+ * info; tests/kernel/tree_writer_lock.sh). tree_lock_check_dir_inval is
+ * the control: it expects invalidate_lock of a directory too.
+ */
+static bool cetrafs_tree_lock_check;
+cetrafs_test_param(tree_lock_check, cetrafs_tree_lock_check, bool, 0644);
+MODULE_PARM_DESC(tree_lock_check, "TEST ONLY: count tree appends whose writer lacks the inode type's tree lock");
+static bool cetrafs_tree_lock_check_dir_inval;
+cetrafs_test_param(tree_lock_check_dir_inval, cetrafs_tree_lock_check_dir_inval, bool, 0644);
+MODULE_PARM_DESC(tree_lock_check_dir_inval, "TEST ONLY: the tree lock check expects invalidate_lock of a directory too");
+static atomic64_t cetrafs_tree_lock_violations = ATOMIC64_INIT(0);
+
+u64 cetrafs_tree_lock_violations_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_tree_lock_violations);
+}
+
+static void cetrafs_tree_writer_check(struct inode *inode)
+{
+    bool ok;
+
+    if (likely(!READ_ONCE(cetrafs_tree_lock_check)))
+        return;
+    if (S_ISDIR(inode->i_mode) && !READ_ONCE(cetrafs_tree_lock_check_dir_inval))
+        ok = rwsem_is_locked(&inode->i_rwsem);
+    else
+        ok = rwsem_is_locked(&inode->i_mapping->invalidate_lock);
+    if (!ok) {
+        atomic64_inc(&cetrafs_tree_lock_violations);
+        pr_warn_ratelimited("TEST tree_lock_check: ino=%llu mode=%o appended without its tree lock\n",
+                            (unsigned long long) inode->i_ino, inode->i_mode & S_IFMT);
+    }
+}
+
 static int cetrafs_tree_append(struct inode *inode,
                                cetrafs_inode_t *raw,
                                u64 iblock,
@@ -6635,8 +6678,12 @@ static int cetrafs_tree_append(struct inode *inode,
                                bool *merged,
                                u32 *leaf_count)
 {
-    u32 max, before = cetrafs_tree_leaves_if_half(inode, raw, &max);
-    int ret = cetrafs_tree_append_inner(inode, raw, iblock, lba, count, uninit, merged, leaf_count);
+    u32 max, before;
+    int ret;
+
+    cetrafs_tree_writer_check(inode);
+    before = cetrafs_tree_leaves_if_half(inode, raw, &max);
+    ret = cetrafs_tree_append_inner(inode, raw, iblock, lba, count, uninit, merged, leaf_count);
 
     if (!ret)
         cetrafs_tree_note_capacity(inode, raw, before);

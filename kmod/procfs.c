@@ -399,6 +399,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "ns_recounts: %llu\n", cetrafs_ns_recounts_count());
     seq_printf(m, "layout_refreshes: %llu\n", cetrafs_layout_refresh_count());
     seq_printf(m, "layout_refresh_calls: %llu\n", cetrafs_layout_refresh_calls_count());
+    seq_printf(m, "tree_lock_violations: %llu\n", cetrafs_tree_lock_violations_count());
     seq_printf(m, "layout_refresh_refused: %llu\n", cetrafs_layout_refresh_refused_count());
     {
         u32 stray, missing;
