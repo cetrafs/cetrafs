@@ -1498,12 +1498,6 @@ struct cetrafs_fd_recount_ctx {
     bool moved;
 };
 
-static void cetrafs_fd_recount_cb(void *p, u64 phys, u32 len)
-{
-    (void) phys;
-    *(u64 *) p += len;
-}
-
 static int cetrafs_fd_recount_mutate(void *image, unsigned int len, void *priv)
 {
     struct cetrafs_fd_recount_ctx *ctx = priv;
@@ -1527,7 +1521,7 @@ static int cetrafs_fd_recount_mutate(void *image, unsigned int len, void *priv)
     rec.generation = rec.fd_generation;
     rec.mode = cetrafs_cpu_to_le32(ctx->mode); /* the walk's type; fixed per generation (rule 2) */
     rec.xattr_block = cetrafs_cpu_to_le64(0);  /* owned, but not counted in blocks */
-    ret = cetrafs_raw_inode_for_each_owned_block(ctx->sb, &rec, cetrafs_fd_recount_cb, &n, /*fresh=*/true);
+    ret = cetrafs_raw_inode_count_owned_blocks(ctx->sb, &rec, /*fresh=*/true, &n);
     if (ret)
         return ret < 0 ? ret : -EIO; /* not known: the count stays as it is */
     n *= CETRAFS_BLOCK_SIZE / 512;

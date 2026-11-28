@@ -31,7 +31,10 @@
 #     published only after the batch: the replay sets its block count
 #     from the tree it made durable, or the new leaves are counted
 #     nowhere. Control: journal_recount_off=1, and fsck finds the count
-#     short of the extents.
+#     short of the extents. The fixed round makes the recount's walk run
+#     a second pass, as a tree move overlapping it does
+#     (owned_count_rerun_once): a sum carried across passes would set a
+#     multiple of the count, and fsck would find it.
 #
 # The crash orders themselves are leaf_batch_order.sh (entries before
 # targets) and convert_leaf_order.sh (no order leaves the moved blocks
@@ -146,14 +149,17 @@ PY2
     [ -n "$N4" ] || { fail "4: setup: the batch did not stop between its entries and its targets"; ct_exit; }
     ct_umount "$MNT"
     ct_param_set journal_recount_off "$1"
+    ct_param_set owned_count_rerun_once "$2"
     MARK="$(dmesg_mark)"
     ct_mount "$DEV" "$MNT"
     require_cetrafs_mount "$MNT"
     ct_param_set journal_recount_off 0
-    RECOUNTED=0
+    ct_param_set owned_count_rerun_once 0
+    RECOUNTED=0 EXTRA=0
     local log4
     log4="$(dmesg_since "$MARK")"
     grep -q "block count set from its tree" <<<"$log4" && RECOUNTED=1
+    grep -q "owned-block count: TEST extra pass" <<<"$log4" && EXTRA=1
     BAD4="$(python3 - "$MNT/img" <<'PY2'
 import os, sys, random
 fd = os.open(sys.argv[1], os.O_RDONLY)
@@ -177,7 +183,7 @@ PY2
 
 log "4: a batch larger than 16 blocks is atomic"
 log "4: control -- the replay leaves the block count as the dead batch's record had it"
-crash4 1
+crash4 1 0
 pass "4: control setup: the fsync's batch stopped after $N4 entries, before any target"
 [ "$BAD4" = 0 ] && pass "4: control: every write the fsync covered reads back" ||
     fail "4: control: $BAD4 writes lost after the replay"
@@ -187,8 +193,10 @@ grep -q "blocks=[0-9]* but its extents hold" <<<"$FSCK4" &&
     fail "4: control: fsck is ${FSCK4:+not clean for another reason: $FSCK4}${FSCK4:-clean} -- the round does not reach the lag"
 
 log "4: fixed -- the replay recounts the file it redid"
-crash4 0
+crash4 0 1
 pass "4: setup: the fsync's batch stopped after $N4 entries, before any target"
+[ "$EXTRA" = 1 ] && pass "4: setup: the recount's walk ran a second pass (owned_count_rerun_once)" ||
+    fail "4: setup: the recount's walk did not run twice -- the round cannot see a sum carried across passes"
 [ "$BAD4" = 0 ] && pass "4: after the replay every write the fsync covered reads back ($N4 entries, one batch)" ||
     fail "4: $BAD4 writes lost after the replay of a $N4-entry batch -- it was not atomic"
 [ "$RECOUNTED" = 1 ] && pass "4: the replay set the block count from the tree it made durable" ||

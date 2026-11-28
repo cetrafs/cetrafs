@@ -2147,6 +2147,7 @@ int cetrafs_raw_inode_for_each_owned_block(struct super_block *sb,
                                            void (*cb)(void *ctx, u64 phys, u32 len),
                                            void *ctx,
                                            bool fresh);
+int cetrafs_raw_inode_count_owned_blocks(struct super_block *sb, const cetrafs_inode_t *raw, bool fresh, u64 *blocks);
 int cetrafs_bg_data_layout(struct super_block *sb,
                            u32 bg_id,
                            u64 *out_data_start,

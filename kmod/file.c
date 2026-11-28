@@ -1888,6 +1888,12 @@ static int __cetrafs_raw_inode_for_each_owned_block(struct super_block *sb,
                                                     void *ctx,
                                                     bool fresh);
 
+/* TEST ONLY: the next counting walk runs one extra pass, as if a tree
+ * move had overlapped its first (tests/kernel/convert_split_no_flush.sh). */
+static bool cetrafs_owned_count_rerun_once;
+cetrafs_test_param(owned_count_rerun_once, cetrafs_owned_count_rerun_once, bool, 0644);
+MODULE_PARM_DESC(owned_count_rerun_once, "TEST ONLY: the next owned-block count walks the tree twice");
+
 /*
  * The walk's verdicts FREE (the scrub, rule 6), and it walks this node's
  * own in-core tree with no invalidate_lock: a held-back leaf is never
@@ -1897,15 +1903,20 @@ static int __cetrafs_raw_inode_for_each_owned_block(struct super_block *sb,
  * So a walk that any move overlapped -- module-wide: the walk has no
  * inode in hand -- runs again, and after CETRAFS_TREE_MOVE_RERUNS tries
  * answers -EIO, which every caller takes as "references unknown" (the
- * scrub bails; nothing is freed). Re-running is harmless: the callbacks
- * only ADD a reference (scrub_mark_ref(), cetrafs_holds_cb()).
+ * scrub bails; nothing is freed). Each pass reports every block again:
+ * restart (when given) is called before every pass, so a callback that
+ * sums starts from zero (cetrafs_raw_inode_count_owned_blocks()); one
+ * that only ADDS a reference (scrub_mark_ref(), cetrafs_holds_cb())
+ * needs none.
  */
-int cetrafs_raw_inode_for_each_owned_block(struct super_block *sb,
-                                           const cetrafs_inode_t *raw,
-                                           void (*cb)(void *ctx, u64 phys, u32 len),
-                                           void *ctx,
-                                           bool fresh)
+static int cetrafs_owned_walk(struct super_block *sb,
+                              const cetrafs_inode_t *raw,
+                              void (*cb)(void *ctx, u64 phys, u32 len),
+                              void (*restart)(void *ctx),
+                              void *ctx,
+                              bool fresh)
 {
+    bool force = restart && cetrafs_test_take(cetrafs_owned_count_rerun_once);
     int tries, ret = 0;
 
     for (tries = 0; tries <= CETRAFS_TREE_MOVE_RERUNS; tries++) {
@@ -1915,8 +1926,15 @@ int cetrafs_raw_inode_for_each_owned_block(struct super_block *sb,
         smp_rmb();
         e0 = atomic_read(&cetrafs_tree_moves_ended);
         smp_rmb();
+        if (restart)
+            restart(ctx);
         ret = __cetrafs_raw_inode_for_each_owned_block(sb, raw, cb, ctx, fresh);
         smp_rmb();
+        if (force) {
+            force = false;
+            pr_info("owned-block count: TEST extra pass\n");
+            continue;
+        }
         if (READ_ONCE(cetrafs_tree_move_rerun_off) ||
             (b0 == e0 && atomic_read(&cetrafs_tree_moves_begun) == b0))
             return ret;
@@ -1924,6 +1942,33 @@ int cetrafs_raw_inode_for_each_owned_block(struct super_block *sb,
     }
     pr_err_ratelimited("owned-block walk: every pass overlapped an extent-tree move -- references unknown\n");
     return -EIO;
+}
+
+int cetrafs_raw_inode_for_each_owned_block(struct super_block *sb,
+                                           const cetrafs_inode_t *raw,
+                                           void (*cb)(void *ctx, u64 phys, u32 len),
+                                           void *ctx,
+                                           bool fresh)
+{
+    return cetrafs_owned_walk(sb, raw, cb, NULL, ctx, fresh);
+}
+
+static void cetrafs_count_cb(void *p, u64 phys, u32 len)
+{
+    (void) phys;
+    *(u64 *) p += len;
+}
+
+static void cetrafs_count_restart(void *p)
+{
+    *(u64 *) p = 0;
+}
+
+/* The blocks the record's tree and xattr block own, in 4 KiB blocks:
+ * one complete pass, however many the walk needed. */
+int cetrafs_raw_inode_count_owned_blocks(struct super_block *sb, const cetrafs_inode_t *raw, bool fresh, u64 *blocks)
+{
+    return cetrafs_owned_walk(sb, raw, cetrafs_count_cb, cetrafs_count_restart, blocks, fresh);
 }
 
 static int __cetrafs_raw_inode_for_each_owned_block(struct super_block *sb,
