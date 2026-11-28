@@ -3394,10 +3394,11 @@ MODULE_PARM_DESC(apply_times_decline, "TEST ONLY: unpublished atime/mtime declin
  * their sector before they return -- and the baseline is installed from
  * the file-sector image, where they read as zero.
  *
- * Called with inode_lock held. The refresh's apply also holds
- * invalidate_lock, the lock a page fault's i_blocks update holds; the
- * cold reconcile's size apply (cetrafs_inode_apply_size_from_raw())
- * holds inode_lock only, so a fault is not excluded there.
+ * Called with inode_lock held, and with invalidate_lock too -- the lock
+ * a page fault's i_blocks update holds (CLAUDE.md rule 18): the
+ * refresh's apply and the cold reconcile's size apply
+ * (cetrafs_inode_apply_size_from_raw()) both take it, so no fault can
+ * land between this answer and the store it licenses.
  */
 static bool cetrafs_inode_has_unpublished_state(struct inode *inode)
 {
@@ -3426,6 +3427,18 @@ MODULE_PARM_DESC(cold_size_retry_off, "TEST ONLY: the cold reconcile's size appl
 
 static bool cetrafs_apply_trylock_fail_once;
 
+/* TEST ONLY: the size apply holds inode_lock alone, as before audit
+ * 2026-11-22 N-293 -- a page fault, which holds invalidate_lock and not
+ * inode_lock, then lands between the "nothing unpublished" check and the
+ * store; and a one-shot stall in that window to land it there. The
+ * control and the window of tests/kernel/cold_size_vs_fault.sh. */
+static bool cetrafs_cold_size_fault_unguarded;
+cetrafs_test_param(cold_size_fault_unguarded, cetrafs_cold_size_fault_unguarded, bool, 0644);
+MODULE_PARM_DESC(cold_size_fault_unguarded, "TEST ONLY: the cold size apply does not exclude a page fault");
+static unsigned int cetrafs_cold_size_store_stall_ms;
+cetrafs_test_param(cold_size_store_stall_ms, cetrafs_cold_size_store_stall_ms, uint, 0644);
+MODULE_PARM_DESC(cold_size_store_stall_ms, "TEST ONLY: one-shot stall between the cold size apply's check and its store");
+
 /* TEST ONLY: every size apply of the cold reconcile finds the inode lock
  * contended, as under a VM's overlapping O_DIRECT reads (review F-55,
  * tests/kernel/cold_reconcile_size.sh). */
@@ -3443,14 +3456,23 @@ MODULE_PARM_DESC(cold_size_contend, "TEST ONLY: the cold reconcile's size apply 
  * fresh says what the file is now; its size and block count are applied
  * when this node holds no unpublished size of its own (the stat
  * baseline, as the full refresh judges it) and the record is still this
- * inode's.
- * -EAGAIN: the inode lock was held -- the caller retries later.
+ * inode's. It holds inode_lock and invalidate_lock (shared, which a
+ * fault's exclusive hold waits on) across the check and the store: a
+ * page fault allocates under invalidate_lock alone and sets i_blocks
+ * from the record it appended to, so a fault landing between them had
+ * its block count overwritten with the older one (N-293). Both are
+ * try-locks, in the usual order, retried a short bounded while: this
+ * runs on cold_wq and must not block.
+ * -EAGAIN: a lock stayed held -- the caller retries later.
  */
 int cetrafs_inode_apply_size_from_raw(struct inode *inode, const cetrafs_inode_t *raw)
 {
     struct cetrafs_stat_baseline b;
     u64 size = cetrafs_le64(raw->size), blocks = cetrafs_le64(raw->blocks);
+    bool unguarded = READ_ONCE(cetrafs_cold_size_fault_unguarded);
+    cetrafs_inode_t *now = NULL;
     unsigned int attempt;
+    int ret = 0;
 
     if (READ_ONCE(cetrafs_cold_size_off) || !S_ISREG(inode->i_mode))
         return 0;
@@ -3472,19 +3494,54 @@ int cetrafs_inode_apply_size_from_raw(struct inode *inode, const cetrafs_inode_t
         bool contended = READ_ONCE(cetrafs_cold_size_contend) ||
                          (READ_ONCE(cetrafs_apply_trylock_fail_once) && xchg(&cetrafs_apply_trylock_fail_once, false));
 
-        if (!contended && inode_trylock(inode))
-            break;
+        if (!contended && inode_trylock(inode)) {
+            if (unguarded || down_read_trylock(&inode->i_mapping->invalidate_lock))
+                break;
+            inode_unlock(inode);
+        }
         if (READ_ONCE(cetrafs_cold_size_retry_off) || attempt >= 200)
             return -EAGAIN;
         usleep_range(200, 500);
     }
+    /* The record again, under the locks (CLAUDE.md rule 1): 'raw' was
+     * read before them, and a fault and this node's own publish between
+     * that read and here would make it older than what this node wrote
+     * -- and then "nothing unpublished" is true and the store reverts
+     * our own publish. */
+    now = kmalloc(sizeof(*now), GFP_NOFS);
+    if (!now) {
+        ret = -EAGAIN;
+        goto out;
+    }
+    cetrafs_invalidate_raw_inode(inode->i_sb, inode->i_ino);
+    if (cetrafs_read_raw_inode(inode->i_sb, inode->i_ino, now)) {
+        ret = -EAGAIN;
+        goto out;
+    }
+    if (cetrafs_le64(now->generation) != cetrafs_inode_get_generation(inode))
+        goto out; /* another file now: not ours to apply */
+    size = cetrafs_le64(now->size);
+    blocks = cetrafs_le64(now->blocks);
     if (!cetrafs_inode_has_unpublished_state(inode) && cetrafs_inode_stat_baseline_get(inode, &b)) {
+        unsigned int stall = READ_ONCE(cetrafs_cold_size_store_stall_ms);
+
+        if (unlikely(stall)) { /* TEST ONLY */
+            pr_info("TEST cold_size_store_stall: ino=%llu held (blocks %llu)\n", (unsigned long long) inode->i_ino,
+                    (unsigned long long) blocks);
+            msleep(min_t(unsigned int, xchg(&cetrafs_cold_size_store_stall_ms, 0), 10000));
+            pr_info("TEST cold_size_store_stall: ino=%llu storing blocks %llu over %llu\n",
+                    (unsigned long long) inode->i_ino, (unsigned long long) blocks, (u64) inode->i_blocks);
+        }
         i_size_write(inode, size);
         inode->i_blocks = blocks;
         cetrafs_inode_stat_baseline_set_size(inode, size, blocks);
     }
+out:
+    kfree(now);
+    if (!unguarded)
+        up_read(&inode->i_mapping->invalidate_lock);
     inode_unlock(inode);
-    return 0;
+    return ret;
 }
 
 /* TEST ONLY: the next apply loses its inode_lock trylock, as it does to
