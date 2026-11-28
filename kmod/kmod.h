@@ -894,7 +894,7 @@ extern atomic64_t cetrafs_journal_replay_declines;
 extern atomic64_t cetrafs_journal_replay_refused;
 extern atomic64_t cetrafs_journal_replay_torn;
 extern atomic64_t cetrafs_journal_replay_live_kept;
-u64 cetrafs_journal_reused_kept_count(void);
+extern atomic64_t cetrafs_journal_reused_kept; /* journal.c */
 extern atomic64_t cetrafs_journal_replay_own_opener;
 extern atomic64_t cetrafs_journal_replay_scoped_ok;
 extern atomic64_t cetrafs_journal_replay_kept;
@@ -1500,8 +1500,8 @@ int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferr
 int cetrafs_alloc_block_anywhere(struct super_block *sb, u32 *out_bg, u64 *out_lba);
 int cetrafs_alloc_data_run(struct super_block *sb, u32 bg_id, u64 count, u64 *out_lba);
 u32 cetrafs_alloc_run_after(struct super_block *sb, u32 bg_id, u64 start_lba, u32 max);
-long cetrafs_falloc_alloc_call_count(void); /* file.c: allocator calls made by fallocate */
-long cetrafs_falloc_tree_lookup_count(void); /* file.c: tree lookups the fallocate planner made */
+extern atomic_long_t cetrafs_falloc_alloc_calls; /* file.c */
+extern atomic_long_t cetrafs_falloc_tree_lookups; /* file.c */
 int cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count);
 
 /* Foreign frees gathered by one operation and queued as one batch
@@ -1551,7 +1551,7 @@ static inline int cetrafs_free_data_block(struct super_block *sb, u64 lba)
 int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 expect_zg, u64 stamp);
 int cetrafs_bg_bump_free_gen(struct super_block *sb, u32 bg_id, u32 expect_zg);
 extern atomic64_t cetrafs_pf_stale_drops;
-u64 cetrafs_pf_apply_left_drop_count(void);
+extern atomic64_t cetrafs_pf_apply_left_drops; /* alloc.c */
 extern atomic64_t cetrafs_bg_gen_bumps;
 int cetrafs_count_free_inodes(struct super_block *sb, u64 *out_free);
 int cetrafs_bg_data_block_stats(struct super_block *sb, u32 bg_id, u64 *out_total, u64 *out_free);
@@ -1978,7 +1978,7 @@ u64 cetrafs_inode_local_file_seq(struct inode *inode);
 bool cetrafs_inode_file_seq_current(struct inode *inode, const cetrafs_inode_t *raw); /* lock.c */
 void cetrafs_refresh_cache_counters(u64 *drops, u64 *kept); /* inode.c */
 u64 cetrafs_inode_local_file_seq_at(struct inode *inode);
-u64 cetrafs_file_cache_drop_count(void);
+extern atomic64_t cetrafs_file_cache_drops; /* lock.c */
 extern atomic64_t cetrafs_verdict_fills;
 extern atomic64_t cetrafs_read_stamp_fills; /* lock.c: reader file_seq checks read from the device */
 extern atomic64_t cetrafs_verdict_fill_fences; /* lock.c: fences a fill issued inline (test control) */
@@ -2003,9 +2003,9 @@ extern atomic64_t cetrafs_tree_move_reruns;
 extern atomic64_t cetrafs_zero_inplace_blocks;
 extern atomic64_t cetrafs_tree_blocks;
 extern atomic64_t cetrafs_tree_reads;
-u64 cetrafs_tree_read_fresh_count(void);
+extern atomic64_t cetrafs_tree_reads_fresh; /* inode.c */
 extern atomic64_t cetrafs_file_cache_reconciles;
-u64 cetrafs_foreign_free_leak_count(void);
+extern atomic64_t cetrafs_foreign_free_leaks; /* alloc.c */
 extern atomic64_t cetrafs_free_bmap_lookups;
 /* Stage a record update for the namespace lock's release to publish --
  * see lock.c. Only for an inode in the lock set, and only for the

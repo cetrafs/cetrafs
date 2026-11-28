@@ -8511,12 +8511,8 @@ static int cetrafs_zero_range(struct address_space *mapping, loff_t from, size_t
 static bool cetrafs_falloc_run_off;
 cetrafs_test_param(falloc_run_off, cetrafs_falloc_run_off, bool, 0644);
 MODULE_PARM_DESC(falloc_run_off, "TEST ONLY: fallocate allocates one block per allocator call, as before FD-8");
-static atomic_long_t cetrafs_falloc_alloc_calls = ATOMIC_LONG_INIT(0);
+atomic_long_t cetrafs_falloc_alloc_calls = ATOMIC_LONG_INIT(0);
 /* Read by procfs info (fallocate_alloc_calls). */
-long cetrafs_falloc_alloc_call_count(void)
-{
-    return atomic_long_read(&cetrafs_falloc_alloc_calls);
-}
 
 /* FD-8: the planner walks the old tree's extent map (cetrafs_falloc_map)
  * instead of looking every block up in it. TEST ONLY falloc_lookup_per_block
@@ -8526,11 +8522,7 @@ long cetrafs_falloc_alloc_call_count(void)
 static bool cetrafs_falloc_lookup_per_block;
 cetrafs_test_param(falloc_lookup_per_block, cetrafs_falloc_lookup_per_block, bool, 0644);
 MODULE_PARM_DESC(falloc_lookup_per_block, "TEST ONLY: fallocate looks every block up in the tree, as before FD-8");
-static atomic_long_t cetrafs_falloc_tree_lookups = ATOMIC_LONG_INIT(0);
-long cetrafs_falloc_tree_lookup_count(void)
-{
-    return atomic_long_read(&cetrafs_falloc_tree_lookups);
-}
+atomic_long_t cetrafs_falloc_tree_lookups = ATOMIC_LONG_INIT(0);
 
 /*
  * Test-only: slow the per-block allocation loop down.

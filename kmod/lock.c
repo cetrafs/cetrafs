@@ -59,7 +59,7 @@
  * I/O to a continuous re-read of the LUN while nothing fails and dmesg
  * stays silent. That shipped once; file_cache_drops is how a test sees
  * it. */
-static atomic64_t cetrafs_file_cache_drops = ATOMIC64_INIT(0);
+atomic64_t cetrafs_file_cache_drops = ATOMIC64_INIT(0);
 atomic64_t cetrafs_verdict_fills = ATOMIC64_INIT(0); /* foreign-opener verdicts read from the device */
 atomic64_t cetrafs_read_stamp_fills = ATOMIC64_INIT(0); /* reader file_seq checks read from the device */
 
@@ -5018,10 +5018,6 @@ void cetrafs_lock_retry_deferred(struct super_block *sb)
     kfree(raw);
 }
 
-u64 cetrafs_file_cache_drop_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_file_cache_drops);
-}
 
 
 /* Test-only: skip the "was this my own publish?" decode, so the gate

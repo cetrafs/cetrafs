@@ -3862,12 +3862,8 @@ int cetrafs_bg_data_layout(struct super_block *sb,
  * space leaked on purpose, reclaimed by the scrub or fsck -r. Never a
  * caller-visible error -- see the -ENOSPC branch below for what
  * reporting it cost. */
-static atomic64_t cetrafs_foreign_free_leaks = ATOMIC64_INIT(0);
+atomic64_t cetrafs_foreign_free_leaks = ATOMIC64_INIT(0);
 
-u64 cetrafs_foreign_free_leak_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_foreign_free_leaks);
-}
 
 /* TEST ONLY: the free loop looks the bitmap block up twice per bit, as
  * before audit 2026-11-14 P2 -- the control of
@@ -4428,12 +4424,8 @@ MODULE_PARM_DESC(pf_late_copy_corrupt, "TEST ONLY: a late pending-free copy for 
 static bool cetrafs_pf_apply_owner_unchecked;
 cetrafs_test_param(pf_apply_owner_unchecked, cetrafs_pf_apply_owner_unchecked, bool, 0644);
 MODULE_PARM_DESC(pf_apply_owner_unchecked, "TEST ONLY: a pending-free apply skips its ownership check under alloc_mutex");
-static atomic64_t cetrafs_pf_apply_left_drops = ATOMIC64_INIT(0);
+atomic64_t cetrafs_pf_apply_left_drops = ATOMIC64_INIT(0);
 
-u64 cetrafs_pf_apply_left_drop_count(void)
-{
-    return atomic64_read(&cetrafs_pf_apply_left_drops);
-}
 
 /*
  * Still this node's to free in, asked under alloc_mutex: the question the

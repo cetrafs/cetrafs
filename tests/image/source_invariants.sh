@@ -2431,7 +2431,6 @@ cetrafs_deferred_forget_range none:the-held-back-set-changes-under-the-buffer-lo
 cetrafs_inode_forget_tree none:an-on-disk-record-not-a-cache
 cetrafs_sb_nslock_forget none:a-release-queue-entry-not-a-cache
 cetrafs_nswait_forget none:a-per-task-deadline-not-a-cache
-cetrafs_file_cache_drop_count none:a-counter
 cetrafs_pending_forget_cached calls:filemap_invalidate_lock
 cetrafs_sb_half_landed_forget safe:a-straddling-first-sight-restarts-the-clock-which-only-delays-a-settle
 cetrafs_inode_forget_claim none:a-claim-note-of-a-swap-that-did-not-land-not-a-cache'
@@ -2514,7 +2513,6 @@ cetrafs_nswait_is_current key:start_time
 cetrafs_xattr_trusted_list none:the-trusted-xattr-namespace
 cetrafs_lock_alloc_tree_trusted calls:cetrafs_inode_note_stamp
 cetrafs_pending_forget_cached none:an-invalidate-class-41
-cetrafs_tree_read_fresh_count none:a-statistics-counter
 cetrafs_deferred_set_current none:a-device-read-compared-to-a-crc-every-tree-block-write-draws-a-fresh-eh_generation
 cetrafs_sb_bmap_bad_fresh none:a-damage-verdict-that-expires-in-seconds-and-only-refuses
 cetrafs_layout_current_unlocked key:layout_gen'
@@ -3069,7 +3067,6 @@ alloc.c:cetrafs_free_data_extent:wrapper
 alloc.c:cetrafs_free_data_extent_batched:wrapper -- the batched form; its callers flush before their own return
 alloc.c:cetrafs_free_data_extent_unless_reserved:wrapper
 alloc.c:cetrafs_apply_pending_free:a peer'"'"'s free, queued by one of these paths on that peer
-alloc.c:cetrafs_foreign_free_leak_count:a forward declaration, not a call
 zonegroup.c:cetrafs_zg_drain_one:the pending-free drain, into cetrafs_apply_pending_free
 file.c:cetrafs_leaf_array_trim:only its do_free pass frees; see the do_free callers
 file.c:cetrafs_leaf_array_punch:only its do_free pass frees; see the do_free callers

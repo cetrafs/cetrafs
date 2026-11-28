@@ -1265,12 +1265,8 @@ MODULE_PARM_DESC(journal_reused_payload_ignored, "TEST ONLY: hold a taken-over s
 static bool cetrafs_journal_entry_getblk_fail;
 cetrafs_test_param(journal_entry_getblk_fail, cetrafs_journal_entry_getblk_fail, bool, 0644);
 MODULE_PARM_DESC(journal_entry_getblk_fail, "TEST ONLY: the next single-block entry cannot get its payload buffer");
-static atomic64_t cetrafs_journal_reused_kept = ATOMIC64_INIT(0);
+atomic64_t cetrafs_journal_reused_kept = ATOMIC64_INIT(0);
 
-u64 cetrafs_journal_reused_kept_count(void)
-{
-    return atomic64_read(&cetrafs_journal_reused_kept);
-}
 
 /*
  * Log 'bh' (its current b_data, exactly one block) as the new post-image

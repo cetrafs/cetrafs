@@ -3192,12 +3192,8 @@ atomic64_t cetrafs_tree_reads = ATOMIC64_INIT(0);
 
 /* Of those, the ones read off the device because the caller could not
  * trust its cache (not a cache miss) -- procfs tree_reads_fresh. */
-static atomic64_t cetrafs_tree_reads_fresh = ATOMIC64_INIT(0);
+atomic64_t cetrafs_tree_reads_fresh = ATOMIC64_INIT(0);
 
-u64 cetrafs_tree_read_fresh_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_reads_fresh);
-}
 
 /* cetrafs_block_addr_check()'s refusal (kmod.h): -EAGAIN for "past a
  * layout this node cannot catch up with", nothing marked; else logged,
