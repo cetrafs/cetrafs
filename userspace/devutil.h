@@ -807,7 +807,7 @@ static inline int cetrafs_caw_probe(int fd)
         rcdb[12] = (unsigned char) (nlb >> 8);
         rcdb[13] = (unsigned char) nlb;
         if (cetrafs_sg_cmd(fd, rcdb, sizeof(rcdb), SG_DXFER_FROM_DEV, viasg, sizeof(viasg)) != 0 ||
-            pread(fd, viadev, sizeof(viadev), 0) != (ssize_t) sizeof(viadev) ||
+            cetrafs_pread_device(fd, viadev, sizeof(viadev), 0) != (ssize_t) sizeof(viadev) ||
             memcmp(viasg, viadev, sizeof(viasg)) != 0) {
             fprintf(stderr, "note: SCSI commands through this device reach a different block 0 -- "
                             "not using COMPARE AND WRITE on it\n");
@@ -2134,7 +2134,8 @@ static inline int cetrafs_find_live_peer(const char *dev,
     fd = open(dev, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return 0;
-    if (pread(fd, &sb, sizeof(sb), 0) != (ssize_t) sizeof(sb) || cetrafs_le32(sb.magic) != CETRAFS_MAGIC) {
+    /* Block 0 past this host's cache, as the rows it locates are read. */
+    if (cetrafs_pread_device(fd, &sb, sizeof(sb), 0) != (ssize_t) sizeof(sb) || cetrafs_le32(sb.magic) != CETRAFS_MAGIC) {
         close(fd);
         return 0; /* not a cetrafs volume: nothing can be mounting it as one */
     }

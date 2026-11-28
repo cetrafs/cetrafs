@@ -179,7 +179,7 @@ static bool is_device_nonempty(int fd, u64 blocks_to_scan, u32 *found_magic)
      * "empty" over a volume a peer has formatted and mounted since
      * (audit 2026-11-11 M2). */
     (void) posix_fadvise(fd, 0, (off_t) blocks_to_scan * CETRAFS_BLOCK_SIZE, POSIX_FADV_DONTNEED);
-    if (pread(fd, buf, CETRAFS_BLOCK_SIZE, 0) != (ssize_t) CETRAFS_BLOCK_SIZE) {
+    if (cetrafs_pread_device(fd, buf, CETRAFS_BLOCK_SIZE, 0) != (ssize_t) CETRAFS_BLOCK_SIZE) {
         free(buf);
         return true; /* conservative */
     }
@@ -496,7 +496,7 @@ static void mkfs_retire_old_superblock(int fd, const char *dev)
     /* Past this machine's cache, as every other reader of a shared LUN
      * (M2): a cached "not cetrafs" skipped the probe below entirely. */
     (void) posix_fadvise(fd, 0, CETRAFS_BLOCK_SIZE, POSIX_FADV_DONTNEED);
-    if (pread(fd, old, sizeof(old), 0) != (ssize_t) sizeof(old))
+    if (cetrafs_pread_device(fd, old, sizeof(old), 0) != (ssize_t) sizeof(old))
         die_dev("%s: cannot read block 0: %s", dev, strerror(errno));
     memcpy(&sb, old, sizeof(sb));
     memset(zero, 0, sizeof(zero));
@@ -545,7 +545,7 @@ static void mkfs_retire_old_superblock(int fd, const char *dev)
         }
         usleep(200000);
         (void) posix_fadvise(fd, 0, CETRAFS_BLOCK_SIZE, POSIX_FADV_DONTNEED);
-        if (pread(fd, old, sizeof(old), 0) != (ssize_t) sizeof(old))
+        if (cetrafs_pread_device(fd, old, sizeof(old), 0) != (ssize_t) sizeof(old))
             die_dev("%s: cannot read block 0: %s", dev, strerror(errno));
         memcpy(&sb, old, sizeof(sb));
         if (cetrafs_le32(sb.magic) != CETRAFS_MAGIC)

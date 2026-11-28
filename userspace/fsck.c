@@ -158,6 +158,26 @@ static void pread_all(int fd, void *buf, size_t len, off_t off)
         len -= (size_t) r;
     }
 }
+
+/* Block 0 and its copy: past this host's cache, as every tool reads them
+ * (cetrafs_pread_device()); the live walk already reads through its own
+ * O_DIRECT descriptor. */
+static void fsck_pread_dev(int fd, void *buf, size_t len, off_t off)
+{
+    ssize_t r;
+
+    if (fd == live_main_fd && live_direct_fd >= 0 && len) {
+        pread_direct(buf, len, off);
+        return;
+    }
+    r = cetrafs_pread_device(fd, buf, len, off);
+    if (r < 0)
+        diex("pread");
+    if ((size_t) r != len) {
+        fprintf(stderr, "pread: unexpected end of device at offset %lld\n", (long long) off);
+        exit(FSCK_EXIT_NOEXAM);
+    }
+}
 static void *xcalloc(size_t n, size_t s)
 {
     void *p = calloc(n, s);
@@ -1291,7 +1311,7 @@ static int fsck_clear_needed_mark(int fd, cetrafs_superblock_t *sb)
     unsigned char blk[CETRAFS_BLOCK_SIZE];
     cetrafs_superblock_t cur;
 
-    pread_all(fd, blk, sizeof(blk), 0);
+    fsck_pread_dev(fd, blk, sizeof(blk), 0);
     memcpy(&cur, blk, sizeof(cur));
     if (cetrafs_test_env("CETRAFS_TEST_FSCK_CLEAR_MARK_BADCRC"))
         cur.checksum = cetrafs_cpu_to_le64(cetrafs_le64(cur.checksum) ^ 1); /* test only: block 0 no longer verifies */
@@ -3933,7 +3953,7 @@ int main(int argc, char **argv)
 
     /* SB */
     uint8_t sbblk[CETRAFS_BLOCK_SIZE] = {0};
-    pread_all(fd, sbblk, sizeof(sbblk), 0);
+    fsck_pread_dev(fd, sbblk, sizeof(sbblk), 0);
     cetrafs_superblock_t sb;
     memcpy(&sb, sbblk, sizeof(sb));
     /* Block 0 and its copy (A-7). Block 0 that verifies is the volume's
@@ -3945,7 +3965,7 @@ int main(int argc, char **argv)
 
         memset(&copy, 0, sizeof(copy));
         if (total_blocks > CETRAFS_SB_REPLICA_NR)
-            pread_all(fd, &copy, sizeof(copy), (off_t) CETRAFS_SB_REPLICA_NR * CETRAFS_BLOCK_SIZE);
+            fsck_pread_dev(fd, &copy, sizeof(copy), (off_t) CETRAFS_SB_REPLICA_NR * CETRAFS_BLOCK_SIZE);
         if (fsck_sb_verifies(&sb)) {
             if (fsck_sb_verifies(&copy) && !fsck_sb_same_layout(&sb, &copy) &&
                 cetrafs_sb_copy_predates(&copy, &sb)) {

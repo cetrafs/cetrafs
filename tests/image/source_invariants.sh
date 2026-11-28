@@ -1254,6 +1254,19 @@ rm -rf "$C57P"
 C57="$(python3 "$C57_SCAN" "$C57_OK" "$ROOT"/userspace/*.h "$ROOT"/userspace/*.c)"
 [ -z "$C57" ] && pass "class 57: every tool read of registry rows drops this host's cached copy" ||
     fail "class 57: reads the registry through the cache: $(echo $C57)"
+# Block 0 and its copy, the same way: a peer's grow or damage mark and
+# another host's mkfs write them, and growfs writes what it read there
+# (audit 2026-11-22 N-213, N-167).
+C57B_SCAN="$CT_TESTS/image/c57_block0_scan.py"
+C57BP="$(mktemp -d)"
+printf 'static int planted_sb(int fd, cetrafs_superblock_t *sb)\n{\n    return pread(fd, sb, sizeof(*sb), 0) == (ssize_t) sizeof(*sb);\n}\nstatic void planted_copy(int fd, void *b)\n{\n    read_block(fd, CETRAFS_SB_REPLICA_NR, b);\n}\n' >"$C57BP/planted.c"
+C57BN="$(python3 "$C57B_SCAN" "$C57BP/planted.c" | wc -l)"
+rm -rf "$C57BP"
+[ "$C57BN" = 2 ] && pass "class 57 block 0: control -- a planted cached read of block 0 and of its copy are found" ||
+    fail "class 57 block 0: control -- the planted reads gave $C57BN findings, want 2"
+C57B="$(python3 "$C57B_SCAN" "$ROOT"/userspace/*.h "$ROOT"/userspace/*.c)"
+[ -z "$C57B" ] && pass "class 57 block 0: every tool read of block 0 or its copy goes to the device" ||
+    fail "class 57 block 0: reads block 0 through the cache: $(echo $C57B)"
 
 # Class 54: a path that holds an inode's namespace lock reaches a second
 # acquire of it, directly or through a VFS entry point whose module callback
