@@ -336,14 +336,14 @@ static int cetrafs_node_claim_mutate(void *image, unsigned int len, void *priv)
  * and we take it back -- preserving everything that happened to it while
  * we were away, fence_epoch above all.
  *
- * this replaced a blind cetrafs_write_node_entry() of a row
- * read moments earlier. The blind write raced the one legitimate foreign
- * writer of our row -- a peer's fence_epoch bump, which is a CAS -- and a
- * bump landing between our read and our write was silently REVERTED, with
- * the local lease then baselined from the same stale read. The peer would
- * go on replaying our journal and stealing our ZGs believing us fenced,
- * while we came up live, unfenced, and writing: its blind redo of our old
- * block images racing our new writes. The CAS makes the bump un-losable:
+ * A CAS, not a blind write of a row read moments earlier: a blind write
+ * races the one legitimate foreign writer of our row -- a peer's
+ * fence_epoch bump, which is a CAS -- and a bump landing between our read
+ * and our write is silently REVERTED, with the local lease then
+ * baselined from the same stale read. The peer goes on replaying our
+ * journal and stealing our ZGs believing us fenced, while we come up
+ * live, unfenced, and writing: its blind redo of our old block images
+ * racing our new writes. The CAS makes the bump un-losable:
  * it either lands before us (the retry re-reads and PRESERVES it, and we
  * baseline it as a pre-join bump) or after us (our next heartbeat check
  * sees the epoch move and self-fences).

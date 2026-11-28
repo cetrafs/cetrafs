@@ -3323,7 +3323,7 @@ MODULE_PARM_DESC(nslock_recount_fail, "TEST ONLY: fail the next N namespace reco
  * holding it: this node taking a lock back or a peer breaking a dead
  * holder's (cetrafs_nslock_try()), this node re-attached after a crash
  * (cetrafs_lock_sweep_own_claims()), the scrub for a file no name
- * reaches any more (scrub_reconcile_stopped_ops()).
+ * reaches any more (scrub_reconcile_stopped_op()).
  *
  * Exact, because of the lock. A directory: its entries, size and nlink
  * change only under it, so the blocks read here are the ones the counts

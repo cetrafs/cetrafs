@@ -809,7 +809,7 @@ unsigned long cetrafs_held_drop_all(struct super_block *sb)
  * flight (the buffer lock). That write carried OUR update too, and when
  * it was writeback's nobody else will ever look at its result: a failure
  * it left behind (BH_Write_EIO) is this caller's lost update and is
- * reported as one, exactly as __cetrafs_sync_buffer_keep() does (audit
+ * reported as one, exactly as cetrafs_sync_buffer_keep() does (audit
  * 2026-11-05, class 16; tests/kernel/sync_buffer_sees_writeback_eio.sh).
  */
 static unsigned int cetrafs_sync_writeback_eio;
@@ -1941,9 +1941,9 @@ static int __cetrafs_sync_buffers_keep(struct super_block *sb, struct buffer_hea
     if (READ_ONCE(cetrafs_keep_batch_legacy))
         return cetrafs_sync_buffers_keep_legacy(sb, bhs, n, res);
     /* One block needs no allocation; with none to be had, one at a time
-     * through the same path -- the older fallback wrote through
-     * __cetrafs_sync_buffer_keep(), which keeps no status, so a held
-     * block refused for space stopped the mount there (A-4, 18a8db5). */
+     * through the same path, which keeps each block's status: a fallback
+     * that kept none stopped the mount on a held block refused for space
+     * (A-4). */
     io = n == 1 ? &one : kmalloc_array(n, sizeof(*io), GFP_NOFS);
     if (!io) {
         for (i = 0; i < n; i++) {

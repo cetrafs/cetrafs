@@ -2352,29 +2352,27 @@ out_unlock:
 }
 
 /*
- * The release-side counterpart to cetrafs_zg_claim_one_more(), added
- * at direct request once this project's "claim the minimum,
- * grow on demand" policy made it obvious a node could also end up
- * holding more ZGs than it still needs -- e.g. after deleting whatever
- * made it claim extra capacity in the first place. Gives back every
+ * The release-side counterpart to cetrafs_zg_claim_one_more(): under
+ * "claim the minimum, grow on demand" a node can end up holding more ZGs
+ * than it still needs -- e.g. after deleting whatever made it claim
+ * extra capacity in the first place. Gives back every
  * currently-owned ZG that's completely empty, down to but never below
  * one: a node must never voluntarily end up owning zero ZGs.
  *
- * Only actually reachable in practice because of the companion "pack
- * tight, don't spread" changes made alongside it: cetrafs_alloc_pick_
- * bg() now prefers the owned BG with the LEAST free space (not the
- * first with any), and cetrafs_zg_claim_one_more() now prefers the
- * eligible claim candidate with the LEAST free space too. Both exist
+ * Reachable in practice because allocation packs tight rather than
+ * spreading: cetrafs_alloc_pick_bg() prefers the owned BG with the LEAST
+ * free space (not the first with any), and cetrafs_zg_claim_one_more()
+ * prefers the eligible claim candidate with the LEAST free space too. Both exist
  * so a node's own usage concentrates into as few ZGs as possible --
  * without that, ordinary even spreading across every owned ZG would
  * mean none of them ever goes back to fully empty after its first use,
  * and this function would have nothing to do.
  *
  * Releasing doesn't endanger any data: ownership only gates which ZG a
- * node may allocate *new* blocks from -- reading, writing, or freeing
- * an existing block never checks current ownership (alloc.c's
- * cetrafs_free_data_block() resolves a block's BG purely from its
- * LBA). This only ever releases a ZG with zero live data anyway, both
+ * node may allocate *new* blocks from -- reading or writing an existing
+ * block never checks it, and a free resolves the block's BG from its LBA
+ * and goes to whoever owns that BG's ZG now (freed directly when ours,
+ * queued for the owner otherwise: __cetrafs_free_data_extent()). This only ever releases a ZG with zero live data anyway, both
  * because that's the only state this policy is confident is truly
  * surplus and because it sidesteps the question of "is releasing a ZG
  * with live data in it actually safe" entirely.

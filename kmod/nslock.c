@@ -1703,7 +1703,7 @@ void cetrafs_nslock_release_set(struct inode **inodes, int n)
 
     /* Free-count deltas batched by this operation (alloc.c/zonegroup.c)
      * are made durable here -- the namespace operation's durability
-     * boundary, exactly as the old cetrafs_ns_unlock() was.
+     * boundary.
      *
      * Once per OPERATION, not once per lock: each flush is a synchronous
      * write of every dirty BG descriptor and ZG record, which on a real

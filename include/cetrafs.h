@@ -725,7 +725,10 @@ typedef struct {
     __le16 zg_id;                 /* 0..zone_group_count-1 (also validates the sector) */
     __le16 owner_node_id;         /* node currently responsible */
     __le64 free_data_blocks;      /* sum of free blocks across member BGs */
-    __le64 hb_seq;                /* heartbeat seq from owner */
+    __le64 hb_seq;                /* bumped by every ownership swap (claim,
+                                   * re-assert, release), not by heartbeats:
+                                   * a steal lands only on the value its stale
+                                   * verdict read (cetrafs_zg_cas_mutate()) */
     __le64 hot_checksum;          /* CRC32C over [0, CETRAFS_HOT_SECTOR) with this field zeroed */
     /*
      * Free capacity of UNOWNED Block Groups sharded to this record

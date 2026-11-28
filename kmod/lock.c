@@ -4535,21 +4535,15 @@ static void __cetrafs_lock_release(struct inode *inode, const struct cetrafs_clo
         ktime_t t_data, t_inode, t_bg, t_leaf;
 
         /*
-         * Flush this node's own dirty data pages to the real device
-         * before releasing the cross-node lock. Needed now that
-         * file.c's cetrafs_get_block() no longer syncs its per-block
-         * inode update on every allocation (see
-         * inode.c's __cetrafs_write_raw_inode() comment) -- the actual
-         * file *data* was already only ever written back
-         * asynchronously, so without this, a different node opening
-         * this file the instant after this close() releases the lock
-         * could see stale/incomplete content that just hadn't reached
-         * the shared device yet. The final write_raw_inode() below
-         * (sync=true) then durably persists the lock-clear along with
-         * whatever extent/size bookkeeping is already sitting
-         * unsynced in the buffer cache from this write session.
-         */
-        /* A failure here is logged and NOT acted on: the data cannot be
+         * Flush this node's own dirty data pages to the device before
+         * releasing the cross-node lock: file data is written back
+         * asynchronously, so without this a node opening the file the
+         * instant after this close() releases the lock could read
+         * content that has not reached the shared device yet. The
+         * publish below (cetrafs_lock_publish_and_clear()) then carries
+         * the record and the lock clear together.
+         *
+         * A failure here is logged and NOT acted on: the data cannot be
          * retried (failed writeback leaves the pages clean), and the
          * chosen behaviour is to publish anyway. What reports it to the
          * application is ->flush (cetrafs_file_flush()), which ran this
