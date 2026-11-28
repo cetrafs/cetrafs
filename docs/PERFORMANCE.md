@@ -855,6 +855,38 @@ aimed at the inode table is refused, and the table is not written),
 bitmap is refused), `tests/kernel/dirent_read_addr.sh` (the dirent
 reader's address check).
 
+## 26. The owned-block walk reruns on any tree move on the node
+
+`cetrafs_raw_inode_for_each_owned_block()` (file.c) feeds the scrub's
+reference set, and a tree move can hide entries from a walk that
+overlaps it -- a hidden block reads as unreferenced, and the scrub
+frees on that verdict (rule 6). The walk has no inode in hand, so the
+overlap test is module-wide (`cetrafs_tree_moves_begun/ended`): a move
+in ANY file on the node reruns the walk, and after
+`CETRAFS_TREE_MOVE_RERUNS` (200) overlapped passes it answers `-EIO`
+and the scrub abandons that cycle, freeing nothing. A per-inode
+sequence would rerun only for moves in the file walked; it stays
+module-wide because the cost does not justify a second freshness
+mechanism on a path whose verdicts free blocks.
+
+**Measured:** 12 minutes on an FC LUN, six preallocated 4 GiB images,
+one writer each doing 4 KiB random O_DIRECT writes with an fsync after
+every write -- every write converts a preallocated block, the case that
+moves the tree most -- with the scrub cycling every second. Of 1,032
+walks, 3 reran, once each; none needed a second rerun and none reached
+`-EIO`. 44 of 45 scrub cycles completed, the last still running when
+the counters were read, and none was abandoned. The tree-move counters
+are not exported, so the overlap rate itself was not measured; the
+rerun count is the signal. `tree_move_reruns` in procfs `info` counts
+reruns in production.
+
+**Guarded by:** `tests/kernel/convert_split_no_flush.sh` case 4 forces
+a second pass of the walk (`owned_count_rerun_once`) and checks a count
+taken through it. `tests/kernel/split_hides_extent.sh` covers the same
+rerun rule on the lookup path (`tree_move_rerun_off` is its control).
+No suite stages a move overlapping the scrub's own walk; the rerun
+there is the same loop, not a separate test.
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two
