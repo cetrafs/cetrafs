@@ -3424,8 +3424,10 @@ MODULE_PARM_DESC(apply_times_decline, "TEST ONLY: unpublished atime/mtime declin
  * their sector before they return -- and the baseline is installed from
  * the file-sector image, where they read as zero.
  *
- * Called with inode_lock and invalidate_lock held, which every local
- * writer of these fields holds too.
+ * Called with inode_lock held. The refresh's apply also holds
+ * invalidate_lock, the lock a page fault's i_blocks update holds; the
+ * cold reconcile's size apply (cetrafs_inode_apply_size_from_raw())
+ * holds inode_lock only, so a fault is not excluded there.
  */
 static bool cetrafs_inode_has_unpublished_state(struct inode *inode)
 {
@@ -3532,6 +3534,13 @@ enum cetrafs_apply_decline {
 static int __cetrafs_apply_raw_to_vfs_inode(struct inode *inode, const cetrafs_inode_t *raw,
                                             enum cetrafs_apply_decline *why, bool pub_held, u64 epoch);
 
+static atomic64_t cetrafs_label_invalidations = ATOMIC64_INIT(0);
+
+u64 cetrafs_label_invalidation_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_label_invalidations);
+}
+
 /*
  * An LSM's cached inode label (class 42's sibling of S_NOSEC). A peer's
  * setxattr of security.* reaches this node as a record refresh, which
@@ -3545,13 +3554,6 @@ static int __cetrafs_apply_raw_to_vfs_inode(struct inode *inode, const cetrafs_i
  * window may not have moved ctime.
  * Caller holds inode_lock.
  */
-static atomic64_t cetrafs_label_invalidations = ATOMIC64_INIT(0);
-
-u64 cetrafs_label_invalidation_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_label_invalidations);
-}
-
 static bool cetrafs_inode_label_may_be_stale(struct inode *inode, const cetrafs_inode_t *raw)
 {
     u64 ctime_ns = cetrafs_le64(raw->ctime);
