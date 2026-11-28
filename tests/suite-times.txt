@@ -1,4 +1,4 @@
-# seconds each suite took, from: r104.log gate-tbox2.log gate-tbox3.log gate-local.log 
+# seconds each suite took, from 4 run.sh log(s)
 # regenerate with: tests/split.sh -r <run.sh log>...
 image/data_align.sh 12
 image/dkms_builds_without_werror.sh 0

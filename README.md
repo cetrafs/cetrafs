@@ -146,7 +146,8 @@ In this repo:
 - **With multipath:** check that path failure surfaces as an I/O error
   *before* peers declare the node dead. When every path drops,
   dm-multipath **queues** I/O for `no_path_retry x polling_interval`
-  seconds rather than failing it — the stock HPE 3PAR entry is 90 s — and
+  seconds rather than failing it — 90 s in the stock multipath-tools
+  entry for one widely deployed enterprise array — and
   the node cannot heartbeat either, because its heartbeat is queued
   behind the same dead paths. If that exceeds the stale window, peers
   reclaim its Zone Groups while its writes are still pending, and those

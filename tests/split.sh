@@ -69,7 +69,7 @@ assign() {
 record() {
     local tmp="$TIMES.tmp.$$"
     {
-        echo "# seconds each suite took, from: $(for l in "$@"; do basename "$l"; done | tr '\n' ' ')"
+        echo "# seconds each suite took, from $# run.sh log(s)"
         echo "# regenerate with: tests/split.sh -r <run.sh log>..."
         # The results table: "<path>  PASS|FAIL  N passed  N failed  <dur>".
         # A later log wins over an earlier one for the same suite.
