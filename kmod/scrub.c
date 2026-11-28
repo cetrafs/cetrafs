@@ -190,17 +190,18 @@ u64 cetrafs_scrub_shadow_foreign_count(void)
     return (u64) atomic64_read(&cetrafs_scrub_shadow_foreign);
 }
 
-/* TEST ONLY: act on the verdict even though the Block Group has been
- * allocated from since the evidence was gathered -- the negative control
- * for cetrafs_bg_chunk.bg_alloc_seq. With it, a concurrent workload gets
- * blocks freed out from under files that were just given them.
- * tests/kernel/churn_oracle.sh is what measures the difference. */
 /* TEST ONLY: hold the scrub between its verdict (pass 2) and its frees,
  * so a test can release a run inside that window. */
 static unsigned int cetrafs_scrub_verdict_stall_ms;
 cetrafs_test_param(scrub_verdict_stall_ms, cetrafs_scrub_verdict_stall_ms, uint, 0644);
 MODULE_PARM_DESC(scrub_verdict_stall_ms, "TEST ONLY: ms to hold between the scrub's verdict and its frees");
 
+/* TEST ONLY: act on the verdict even though the Block Group has been
+ * allocated from since the evidence was gathered -- the negative control
+ * for cetrafs_bg_chunk.bg_alloc_seq. With it, a concurrent workload gets
+ * blocks freed out from under files that were just given them.
+ * tests/kernel/churn_oracle.sh is what measures the difference. (Its
+ * MODULE_PARM_DESC is below, after scrub_bg_moved_late's.) */
 static bool cetrafs_scrub_ignore_alloc_seq;
 cetrafs_test_param(scrub_ignore_alloc_seq, cetrafs_scrub_ignore_alloc_seq, bool, 0644);
 /* TEST ONLY: at the next free's ownership check, the Block Group reads as
@@ -432,9 +433,12 @@ static void scrub_mark_ref(void *ctxp, u64 phys, u32 len)
 }
 
 /* Clear every ref set, then walk all ALLOCATED inodes marking referenced
- * blocks. Returns -EIO if any allocated inode's record or extent tree can't
- * be read -- its references are then UNKNOWN and the whole cycle must free
- * nothing. */
+ * blocks, then every owned Zone Group's pending-free queue. Nonzero means
+ * the references are UNKNOWN and the whole cycle must free nothing: -EIO
+ * when the inode bitmap, an allocated inode's record or extent tree, or a
+ * queue can't be read; -EAGAIN when the layout can't be refreshed or an
+ * allocated record was never written; -EINTR when the scrub is draining;
+ * -EINVAL with no superblock. */
 static int scrub_build_refset(struct cetrafs_scrub *s, struct scrub_ctx *ctx, bool fresh)
 {
     struct super_block *sb = s->sb;
@@ -521,10 +525,10 @@ static int scrub_build_refset(struct cetrafs_scrub *s, struct scrub_ctx *ctx, bo
          * it is the one whose verdict FREES.
          *
          * The exemption list in this file's header covers the
-         * speculative run behind the written block, and point 2 argues
-         * that a real allocation commits its extent "within one
-         * get_block() -- milliseconds", which the two-pass gap then
-         * dwarfs. That was true before the shadow existed. With it, a
+         * speculative run behind the written block, and point 2 counts
+         * on a real allocation normally committing its extent within one
+         * get_block(), which the two-pass gap then dwarfs. That was true
+         * of the on-disk record before the shadow existed. With it, a
          * single large write holds tens of thousands of blocks
          * unpublished for as long as the writer goes without syncing,
          * and the scrub freed them under a live file: the allocator
@@ -861,11 +865,14 @@ static int scrub_free_confirmed(struct cetrafs_scrub *s, struct scrub_bg *b, u64
          *
          * Being FENCED is already handled: cetrafs_free_data_extent()
          * refuses with -EIO. Losing the ZG while NOT fenced is the
-         * dangerous one, and it is dangerous in a non-obvious way: the
-         * free does not fail, it silently becomes a foreign free QUEUED
-         * to the new owner, who then applies it to a block it has since
-         * allocated for itself. Cached lookup, the same one the
-         * per-block allocation path trusts.
+         * dangerous one, and it was dangerous in a non-obvious way: the
+         * free did not fail, it silently became a foreign free QUEUED
+         * to the new owner, who then applied it to a block it had since
+         * allocated for itself. The scrub's free now never queues and
+         * re-asks the owner under alloc_mutex itself (-EAGAIN,
+         * cetrafs_free_data_extent_unless_reserved(), audit BC-17); this
+         * check abandons the group early. Cached lookup, the same one
+         * the per-block allocation path trusts.
          */
         if (!cetrafs_sb_zg_owned_cached(sb, b->zg_id)) {
             pr_info("scrub: ZG %u stopped being ours mid-cycle -- abandoning BG %u\n", b->zg_id, b->bg_id);
@@ -966,9 +973,12 @@ static int scrub_free_confirmed(struct cetrafs_scrub *s, struct scrub_bg *b, u64
             }
             atomic64_inc(&cetrafs_scrub_free_calls);
             if (ret == -EAGAIN) {
-                /* A run was released since the verdict: it is somebody's
-                 * data now, and the evidence predates it. Same answer as
-                 * a moved allocation count -- abandon, retry next cycle. */
+                /* The evidence predates the free: a run was released or a
+                 * block allocated since the verdict, a held-back tree
+                 * edit sits in the range, or the group is not this
+                 * node's any more (cetrafs_free_data_extent_unless_reserved()).
+                 * Same answer as a moved allocation count -- abandon,
+                 * retry next cycle. */
                 pr_debug("scrub: a reservation was released since the verdict -- abandoning BG %u\n", b->bg_id);
                 break;
             }
