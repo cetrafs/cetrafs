@@ -369,7 +369,7 @@ struct scrub_bg {
     u32 nruns, capruns;
     u32 rcur;            /* pass 2's cursor into runs[]: it asks ascending bits */
     u64 alloc_seq;       /* allocations in this BG when the evidence was taken */
-    u64 resv_seq;        /* reservation releases when the evidence was taken */
+    u64 resv_seq;        /* reservation releases in this BG's data region when the evidence was taken */
 };
 
 /* Consecutive candidates [start, start+len), block indices into the BG. */
@@ -1516,7 +1516,7 @@ static void cetrafs_scrub_cycle(struct cetrafs_scrub *s)
          * describe the state afterwards. */
         for (i = from; i < to; i++) {
             ctx.bgs[i].alloc_seq = cetrafs_sb_bg_alloc_seq(sb, ctx.bgs[i].bg_id);
-            ctx.bgs[i].resv_seq = cetrafs_sb_resv_seq(sb);
+            ctx.bgs[i].resv_seq = cetrafs_sb_resv_seq_range(sb, ctx.bgs[i].data_start, ctx.bgs[i].data_count);
         }
 
         /* Frees in flight anywhere (cetrafs_frees_quiet()): a block an

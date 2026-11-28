@@ -314,6 +314,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "scrub_reclaimed: %llu\n", cetrafs_scrub_reclaimed_count());
     seq_printf(m, "scrub_orphan_inodes_reclaimed: %llu\n", cetrafs_scrub_orphans_count());
     seq_printf(m, "scrub_cycles: %llu\n", cetrafs_scrub_cycle_count());
+    seq_printf(m, "resv_releases: %llu\n", cetrafs_sb_resv_seq_range(sb, 0, 0)); /* node-wide */
     seq_printf(m, "scrub_inflight_skips: %llu\n", cetrafs_scrub_inflight_skip_count());
     seq_printf(m, "scrub_dead_journal_skips: %llu\n", cetrafs_scrub_dead_journal_skip_count());
     seq_printf(m, "scrub_dead_journal_kept: %llu\n", cetrafs_scrub_dead_journal_kept_count());

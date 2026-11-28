@@ -1762,7 +1762,10 @@ int cetrafs_alloc_data_run_resv(struct super_block *sb, u32 bg_id, u64 count, u6
                                 struct cetrafs_resv_span *span);
 int cetrafs_free_data_extent_unless_reserved(struct super_block *sb, u64 lba, u32 count, u64 resv_seq,
                                              const u64 *alloc_seq, u64 *out_freed);
-u64 cetrafs_sb_resv_seq(struct super_block *sb);
+/* The reservation-release count a scrub verdict over a Block Group's
+ * data region rests on (fs.c): per bucket of LBA chunks. */
+#define CETRAFS_RESV_SEQ_BUCKETS 1024
+u64 cetrafs_sb_resv_seq_range(struct super_block *sb, u64 start, u64 count);
 /* fs.c: frees in flight between a publish and its frees (cetrafs_frees_begin()). */
 struct cetrafs_frees_snap {
     u64 local;

@@ -4098,7 +4098,8 @@ bool cetrafs_lba_run_is_ours(struct super_block *sb, u64 lba, u64 count)
 }
 
 /* resv_seq: NULL for an owner's free; the scrub passes the registry's
- * release count from before its evidence (cetrafs_sb_resv_seq()). */
+ * release count over this group's data region from before its evidence
+ * (cetrafs_sb_resv_seq_range()). */
 /* TEST ONLY: a one-shot stall where the direct free lets go of
  * alloc_mutex between chunks, and the old loop that asked nothing after
  * it (tests/kernel/free_chunk_fence.sh). */
@@ -4367,7 +4368,7 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
          * covered then and is somebody's data now. Order matters: the
          * count is read AFTER the coverage test, so "unchanged" means no
          * span held this block at any point since the verdict. */
-        if (resv_seq && cetrafs_sb_resv_seq(sb) != *resv_seq) {
+        if (resv_seq && cetrafs_sb_resv_seq_range(sb, data_start, bg.data_block_count) != *resv_seq) {
             ret = -EAGAIN;
             break;
         }

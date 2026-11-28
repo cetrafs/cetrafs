@@ -1105,8 +1105,17 @@ struct cetrafs_sb_info {
      * registry: a span unpublished or re-pointed. A released run has
      * become somebody's data (written and closed, committed by a
      * defrag), so a scrub verdict taken before the release may not free
-     * on it -- see cetrafs_sb_resv_seq(). */
+     * on it -- see cetrafs_sb_resv_seq_range(). One count for the
+     * whole node, and one per bucket of the device's LBA space: a
+     * release can only hide a block inside the run it released, so a
+     * verdict asks only the buckets its own Block Group covers -- the
+     * node-wide count let any release anywhere abandon every verdict
+     * (audit 2026-11-22 N-149). */
     u64 resv_seq;
+    u64 resv_seq_bucket[CETRAFS_RESV_SEQ_BUCKETS];
+    /* A bucket's chunk: the Block Group size rounded up to a power of
+     * two, so a group's data region falls in at most two chunks. */
+    unsigned int resv_chunk_shift;
 
     /* Frees in flight: operations between a publish that dropped blocks
      * and the frees of those blocks (cetrafs_frees_begin()). The count
@@ -3542,6 +3551,7 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
         sbi->zg_count = zg_cnt;
         sbi->bg_size_blocks = bg_size_blocks;
         sbi->bg_regions_start = bg_regions_start;
+        sbi->resv_chunk_shift = clamp_t(unsigned int, order_base_2(max_t(u64, bg_size_blocks, 1)), 10, 40);
         /* On unless an operator turns them off -- see the field
          * comments. Never persisted: a switch that survived a remount
          * would be a mount option or an on-disk flag, and this is
@@ -5616,6 +5626,39 @@ struct xarray *cetrafs_sb_deferred(struct super_block *sb)
  * the lock, so the dying task left the super lock held and every later
  * mount hung on it forever.
  */
+/* TEST ONLY: every verdict asks the node-wide count, as before audit
+ * 2026-11-22 N-149 -- the control of tests/kernel/scrub_resv_seq_local.sh. */
+static bool cetrafs_resv_seq_global;
+cetrafs_test_param(resv_seq_global, cetrafs_resv_seq_global, bool, 0644);
+MODULE_PARM_DESC(resv_seq_global, "TEST ONLY: a scrub verdict is abandoned by a reservation release anywhere");
+
+/* The buckets [start, start + count) falls in, as [*first, *last] chunk
+ * numbers; every bucket when the range covers them all. */
+static bool cetrafs_resv_chunks(const struct cetrafs_sb_info *sbi, u64 start, u64 count, u64 *first, u64 *last)
+{
+    if (!count)
+        return false;
+    *first = start >> sbi->resv_chunk_shift;
+    *last = (start + count - 1) >> sbi->resv_chunk_shift;
+    if (*last - *first >= CETRAFS_RESV_SEQ_BUCKETS - 1) {
+        *first = 0;
+        *last = CETRAFS_RESV_SEQ_BUCKETS - 1;
+    }
+    return true;
+}
+
+/* Blocks [start, start + count) left the registry. Under resv_list_lock. */
+static void cetrafs_resv_left_locked(struct cetrafs_sb_info *sbi, u64 start, u64 count)
+{
+    u64 c, first, last;
+
+    sbi->resv_seq++;
+    if (!cetrafs_resv_chunks(sbi, start, count, &first, &last))
+        return;
+    for (c = first; c <= last; c++)
+        sbi->resv_seq_bucket[c % CETRAFS_RESV_SEQ_BUCKETS]++;
+}
+
 void cetrafs_resv_publish(struct super_block *sb, struct cetrafs_resv_span *span, u64 start, u32 count)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
@@ -5630,7 +5673,7 @@ void cetrafs_resv_publish(struct super_block *sb, struct cetrafs_resv_span *span
      * bump would only stop every scrub free for as long as it grows. */
     if (!list_empty(&span->link) &&
         !(start <= span->start && start + count >= span->start + span->count))
-        sbi->resv_seq++;
+        cetrafs_resv_left_locked(sbi, span->start, span->count);
     span->start = start;
     span->count = count;
     if (list_empty(&span->link))
@@ -5655,7 +5698,7 @@ void cetrafs_resv_unpublish(struct super_block *sb, struct cetrafs_resv_span *sp
     spin_lock(&sbi->resv_list_lock);
     if (!list_empty(&span->link)) {
         list_del_init(&span->link);
-        sbi->resv_seq++;
+        cetrafs_resv_left_locked(sbi, span->start, span->count);
     }
     span->start = 0;
     span->count = 0;
@@ -5663,22 +5706,32 @@ void cetrafs_resv_unpublish(struct super_block *sb, struct cetrafs_resv_span *sp
 }
 
 /*
- * How many times blocks have left the reservation registry. The scrub
- * takes it before the reference set its frees rest on, and frees a block
- * only if, at that instant, the block is covered by no span AND this has
- * not moved: then no span held the block at any point since the evidence
- * was taken, so no released run can have turned it into data the
- * evidence does not show (tests/kernel/scrub_vs_released_run.sh).
+ * How many times blocks inside [start, start + count) -- a Block Group's
+ * data region -- may have left the reservation registry. The scrub takes
+ * it before the reference set its frees rest on, and frees a block only
+ * if, at that instant, the block is covered by no span AND this has not
+ * moved: then no span held the block at any point since the evidence was
+ * taken, so no released run can have turned it into data the evidence
+ * does not show (tests/kernel/scrub_vs_released_run.sh). A release
+ * outside the range cannot: its blocks are not in it. Counted per bucket
+ * of LBA chunks, a release bumping every bucket its run touches, so two
+ * ranges sharing a bucket only abandon each other more often, never less
+ * (tests/kernel/scrub_resv_seq_local.sh).
  */
-u64 cetrafs_sb_resv_seq(struct super_block *sb)
+u64 cetrafs_sb_resv_seq_range(struct super_block *sb, u64 start, u64 count)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
-    u64 v;
+    u64 v = 0, c, first, last;
 
     if (!sbi)
         return 0;
     spin_lock(&sbi->resv_list_lock);
-    v = sbi->resv_seq;
+    if (READ_ONCE(cetrafs_resv_seq_global) || !cetrafs_resv_chunks(sbi, start, count, &first, &last)) {
+        v = sbi->resv_seq;
+    } else {
+        for (c = first; c <= last; c++)
+            v += sbi->resv_seq_bucket[c % CETRAFS_RESV_SEQ_BUCKETS];
+    }
     spin_unlock(&sbi->resv_list_lock);
     return v;
 }
