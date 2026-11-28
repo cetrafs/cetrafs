@@ -428,6 +428,16 @@ static int cetrafs_zg_cas_mutate(void *image, unsigned int len, void *priv)
 static bool cetrafs_zg_cas_contended_once;
 cetrafs_test_param(zg_cas_contended_once, cetrafs_zg_cas_contended_once, bool, 0644);
 MODULE_PARM_DESC(zg_cas_contended_once, "TEST ONLY: the next Zone Group swap runs out of retries");
+/* TEST ONLY: the next mount re-assert reads as beaten by a peer's steal
+ * (the swap's answer when the owner moved), without running it; and the
+ * old pass-1 count, which counted the group before the re-assert --
+ * tests/kernel/zg_reassert_lost_claims.sh and its control (N-118). */
+static bool cetrafs_zg_reassert_lost_once;
+cetrafs_test_param(zg_reassert_lost_once, cetrafs_zg_reassert_lost_once, bool, 0644);
+MODULE_PARM_DESC(zg_reassert_lost_once, "TEST ONLY: the next mount re-assert of a Zone Group reads as taken by a peer");
+static bool cetrafs_zg_count_before_reattach;
+cetrafs_test_param(zg_count_before_reattach, cetrafs_zg_count_before_reattach, bool, 0644);
+MODULE_PARM_DESC(zg_count_before_reattach, "TEST ONLY: a mount counts a Zone Group as owned before re-asserting it");
 
 static int cetrafs_zg_cas(struct super_block *sb, u32 zg_id, struct cetrafs_zg_cas_ctx *ctx)
 {
@@ -1371,7 +1381,12 @@ static int __cetrafs_zg_try_claim_one(struct super_block *sb,
          */
         struct cetrafs_zg_cas_ctx rctx = {.my_node_id = my_node_id, .claim = true, .reassert = true};
 
-        ret = cetrafs_zg_cas(sb, zg_id, &rctx);
+        if (xchg(&cetrafs_zg_reassert_lost_once, false)) {
+            ret = -EBUSY; /* TEST ONLY: as a steal that landed first answers */
+            rctx.owner_moved = true;
+        } else {
+            ret = cetrafs_zg_cas(sb, zg_id, &rctx);
+        }
         if (ret == -EBUSY && rctx.owner_moved) {
             pr_warn("ZG claim: ZG %u was taken by a peer while this node was away\n", zg_id);
             ret = 0;
@@ -2105,15 +2120,21 @@ int cetrafs_zg_claim_unowned(struct super_block *sb,
         if (le16_to_cpu(zg->owner_node_id) != (u16) my_node_id)
             continue;
 
-        owned++;
-
         ret = cetrafs_zg_try_claim_one(sb, z, my_node_id, at_mount, /*may_wait=*/true, &did_claim);
         if (cetrafs_zg_skip_unreadable(ret))
             continue; /* damaged: left alone */
         if (ret)
             goto out;
         /* did_claim is always false here (already ours); replay already
-         * ran inside cetrafs_zg_try_claim_one()'s already_ours branch. */
+         * ran inside cetrafs_zg_try_claim_one()'s already_ours branch.
+         * Counted only once it is ours in the cache (or a claim of ours
+         * is finishing it): a mount's re-assert that a peer's steal beat
+         * leaves the record's word behind and the group not ours, and
+         * counting it skipped pass 2 -- the mount owned nothing and said
+         * it owned one (audit 2026-11-22 N-118). */
+        if (READ_ONCE(cetrafs_zg_count_before_reattach) || cetrafs_sb_zg_owned_cached(sb, z) ||
+            cetrafs_sb_zg_claiming(sb, z))
+            owned++;
     }
 
     /* Pass 2: only if we own nothing at all yet, claim exactly one. */

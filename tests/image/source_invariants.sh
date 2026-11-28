@@ -2627,6 +2627,7 @@ cetrafs_tree_resv_fill final:test-injection-convert_append_nospc
 cetrafs_tree_alloc_block final:test-injection-convert_append_nospc
 cetrafs_tree_block_anywhere final:test-injection-tree_alloc_fail_at'
 C43_REG_EBUSY='cetrafs_lock_defrag_stop_relock waits:schedule_timeout_killable
+__cetrafs_zg_try_claim_one final:test-injection-zg_reassert_lost_once
 cetrafs_deferred_unreachable waits:msleep
 cetrafs_deferred_claim waits:msleep
 cetrafs_lock_suspend waits:cetrafs_lock_defrag_stop_relock
