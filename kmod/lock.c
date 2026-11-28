@@ -4672,8 +4672,8 @@ static void __cetrafs_lock_release(struct inode *inode, const struct cetrafs_clo
         /*
          * Durably flush any BG/ZG free_data_blocks adjustment this write
          * session deferred (alloc.c's cetrafs_bg_adjust_free_blocks(),
-         * zonegroup.c's cetrafs_zg_adjust_free_blocks(), batched via
-         * fs.c's cetrafs_sb_mark_bg_free_dirty()/_mark_zg_free_dirty())
+         * zonegroup.c's cetrafs_zg_adjust_free_blocks(), accrued in
+         * memory by fs.c's cetrafs_sb_accrue_bg_free()/_zg_free())
          * -- same reasoning as the data/inode flushes just above: a
          * peer's statfs reading "cold" right after this close must see
          * this write's real space consumption, not whatever's left over

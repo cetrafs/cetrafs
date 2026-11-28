@@ -1787,8 +1787,8 @@ struct cetrafs_bg_geom {
 };
 
 /* CRC32C over a BG descriptor block with its checksum field treated as
- * zero -- three-segment, same reasoning as zonegroup.c's
- * cetrafs_zg_crc_verify() (the struct is a full block; no stack copy). */
+ * zero, in three segments: the struct is a full block, so no stack copy
+ * with the field zeroed. */
 static u32 cetrafs_bg_crc_verify(const void *raw)
 {
     static const u8 zero[8] = {0};

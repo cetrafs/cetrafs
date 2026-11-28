@@ -178,7 +178,7 @@ MODULE_PARM_DESC(dirent_tear_lock_ignored, "TEST ONLY: a torn dirent block under
  * journaled. A block that stays torn while ANOTHER node holds that lock
  * is that node's write: in flight on a slow path, or stopped by its
  * death -- and then the reclaim that breaks the lock replays its
- * journal first (cetrafs_inode_ns_lock()), which rewrites the block.
+ * journal first (nslock.c, the stale-holder path), which rewrites the block.
  * Counted as damage, one node's crash raised needs-fsck on every node
  * that listed the directory within the stale window, and stopped each
  * of them under corruption=stop (audit 2026-11-15 M-16/BM-26). Read

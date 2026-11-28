@@ -487,36 +487,14 @@ int cetrafs_zg_get_info_unmarked(struct super_block *sb, u32 zg_id, struct cetra
 }
 
 /*
- * Adjust ZG #zg_id's cached free_data_blocks aggregate by 'delta' and
- * restamp its checksum -- the ZG-level counterpart to alloc.c's
- * cetrafs_bg_adjust_free_blocks(), called from there (via bg->owner_zg,
- * already in hand after reading the BG descriptor) every time a BG's
- * own free_data_blocks changes.
- *
- * to close a real gap that a real
- * fallocate(FALLOC_FL_PUNCH_HOLE) test
- * concretely demonstrated via fsck: a partial punch correctly updated
- * BG0's free_data_blocks but left ZG0's own aggregate frozen at its
- * pristine mkfs-time value, so fsck's "ZG free_data_blocks == sum of
- * its BGs'" cross-check failed the moment a real net space change
- * happened (not just a write immediately undone by a matching unlink,
- * which nets to zero and never exposed this).
- *
- * Mutates bh->b_data in place (no stack copy of the full block -- same
- * reasoning as cetrafs_bg_adjust_free_blocks() and this file's own
- * cetrafs_zg_crc_verify() above) and only *marks* this ZG dirty
- * (cetrafs_sb_mark_zg_free_dirty()), deferring the actual sync to
- * cetrafs_flush_dirty_free_counts() at the same durability boundaries
- * the BG side already uses. This is not optional batching -- a plain
- * sb_bread() + unconditional sync_dirty_buffer() here (matching this
- * file's own cetrafs_write_zg(), which *does* sync every call, for its
- * much rarer ownership-change callers) would reintroduce exactly the
- * one-real-device-round-trip-per-block regression alloc.c's own
- * comment already documents having had to fix once.
- *
- * free_data_blocks is __le64 here (unlike cetrafs_block_group_t's
- * plain-native field), matching this struct's existing __le* fields
- * throughout -- see cetrafs_write_zg() for the same convention.
+ * Adjust ZG #zg_id's free_data_blocks aggregate by 'delta' -- the
+ * ZG-level counterpart to alloc.c's cetrafs_bg_adjust_free_blocks(),
+ * called from there every time a BG's own free count changes, so fsck's
+ * "ZG free_data_blocks == sum of its BGs'" cross-check holds. In memory
+ * only: the delta is accrued (cetrafs_sb_accrue_zg_free()) and applied
+ * to the record by cetrafs_flush_dirty_free_counts() at the next
+ * durability boundary, one CAS per dirty Zone Group. Writing the record
+ * per change would cost a device round trip per allocated block.
  */
 int cetrafs_zg_adjust_free_blocks(struct super_block *sb, u32 zg_id, s64 delta)
 {
@@ -676,7 +654,8 @@ static int cetrafs_zg_pool_mutate(void *image, unsigned int len, void *priv)
     /* class 34: the pool is credited by a BG release and debited by a
      * claim, on different nodes. The release credits BEFORE the group
      * reads FREE and a claim debits only AFTER it read the group FREE
-     * (cetrafs_bg_release(), bg_release_pool_order.sh), so a debit
+     * (cetrafs_bg_release_one() via cetrafs_bg_release_counters(),
+     * bg_release_pool_order.sh), so a debit
      * always follows the credit it consumes. Two claims of one group
      * both read it FREE, and the second debit is refused here: if that
      * claim wins, it OWES the debit and lands it once the loser's

@@ -120,7 +120,7 @@ static bool cetrafs_lba_ranges_hit(const struct cetrafs_lba_range *r, u32 n, u64
  * So the superblock copy, the count derived from it, the capacity, the
  * appended table segments and the per-Block-Group state all hang off
  * one cetrafs_bg_layout, published with smp_store_release() and read
- * with smp_load_acquire() (cetrafs_sb_layout()). Every snapshot is
+ * with smp_load_acquire() (cetrafs_sb_layout_of()). Every snapshot is
  * self-consistent; a newer one only ever ADDS Block Groups.
  *
  * Superseded layouts are kept on a list until unmount and never freed
@@ -359,8 +359,8 @@ struct cetrafs_sb_info {
     u64 bg_regions_start;
 
     /* The published Block Group layout (struct cetrafs_bg_layout): read
-     * only through cetrafs_sb_layout(), replaced only by
-     * cetrafs_sb_layout_publish() under layout_mutex. */
+     * only through cetrafs_sb_layout_of(), replaced only by
+     * cetrafs_layout_publish() under layout_mutex. */
     struct cetrafs_bg_layout *layout;
     struct mutex layout_mutex; /* one refresh at a time */
     /* jiffies (|1) of the last refresh that found the volume grown past
@@ -466,9 +466,9 @@ struct cetrafs_sb_info {
      * this mount -- node_id alone can't tell cetrafs_free_sb_info()
      * that, since it's a plain kzalloc()'d u32 that reads as 0 (a real,
      * claimable row index) even when registration was never reached or
-     * itself failed. Guards cetrafs_node_unregister() below: calling it
-     * on an sbi that never actually registered would try to release
-     * some *other* node's row 0 right out from under it. */
+     * itself failed. Guards unmount's cetrafs_node_mark_offline()
+     * (cetrafs_put_super()): called on an sbi that never registered, it
+     * would mark some *other* node's row 0 offline. */
     bool node_registered;
     /* The mount failed before this node's own journal area was replayed
      * (or its claims swept): the teardown must not announce a clean
@@ -1120,7 +1120,7 @@ struct cetrafs_sb_info {
 
 static inline struct cetrafs_bg_layout *cetrafs_sb_layout_of(struct cetrafs_sb_info *sbi)
 {
-    /* Pairs with the release in cetrafs_sb_layout_publish(): whatever
+    /* Pairs with the release in cetrafs_layout_publish(): whatever
      * this returns was fully built before it became visible. */
     return sbi ? smp_load_acquire(&sbi->layout) : NULL;
 }
@@ -9024,11 +9024,6 @@ void cetrafs_sb_set_bg_epoch_keep(struct super_block *sb, u32 bg_id, u64 seq)
         WRITE_ONCE(c->bg_count_epoch[i], seq);
 }
 
-/* Same idea as cetrafs_sb_mark_bg_free_dirty() above, for a ZG's own
- * free_data_blocks aggregate -- called by zonegroup.c's cetrafs_zg_
- * adjust_free_blocks(). */
-/* Accrue a pending change to a ZG's free-block aggregate. Applied to the
- * record by cetrafs_flush_dirty_free_counts() below, as one CAS. */
 /*
  * A release queue is full: this node holds a claim on the device -- a
  * namespace lock, a file lock, a presence bit -- that it could not give
@@ -9334,6 +9329,9 @@ int cetrafs_sb_nslock_forget(struct super_block *sb, u64 ino, u64 *generation)
     return found;
 }
 
+/* Accrue a pending change to a ZG's free-block aggregate, in memory
+ * only. Applied to the record by cetrafs_flush_dirty_free_counts(), as
+ * one CAS per dirty Zone Group. */
 void cetrafs_sb_accrue_zg_free(struct super_block *sb, u32 zg_id, s64 delta)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
@@ -9358,38 +9356,6 @@ s64 cetrafs_sb_take_zg_free_delta(struct super_block *sb, u32 zg_id)
     return atomic64_xchg(&sbi->zg_free_delta[zg_id], 0);
 }
 
-/*
- * Sync every BG descriptor and ZG descriptor currently marked dirty by
- * cetrafs_sb_mark_bg_free_dirty()/cetrafs_sb_mark_zg_free_dirty() above,
- * then clear their bits.
- *
- * (BG half) alongside restoring the sync in cetrafs_bg_
- * adjust_free_blocks() (needed so statfs's cross-node free-block count is
- * promptly correct, not just eventually-via-ordinary-writeback) --
- * syncing on every single block allocation reintroduced one real device
- * round trip per block (confirmed via real two-node testing: a 1 MiB
- * write that previously took ~2s took ~40s again). Batching lets a
- * whole write session pay for exactly one sync per BG/ZG it actually
- * touched instead of one per block. Called from lock.c's
- * cetrafs_lock_release() on the last local writer's close -- the same
- * durability boundary this file's own data and inode state already get
- * flushed at -- and once more from cetrafs_free_sb_info() as a belt-
- * and-suspenders catch-all for anything that was never closed before
- * unmount.
- *
- * ZG half added (cetrafs_zg_adjust_free_blocks(), same
- * batching rationale -- a ZG's aggregate changes on every single BG
- * free-count change too, so unconditionally syncing it there would
- * reintroduce the exact same one-round-trip-per-block regression this
- * function already exists to avoid for the BG side).
- *
- * Finds each dirty descriptor's buffer_head via sb_find_get_block() (a
- * cache lookup, not a fresh read -- the content is already correct and
- * sitting in that buffer from the adjust function's own
- * mark_buffer_dirty(), this just needs to push it to the real device)
- * rather than re-reading and re-stamping the block, which would be
- * redundant work for a value that's already right in memory.
- */
 /*
  * How many Zone Groups have a free-count delta accrued but not yet
  * applied.
@@ -9603,6 +9569,15 @@ bool cetrafs_sb_zg_delta_pending(struct super_block *sb, u32 zg_id)
     return atomic64_read(&sbi->zg_free_delta[zg_id]) != 0;
 }
 
+/*
+ * Apply every free-count delta this node has accrued -- per Block Group,
+ * then per Zone Group -- to its record, one CAS per group marked dirty,
+ * and clear the dirty bits, so the flush costs O(groups dirtied since
+ * the last one). Run at the durability boundaries: the last writer's
+ * close, sync_fs, a Zone Group hand-back, unmount. Syncing a count per
+ * allocation instead costs a device round trip per block
+ * (docs/PERFORMANCE.md).
+ */
 int cetrafs_flush_dirty_free_counts(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
