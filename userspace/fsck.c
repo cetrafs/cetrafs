@@ -3527,6 +3527,56 @@ static int fsck_live_check(const char *dev)
     return 1;
 }
 
+/*
+ * The record's block count (stat's st_blocks, in 512-byte sectors) against
+ * what the record holds. The kernel's definition, from every writer of it
+ * (kmod/file.c's append, tree growth, truncate/punch/fallocate rebuilds;
+ * defrag.c's commit; dir.c's new directory; mkfs's root and lost+found):
+ * every extent's length, written and preallocated alike, plus every
+ * external tree block (index and leaf), in 4 KiB blocks times 8. Not the
+ * xattr block: no writer counts it. A count the extents disagree with
+ * passed fsck clean -- the N-293 cold-reconcile race left 504 for 512,
+ * durable (audit 2026-11-22 N-298). -r writes the counted value: the
+ * extents are the truth, so nothing else changes.
+ * Not judged: a deleted record (its count is dropped with it), a walk
+ * that could not see the whole tree, and --live (a peer's unpublished
+ * stat lags its tree for as long as it holds the file open).
+ */
+static void repair_set_blocks(int fd, uint64_t ino, uint64_t sectors)
+{
+    uint8_t blk[CETRAFS_BLOCK_SIZE] = {0};
+    off_t off = fsck_ino_off(ino);
+    cetrafs_inode_t in;
+
+    pread_all(fd, blk, sizeof(blk), off);
+    memcpy(&in, blk, sizeof(in));
+    if (!fsck_record_restampable(&in, ino))
+        return;
+    in.blocks = cetrafs_cpu_to_le64(sectors);
+    cetrafs_inode_stamp_crcs_us(&in);
+    memcpy(blk, &in, sizeof(in));
+    pwrite_all(fd, blk, sizeof(blk), off);
+}
+
+static void fsck_check_block_count(int fd, uint64_t ino, cetrafs_inode_t *in, uint64_t held, int whole,
+                                   uint64_t *problems)
+{
+    uint64_t want = held * (CETRAFS_BLOCK_SIZE / 512), have = cetrafs_le64(in->blocks);
+
+    if (fsck_dead_walk || !whole || live_mode || have == want || cetrafs_test_env("CETRAFS_FSCK_TEST_BLOCKS_UNCHECKED"))
+        return;
+    fprintf(stderr,
+            "ERR: inode %" PRIu64 " blocks=%" PRIu64 " but its extents hold %" PRIu64 " (%" PRIu64
+            " block(s))%s\n",
+            ino, have, want, held, repair_mode ? "" : "; fsck.cetra -r sets the count from the extents");
+    (*problems)++;
+    if (repair_mode && !repair_blocked) {
+        repair_set_blocks(fd, ino, want);
+        in->blocks = cetrafs_cpu_to_le64(want);
+        printf("  set inode %" PRIu64 "'s block count to %" PRIu64 "\n", ino, want);
+    }
+}
+
 /* --- one inode's extent tree, as reachability (userspace/extwalk.h) --- */
 struct fsck_walkctx {
     int fd;
@@ -3536,6 +3586,7 @@ struct fsck_walkctx {
     uint64_t *problems;
     uint64_t *extents_seen;
     int tree_ok;
+    uint64_t held; /* blocks the record holds: every extent's length and every tree block */
 };
 
 static void fsck_walk_read(struct cetrafs_utw *w, uint64_t lba, uint8_t *blk)
@@ -3571,6 +3622,7 @@ static int fsck_walk_bad(struct cetrafs_utw *w, uint64_t lba, int level, enum ce
              * still walked, or its blocks would read as leaked. */
             fsck_salvage_note(c->ino, lba, rlo, rhi);
             fsck_mark_run(c->rc, lba, 1, c->ino); /* the leaf block itself */
+            c->held++;
             c->tree_ok = 1;
             return 1;
         }
@@ -3614,6 +3666,7 @@ static void fsck_walk_node(struct cetrafs_utw *w, uint64_t lba, int level)
 
     (void) level;
     fsck_mark_run(c->rc, lba, 1, c->ino);
+    c->held++;
 }
 
 /* An empty index node is refused by the kernel's append (-EUCLEAN): a tree
@@ -3643,6 +3696,7 @@ static void fsck_walk_leaf(struct cetrafs_utw *w, const cetrafs_extent_t *arr, u
     (void) lba;
     for (uint32_t e = 0; e < n; ++e) {
         fsck_mark_run(c->rc, cetrafs_ee_pblk(&arr[e]), cetrafs_ee_len(&arr[e]), c->ino);
+        c->held += cetrafs_ee_len(&arr[e]);
         *c->problems += fsck_extent_logical(c->ino, &arr[e], rlo, rhi) && !fsck_dead_walk;
         (*c->extents_seen)++;
     }
@@ -5942,17 +5996,20 @@ int main(int argc, char **argv)
                              "be distinguished from leaked ones");
                 continue;
             }
+            uint64_t held = 0;
             {
-                struct fsck_walkctx wc = {fd, ino, &in, &rc, &problems, &extents_seen, 1};
+                struct fsck_walkctx wc = {fd, ino, &in, &rc, &problems, &extents_seen, 1, 0};
                 struct cetrafs_utw w = {&fsck_walk_ops, cetrafs_le64(sb.total_blocks), &wc, NULL, 0};
 
                 (void) cetrafs_utw_walk(&w, &in);
                 fsck_tree_reads += w.reads;
                 tree_ok = wc.tree_ok;
+                held = wc.held;
             }
 
             if (!tree_ok)
                 continue; /* a bad tail already reported; its blocks look leaked, repair refused */
+            fsck_check_block_count(fd, ino, &in, held, whole, &problems);
             problems += fsck_lruns_overlap(ino) && !fsck_dead_walk;
             fsck_salvage_attach_lruns(ino);
 

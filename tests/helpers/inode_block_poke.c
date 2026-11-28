@@ -97,6 +97,8 @@ int main(int argc, char **argv)
         fprintf(stderr, "       %s <backing-file> setlblk <ino> <entry> <lblk> (an inline extent's logical start)\n", argv[0]);
         fprintf(stderr, "       %s <backing-file> reuse <ino> <gen> <node> (a peer reused the number)\n", argv[0]);
         fprintf(stderr, "       %s <backing-file> size <ino>           (print the on-disk size)\n", argv[0]);
+        fprintf(stderr, "       %s <backing-file> setblocks <ino> <n>  (stat's block count, in sectors)\n", argv[0]);
+        fprintf(stderr, "       %s <backing-file> blocks <ino>         (print the on-disk block count)\n", argv[0]);
         fprintf(stderr, "       %s <backing-file> mtime <ino>          (print the on-disk mtime)\n", argv[0]);
         fprintf(stderr, "       %s <backing-file> dump-unstamped <ino>  (dump, G-6 stamps and ns checksum zeroed)\n", argv[0]);
         fprintf(stderr, "       %s <backing-file> nsget <ino>          (print mode (octal) and nlink)\n", argv[0]);
@@ -710,6 +712,22 @@ int main(int argc, char **argv)
 
         pread_all(fd, &rec, sizeof(rec), rec_off);
         printf("%llu\n", (unsigned long long) cetrafs_le64(rec.size));
+    } else if (strcmp(mode, "setblocks") == 0) {
+        /* Set stat's block count (512-byte sectors) and restamp: a
+         * record whose count disagrees with its extents. */
+        cetrafs_inode_t rec;
+        unsigned long long n = (argc > 4) ? strtoull(argv[4], NULL, 0) : 0;
+
+        pread_all(fd, &rec, sizeof(rec), rec_off);
+        rec.blocks = cetrafs_cpu_to_le64(n);
+        cetrafs_inode_stamp_crcs_us(&rec);
+        pwrite_all(fd, &rec, sizeof(rec), rec_off);
+        fprintf(stderr, "inode_block_poke: ino %llu blocks -> %llu\n", (unsigned long long) ino, n);
+    } else if (strcmp(mode, "blocks") == 0) {
+        cetrafs_inode_t rec;
+
+        pread_all(fd, &rec, sizeof(rec), rec_off);
+        printf("%llu\n", (unsigned long long) cetrafs_le64(rec.blocks));
     } else if (strcmp(mode, "mtime") == 0) {
         cetrafs_inode_t rec;
 
