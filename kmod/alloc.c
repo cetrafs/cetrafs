@@ -3689,7 +3689,17 @@ struct cetrafs_bmap_flush_q {
     int err; /* the device's reason, if every failure was a kept refusal (-ENOSPC); else -EIO */
 };
 
-/* Write what is queued; a failed block fails its group. */
+/* Write what is queued; a failed block fails its group.
+ * The batch holds each block's buffer lock across its write, and an
+ * allocator that wants one of those blocks waits in lock_buffer() --
+ * under alloc_mutex, so every allocation on this node waits with it.
+ * That is one batch's round trip (the writes are in flight together),
+ * once per durability boundary that finds bits to write, and it is the
+ * cost of the image being stable while the device reads it: a bit set
+ * mid-write would tear the sector its trailer checksums. Nothing waits
+ * here holding a bitmap block (a hold moves block to block and ends
+ * before any I/O), so the wait cannot be circular (audit 2026-11-22
+ * N-171). */
 static void cetrafs_bmap_flush_q_run(struct super_block *sb, struct cetrafs_bmap_flush_q *q, unsigned long *failed)
 {
     unsigned int i;
