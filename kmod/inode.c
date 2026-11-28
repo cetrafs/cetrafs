@@ -1767,11 +1767,14 @@ enum cetrafs_pub_verdict cetrafs_publish_verdict(struct super_block *sb, u64 ino
 /*
  * Publish a record's FILE-domain sector: size, blocks, atime/mtime,
  * flags and the extent root, from 'src' (whose ns half carries the
- * identity the echo is checked against). Last-writer-wins by design --
- * the file domain has one legitimate writer at a time (the opener, or a
- * presence-gated truncate/defrag) -- but it still goes through the CAS
- * so a reuse of the number can never be written over, and so the
- * namespace sector is physically untouched.
+ * identity the echo is checked against). Last-writer-wins by design:
+ * the file domain has one legitimate writer at a time -- the opener,
+ * which the file lock makes exclusive (under nofilelock only the access
+ * rule of docs/internal/BASICS.md does), or a presence-gated rebuild;
+ * a rebuild passes plan_seq and is refused if the file changed since it
+ * planned. It still goes through the CAS so a reuse of the number can
+ * never be written over, and so the namespace sector is physically
+ * untouched.
  */
 static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const cetrafs_inode_t *src,
                                        struct inode *self, const u64 *plan_seq, const cetrafs_inode_t *old,
@@ -1827,11 +1830,13 @@ static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const c
             if (landed && !READ_ONCE(cetrafs_fd_landed_hidden))
                 *landed = true;
 
-            /* Every caller frees something once this returns -- the old
-             * tree's meta, the blocks a truncate or punch dropped, a
-             * defrag's source run (rule 21). That free must not reach
-             * the device before this publish does, and on a volatile
-             * cache only a flush orders them. A flush the device refuses
+            /* A rebuild frees once this returns -- the old tree's meta,
+             * the blocks a truncate or punch dropped, a defrag's source
+             * run (rule 21) -- and that free must not reach the device
+             * before this publish does; on a volatile cache only a flush
+             * orders them. The other callers (get_block's publish, a
+             * directory's size reconcile, the nslock release) free
+             * nothing after it and pay the same flush. A flush the device refuses
              * here leaves the publish landed and its durability unknown:
              * the free that would follow is what must not happen, so the
              * mount stops (docs/internal/ERRORS.md) and refuses it --
@@ -1850,9 +1855,10 @@ static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const c
              * growing-file hot path. */
             if (self)
                 cetrafs_inode_note_local_file_seq(self, ctx.stamped_seq);
-            /* ...and make it the stat merge's baseline. Every caller is
-             * a LOCAL rebuild (truncate, punch, fallocate, defrag, the
-             * nslock release) that also brings core to these values.
+            /* ...and make it the stat merge's baseline. Every caller
+             * publishes a change made on this node -- a rebuild
+             * (truncate, punch, fallocate, defrag), get_block's publish,
+             * a directory's size reconcile, the nslock release.
              * Left at the previous publish, the next merge read this
              * publish as a change made ELSEWHERE: a defrag that dropped
              * the leaf's 8 sectors, then an append that added 8 back,
@@ -2580,8 +2586,10 @@ MODULE_PARM_DESC(stat_mutate_skip_crc, "TEST ONLY: the stat publish's mutator re
 
 /*
  * The FILE-sector publish (CAS region 1). This is writeback's and
- * close's one record write, and the only path that ever persists a
- * regular file's size/blocks/times/extent-root outside truncate/defrag.
+ * close's one record write, and the only path that persists a regular
+ * file's size/blocks/times/extent-root outside the rebuilds (truncate,
+ * punch and fallocate through cetrafs_rebuild_publish(), and defrag's
+ * commit).
  * It cannot touch the namespace sector at all -- which is the whole
  * v0x0005 point: however stale this node's view, a peer's nlink delta,
  * lock claim or presence bit is physically out of reach.
@@ -3977,8 +3985,11 @@ MODULE_PARM_DESC(refresh_settle_churn, "TEST ONLY: a settle's re-read never agre
  * mutex -- could land between this read and the verdict, then note its
  * stamp, so the note moved on while the read still showed the record
  * before that publish. Applying the read reverted in-core state to a
- * record the device no longer held. Every file-sector publisher now
- * holds the mutex; this settle stays as defence in depth.
+ * record the device no longer held. Every file-sector publisher of an
+ * in-core inode now holds the mutex; the one that does not,
+ * cetrafs_inode_forget_tree(), publishes a dead record's empty tree for
+ * the orphan sweeps (alloc.c, lock.c) and notes no stamp. This settle
+ * stays as defence in depth.
  *
  * Why a re-read settles it: a note is only taken AFTER its publish has
  * landed, and every publish stamps a seq no other write carries. So read
