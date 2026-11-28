@@ -179,7 +179,7 @@ int main(int argc, char **argv)
     }
 
     if (!ino || ino > cetrafs_le32(sb.inodes_count)) {
-        fprintf(stderr, "ino %llu out of range (inodes_count=%u)\n", (unsigned long long) ino, sb.inodes_count);
+        fprintf(stderr, "ino %llu out of range (inodes_count=%u)\n", (unsigned long long) ino, cetrafs_le32(sb.inodes_count));
         return 1;
     }
 
@@ -407,7 +407,7 @@ int main(int argc, char **argv)
             for (uint32_t e = 0; e < n; ++e)
                 blocks += cetrafs_ee_len(&le[e]);
             printf("depth=1 leaf_lba=%llu leaf_entries=%u leaf_blocks=%llu\n", (unsigned long long) lba,
-                   lh->eh_entries, (unsigned long long) blocks);
+                   cetrafs_le16(lh->eh_entries), (unsigned long long) blocks);
         }
     } else if (strcmp(mode, "extset") == 0 && argc == 7) {
         /* One LOGICAL field of one inline extent, nothing else, CRCs

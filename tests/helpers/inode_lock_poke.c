@@ -241,7 +241,7 @@ int main(int argc, char **argv)
     pread_all(fd, &sb, sizeof(sb), 0);
 
     if (!ino || ino > cetrafs_le32(sb.inodes_count)) {
-        fprintf(stderr, "ino %" PRIu64 " out of range (inodes_count=%u)\n", ino, sb.inodes_count);
+        fprintf(stderr, "ino %" PRIu64 " out of range (inodes_count=%u)\n", ino, cetrafs_le32(sb.inodes_count));
         return 1;
     }
 
@@ -288,7 +288,7 @@ int main(int argc, char **argv)
          * compare against -- do not extend this line. A scenario that
          * needs the record's own fields asks for them with --rec
          * below. */
-        printf("owner=%u mode=%u ns_owner=%u readers=0x%" PRIx64 "\n", in.lock_owner_node, in.lock_mode,
+        printf("owner=%u mode=%u ns_owner=%u readers=0x%" PRIx64 "\n", cetrafs_le32(in.lock_owner_node), cetrafs_le32(in.lock_mode),
                cetrafs_le32(in.ns_lock_owner), (uint64_t) cetrafs_le64(in.read_open_nodes));
         close(fd);
         return 0;
@@ -360,7 +360,7 @@ int main(int argc, char **argv)
         printf("inode_lock_poke: ino=%" PRIu64 " read_open_nodes -> 0x%" PRIx64 " suspended_writer_nodes -> 0x%" PRIx64 "\n",
                ino, (uint64_t) cetrafs_le64(in.read_open_nodes), (uint64_t) cetrafs_le64(in.suspended_writer_nodes));
     else if (ns_mode)
-        printf("inode_lock_poke: ino=%" PRIu64 " ns_lock_owner -> %u\n", ino, in.ns_lock_owner);
+        printf("inode_lock_poke: ino=%" PRIu64 " ns_lock_owner -> %u\n", ino, cetrafs_le32(in.ns_lock_owner));
     else
         printf("inode_lock_poke: ino=%" PRIu64 " lock_owner_node -> %u, lock_mode -> %u\n", ino, owner, lock_mode);
     return 0;

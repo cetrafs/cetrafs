@@ -220,7 +220,7 @@ int main(int argc, char **argv)
     pread_all(fd, &sb, sizeof(sb), 0);
 
     if (node_id >= cetrafs_le32(sb.node_table_count)) {
-        fprintf(stderr, "node_id %u out of range (node_table_count=%u)\n", node_id, sb.node_table_count);
+        fprintf(stderr, "node_id %u out of range (node_table_count=%u)\n", node_id, cetrafs_le32(sb.node_table_count));
         return 1;
     }
     if (!cetrafs_le64(sb.node_journal_start) || cetrafs_le32(sb.node_journal_blocks) < 3) {

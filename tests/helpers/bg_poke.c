@@ -163,7 +163,7 @@ int main(int argc, char **argv)
     pread_all(fd, &sb, sizeof(sb), 0);
 
     if (bg_id >= cetrafs_le32(sb.block_group_count)) {
-        fprintf(stderr, "bg_id %u out of range (block_group_count=%u)\n", bg_id, sb.block_group_count);
+        fprintf(stderr, "bg_id %u out of range (block_group_count=%u)\n", bg_id, cetrafs_le32(sb.block_group_count));
         return 1;
     }
 

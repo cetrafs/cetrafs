@@ -3645,13 +3645,13 @@ rm -rf "$LE_P"
 # big-endian one, and a variadic argument gives sparse nothing to check.
 # tests/image/le_printf_scan.py resolves each argument after a format
 # literal (casts stripped, each arm of a conditional) against its
-# declaration and include/cetrafs.h. userspace/ must come back clean; a
+# declaration and include/cetrafs.h. userspace/ and tests/helpers/ must come back clean; a
 # planted file with six raw shapes and one converted line must give
 # exactly the six.
 log "checking no __le value reaches a userspace printf format unconverted (N-269)"
 LEP_SCAN="$ROOT/tests/image/le_printf_scan.py"
-LEP_REAL="$(python3 "$LEP_SCAN" "$ROOT" userspace 2>&1 || true)"
-[ -z "$LEP_REAL" ] && pass "N-269: every __le value a userspace format prints is converted" ||
+LEP_REAL="$(python3 "$LEP_SCAN" "$ROOT" userspace tests/helpers 2>&1 || true)"
+[ -z "$LEP_REAL" ] && pass "N-269: every __le value a userspace or test-helper format prints is converted" ||
     fail "N-269: raw __le printed: $(echo "$LEP_REAL" | head -3 | tr '\n' ' ')"
 LEP_P="$(ct_tmp lep-plant)"
 rm -f "$LEP_P"

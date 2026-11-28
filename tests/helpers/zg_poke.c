@@ -84,7 +84,7 @@ int main(int argc, char **argv)
     pread_all(fd, &sb, sizeof(sb), 0);
 
     if (zg_id >= cetrafs_le32(sb.zone_group_count)) {
-        fprintf(stderr, "zg_id %u out of range (zone_group_count=%u)\n", zg_id, sb.zone_group_count);
+        fprintf(stderr, "zg_id %u out of range (zone_group_count=%u)\n", zg_id, cetrafs_le32(sb.zone_group_count));
         return 1;
     }
 

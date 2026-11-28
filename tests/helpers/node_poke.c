@@ -111,7 +111,7 @@ int main(int argc, char **argv)
     }
 
     if (row >= cetrafs_le32(sb.node_table_count)) {
-        fprintf(stderr, "row %u out of range (node_table_count=%u)\n", row, sb.node_table_count);
+        fprintf(stderr, "row %u out of range (node_table_count=%u)\n", row, cetrafs_le32(sb.node_table_count));
         return 1;
     }
 
@@ -396,6 +396,6 @@ int main(int argc, char **argv)
     close(fd);
 
     printf("node_poke: row=%u state=%u uuid_byte=%02x last_seen=%" PRIu64 " hb_interval=%u\n", row, state,
-           uuid_byte, last_seen, ne.hb_interval_secs);
+           uuid_byte, last_seen, cetrafs_le32(ne.hb_interval_secs));
     return 0;
 }

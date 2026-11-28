@@ -67,7 +67,7 @@ int main(int argc, char **argv)
     uint32_t magic;
     if (is_leaf) {
         if (cetrafs_le16(in.eh.eh_depth) != 1) {
-            fprintf(stderr, "inode %" PRIu64 " is depth %u, not 1 -- it has no external leaf\n", ino, in.eh.eh_depth);
+            fprintf(stderr, "inode %" PRIu64 " is depth %u, not 1 -- it has no external leaf\n", ino, cetrafs_le16(in.eh.eh_depth));
             return 1;
         }
         lba = cetrafs_ei_child(&in.et.idx[0]);
@@ -88,8 +88,8 @@ int main(int argc, char **argv)
 
     if (!strcmp(act, "check")) {
         int ok = (cetrafs_le32(t->magic) == magic && cetrafs_le32(t->crc) == want);
-        printf("blk_tail_poke: %s block %" PRIu64 " magic=0x%08X crc=0x%08X want=0x%08X -> %s\n", kind, lba, t->magic,
-               t->crc, want, ok ? "valid" : "INVALID");
+        printf("blk_tail_poke: %s block %" PRIu64 " magic=0x%08X crc=0x%08X want=0x%08X -> %s\n", kind, lba,
+               cetrafs_le32(t->magic), cetrafs_le32(t->crc), want, ok ? "valid" : "INVALID");
         return ok ? 0 : 1;
     }
     if (!strcmp(act, "corrupt")) {

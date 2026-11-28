@@ -109,7 +109,7 @@ int main(int argc, char **argv)
     uint32_t zg_id = (uint32_t) strtoul(argv[3], NULL, 0);
 
     if (zg_id >= cetrafs_le32(sb.zone_group_count)) {
-        fprintf(stderr, "zg_id %u out of range (zone_group_count=%u)\n", zg_id, sb.zone_group_count);
+        fprintf(stderr, "zg_id %u out of range (zone_group_count=%u)\n", zg_id, cetrafs_le32(sb.zone_group_count));
         return 1;
     }
 

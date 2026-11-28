@@ -182,7 +182,7 @@ int main(int argc, char **argv)
         cetrafs_extent_t *leaves = (cetrafs_extent_t *) (blk + sizeof(*hdr));
 
         if (cetrafs_le16(hdr->eh_magic) != CETRAFS_EXT_MAGIC || entry >= cetrafs_le16(hdr->eh_entries)) {
-            fprintf(stderr, "leaf block invalid or entry %u out of range (entries=%u)\n", entry, hdr->eh_entries);
+            fprintf(stderr, "leaf block invalid or entry %u out of range (entries=%u)\n", entry, cetrafs_le16(hdr->eh_entries));
             return 1;
         }
 
