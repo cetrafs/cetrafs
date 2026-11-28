@@ -2786,7 +2786,9 @@ static int cetrafs_layout_refresh_locked(struct super_block *sb)
             rc = -EIO;
             goto out;
         }
-        memcpy(raw, bh->b_data, sizeof(*raw));
+        /* Under the buffer lock: a local swap of block 0 (the damage
+         * mark, a grow) patches this buffer in place. */
+        cetrafs_bh_copy_stable(bh, raw, sizeof(*raw));
         brelse(bh);
         if (raw->layout_gen == cur->raw.layout_gen) {
             /* The mark only from a read that verifies: a torn one is
@@ -2907,7 +2909,7 @@ static bool cetrafs_layout_current_unlocked(struct super_block *sb)
         return false;
     bh = cetrafs_bread_uncached(sb, CETRAFS_SB_BLOCK_NR);
     if (bh) {
-        memcpy(raw, bh->b_data, sizeof(*raw));
+        cetrafs_bh_copy_stable(bh, raw, sizeof(*raw));
         brelse(bh);
         if (raw->layout_gen == cur->raw.layout_gen) {
             same = true;
@@ -4075,15 +4077,17 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
             {
                 const cetrafs_superblock_t *mine = cetrafs_sb_raw(sb);
                 struct buffer_head *sbh = cetrafs_bread_uncached(sb, CETRAFS_SB_BLOCK_NR);
-                int why = sbh ? 0 : -EIO;
+                cetrafs_superblock_t *ns = sbh ? kmalloc(sizeof(*ns), GFP_KERNEL) : NULL;
+                int why = sbh ? (ns ? 0 : -ENOMEM) : -EIO;
 
-                if (sbh && memcmp(sbh->b_data, mine, sizeof(*mine)) != 0 &&
-                    !(!cetrafs_check_sb_crc(sbh->b_data, sizeof(*mine),
-                                            ((const cetrafs_superblock_t *) sbh->b_data)->checksum) &&
-                      cetrafs_sb_same_layout(mine, (const cetrafs_superblock_t *) sbh->b_data))) {
+                /* Judged on a copy taken under the buffer lock, never on
+                 * the buffer a local swap patches in place. */
+                if (ns)
+                    cetrafs_bh_copy_stable(sbh, ns, sizeof(*ns));
+                if (ns && memcmp(ns, mine, sizeof(*mine)) != 0 &&
+                    !(!cetrafs_check_sb_crc(ns, sizeof(*ns), ns->checksum) && cetrafs_sb_same_layout(mine, ns))) {
                     /* Only the needs-fsck mark moving is not a rewrite: a
                      * peer that found damage records it while we mount. */
-                    const cetrafs_superblock_t *ns = (const cetrafs_superblock_t *) sbh->b_data;
                     bool grow = !cetrafs_check_sb_crc(ns, sizeof(*ns), ns->checksum) &&
                                 le32_to_cpu(ns->magic) == CETRAFS_MAGIC && cetrafs_layout_is_grow_of(mine, ns);
 
@@ -4110,6 +4114,7 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
                 } else if (!sbh) {
                     pr_err("mount: post-registration superblock re-read failed\n");
                 }
+                kfree(ns);
                 brelse(sbh);
                 if (why) {
                     cetrafs_free_sb_info(sb);

@@ -261,6 +261,21 @@ RC="$(root_cmps "$K"/*.c | tr '\n' ' ' | sed 's/ $//')"
     pass "class 61: an unknown publish is judged by cetrafs_publish_verdict() alone" ||
     fail "class 61: extent roots compared outside cetrafs_tree_root_eq(): '$RC' -- judge an unknown publish with cetrafs_publish_verdict()"
 
+# Block 0 is read out of its buffer only through cetrafs_bh_copy_stable():
+# a local swap of block 0 (the damage mark, a grow) patches the cached
+# buffer in place under its lock, and an unlocked copy can see it
+# half-patched (audit 2026-11-22 N-78).
+B0S="$CT_TESTS/image/block0_copy_scan.py"
+B0P="$(mktemp -d)"
+printf 'static int planted_sb(struct super_block *sb, cetrafs_superblock_t *out)\n{\n    struct buffer_head *bh = cetrafs_bread_uncached(sb, CETRAFS_SB_BLOCK_NR);\n\n    memcpy(out, bh->b_data, sizeof(*out));\n    brelse(bh);\n    return 0;\n}\n' >"$B0P/planted.c"
+[ "$(python3 "$B0S" "$B0P/planted.c")" = "$B0P/planted.c:planted_sb" ] &&
+    pass "block 0: control -- a planted unlocked copy of block 0 is found" ||
+    fail "block 0: control -- the planted copy gave '$(python3 "$B0S" "$B0P/planted.c")'"
+rm -rf "$B0P"
+B0="$(python3 "$B0S" "$K"/*.c)"
+[ -z "$B0" ] && pass "block 0: every read of its buffer is a copy under the buffer lock" ||
+    fail "block 0: read out of its buffer without cetrafs_bh_copy_stable(): $(echo $B0)"
+
 # An edited extent-tree block leaves its update through
 # cetrafs_tree_edit_end() alone, which stamps its tail for its level and
 # then holds it back: ten open-coded stamp-then-hold pairs, where one
