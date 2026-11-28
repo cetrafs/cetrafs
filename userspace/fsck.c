@@ -5637,9 +5637,22 @@ int main(int argc, char **argv)
                 "journal entries a mount has not yet replayed -- mount the volume once (replay runs at "
                 "mount) and re-run fsck -r");
 
+        /* A check goes on past them and reports everything (audit
+         * 2026-11-22 N-163): stopping here hid every root, content and
+         * namespace fault behind one bad queue entry or journal slot. The
+         * passes below are safe over what failed here: the content pass
+         * re-reads every queue entry and skips garbage and any entry not
+         * inside one data region (fsck_bg_lookup() on its first and last
+         * block), and no later pass reads a journal slot. The count goes
+         * into the verdict, so the run still exits 1. A repair still
+         * stops: a journal this run could not judge is what the repair
+         * gates are built on, and a blocked drop left its entry queued. */
         if (cl_problems) {
-            fprintf(stderr, "cetrafs fsck: %" PRIu64 " cluster-metadata problem(s) found\n", cl_problems);
-            return 1;
+            fprintf(stderr, "cetrafs fsck: %" PRIu64 " cluster-metadata problem(s) found%s\n", cl_problems,
+                    repair_mode ? "" : " -- checking the rest of the volume");
+            if (repair_mode)
+                return 1;
+            early_problems += cl_problems;
         }
     }
 
