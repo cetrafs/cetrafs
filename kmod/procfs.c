@@ -224,8 +224,8 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
      * monitoring loop, me with a diagnostic one-liner) made the whole
      * volume's descriptors cold over and over. Measured on the
      * shared LUN as bg_desc_refreshed climbing from 3840 to 13440
-     * while a guest was writing: ~9600 device reads competing with it
-     *. docs/PERFORMANCE.md invariant 3 predicted exactly
+     * while a guest was writing: ~9600 device reads competing with it.
+     * docs/PERFORMANCE.md invariant 3 predicted exactly
      * this and named pvestatd as the trigger.
      *
      * The numbers below are explicitly a cache -- free counts accrue in
@@ -564,8 +564,8 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "defrag_max_step_blocks: %llu\n", cetrafs_defrag_max_step_blocks());
 
     /* Each Block Group's owner, counted in one pass rather than one per
-     * Zone Group: 64 x 2047 lookups a read, a whole-table walk per line
-     * (audit N-228). Without the memory, the per-line count below. */
+     * Zone Group: 64 x 2047 lookups a read, a whole-table walk per line.
+     * Without the memory, the per-line count below. */
     members = kvcalloc(zg_count ? zg_count : 1, sizeof(*members), GFP_KERNEL);
     if (members) {
         u32 b, nbg = le32_to_cpu(raw_sb->block_group_count);

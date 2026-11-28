@@ -137,7 +137,7 @@ bool cetrafs_free_sb_info(struct super_block *sb);
 const cetrafs_superblock_t *cetrafs_sb_raw(struct super_block *sb);
 /* Descriptors in the Block Group table's first segment, normalised the
  * way the layout walk does it (zero, or more than the volume has, means
- * the whole run), so every LBA classifier agrees with it (audit N-208). */
+ * the whole run), so every LBA classifier agrees with it. */
 static inline u64 cetrafs_raw_bg_first_count(const cetrafs_superblock_t *r)
 {
     u64 first = le64_to_cpu(r->bg_table_first_count), all = le32_to_cpu(r->block_group_count);
@@ -1618,8 +1618,8 @@ u64 cetrafs_layout_refresh_calls_count(void);
 u64 cetrafs_owned_derive_overlap_count(void);
 void cetrafs_sb_owned_bgs_check(struct super_block *sb, u32 *stray, u32 *missing);
 u64 cetrafs_layout_refresh_refused_count(void);
-/* Recompute a BG's cached free count from its bitmap and correct it
- *. *out_delta is (truth - cached), for the caller to fix
+/* Recompute a BG's cached free count from its bitmap and correct it.
+ * *out_delta is (truth - cached), for the caller to fix
  * the owning ZG's aggregate with. Only meaningful at a moment when this
  * node provably owns the BG. */
 /* How many Block Groups cetrafs_get_block() will try before giving a

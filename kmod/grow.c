@@ -163,7 +163,7 @@ int cetrafs_grow_check_bg_header(struct super_block *sb, u32 bg_id, u64 start, u
      */
     /* data - bmap bounds a device-read loop over u32s: an inverted pair
      * (a degenerate length) is refused here, not walked for 4 billion
-     * blocks (audit N-125). */
+     * blocks. */
     if (!rc && data <= bmap)
         rc = -EUCLEAN;
     for (i = 0; !rc && i < data - bmap; i++) {

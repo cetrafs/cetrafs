@@ -1238,7 +1238,7 @@ static struct cetrafs_bg_layout *cetrafs_layout_alloc(const cetrafs_superblock_t
      * segments too and is checked against them only by the walk that
      * runs after this: bounded here by the volume (a record is a block),
      * so a hostile count cannot allocate hundreds of MiB before it is
-     * refused (audit N-214). */
+     * refused. */
     if ((u64) le32_to_cpu(raw->inodes_count) > le64_to_cpu(raw->total_blocks)) {
         pr_err("superblock: %u inodes on a volume of %llu blocks\n", le32_to_cpu(raw->inodes_count),
                (unsigned long long) le64_to_cpu(raw->total_blocks));
@@ -1990,8 +1990,8 @@ out:
     /* A refresh refused: the groups past the published layout do not
      * exist for this node, so a pending-discard mark this walk put on
      * one goes too. Left, it counted in discard_pending_bgs and kept the
-     * group out of the allocator once a later grow did publish it
-     * (audit N-233). A mount's walk failing fails the mount. */
+     * group out of the allocator once a later grow did publish it.
+     * A mount's walk failing fails the mount. */
     if (prev)
         for (b = from; b < nbg; b++)
             if (cetrafs_sb_bg_discard_pending(sb, b))
@@ -4219,8 +4219,8 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
 
             /* Bind the per-node journal to our freshly-registered row
              * and replay our own previous session's crash leftovers --
-             * before ZG claiming, before anything can possibly write
-             *. A failed own-replay fails the
+             * before ZG claiming, before anything can possibly write.
+             * A failed own-replay fails the
              * mount: writing on top of unrecovered state is exactly
              * what the journal exists to prevent.
              *
@@ -5456,7 +5456,7 @@ int cetrafs_sb_get_free_inodes(struct super_block *sb, u64 *out)
     if (!sbi)
         return -EINVAL;
     due = READ_ONCE(sbi->free_inodes_next);
-    /* Single flight (audit N-84): the caller that moves the deadline on
+    /* Single flight: the caller that moves the deadline on
      * recounts; every other statfs arriving meanwhile -- pvestatd and its
      * like, on every node -- reports the cached value instead of reading
      * the whole bitmap again. A failed recount puts the deadline back,
@@ -8252,7 +8252,7 @@ void cetrafs_sb_undrain_bg(struct super_block *sb, u32 bg_id)
      * the Zone Group's bits under it alone. Without it a derive between
      * the owned_zgs test and the set_bit left the group marked ours in a
      * Zone Group given away -- the A-2 shape cetrafs_sb_set_bg_owner()
-     * already closes (audit 2026-11-22 N-83). */
+     * already closes. */
     mutex_lock(&sbi->alloc_mutex);
     spin_lock(&sbi->owned_lock);
     if (READ_ONCE(c->bg_owner_zg[i]) < CETRAFS_MAX_ZONE_GROUPS && test_bit(c->bg_owner_zg[i], sbi->owned_zgs))

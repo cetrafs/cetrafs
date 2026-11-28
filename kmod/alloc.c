@@ -2223,8 +2223,7 @@ static int cetrafs_bg_adjust_free_blocks(struct super_block *sb, u32 bg_id, s64 
          * at all is a contradiction: those callers hold set bits of a
          * group this node owns, and a release needs the bitmap empty
          * and drains under the same mutex (cetrafs_sb_drain_bg()), so a
-         * descriptor read FREE here is a stale cache, not a release
-         * (audit 2026-11-22 N-177). */
+         * descriptor read FREE here is a stale cache, not a release. */
         if (delta < 0)
             cetrafs_sb_fatal(sb, "BG %u: allocated from a Block Group no Zone Group owns", bg_id);
         else
@@ -2346,7 +2345,7 @@ static int cetrafs_bg_count_mutate(void *image, unsigned int len, void *priv)
          * zero, and a refusal here is divergence, not a race. */
         /* Nor above the group's size: a group whose count reads more
          * free blocks than it has never reads EMPTY, so it is never
-         * handed back or released (audit N-96). Same divergence, same
+         * handed back or released. Same divergence, same
          * refusal -- for a delta that ADDS free blocks only: one that
          * takes some away moves an already-wrong count toward the
          * truth, and refusing it would freeze the error in place. */
@@ -3298,8 +3297,8 @@ static int cetrafs_bg_id_for_lba_once(struct super_block *sb, u64 lba, u32 *out_
      * function_graph -- on the free path, several times per 4 KiB
      * write. Random 4 KiB writes into preallocated space ran at 48 IOPS
      * against 1558 for the same writes into already-allocated space:
-     * same device, same everything, 32x apart, and this was the gap
-     *. docs/PERFORMANCE.md invariant 1 says a single CRC
+     * same device, same everything, 32x apart, and this was the gap.
+     * docs/PERFORMANCE.md invariant 1 says a single CRC
      * per owned BG per block saturates a core; this did the whole
      * table.
      *

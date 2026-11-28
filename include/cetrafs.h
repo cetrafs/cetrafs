@@ -2071,7 +2071,7 @@ static inline int cetrafs_blk_struct_ok(const void *blk, u32 magic)
 
 /*
  * What this build understands, per class: the one definition the module,
- * fsck and growfs all check against (audit 2026-11-15 G-14). A later
+ * fsck and growfs all check against. A later
  * format change is a new bit, not a version bump, wherever an older
  * build can be told what to do about a volume that has it:
  *
@@ -2423,7 +2423,7 @@ static inline int cetrafs_data_align_ok(u64 align_blocks, u64 bg_size_blocks)
 #define CETRAFS_MAX_FILE_BLOCKS (1ULL << 48) /* v0x000A: 48-bit logical blocks */
 /* Physical addresses are 48 bits too (ee_start, ei_leaf): a volume of
  * more blocks than this would have LBAs the setters truncate, so the
- * mount, fsck and mkfs refuse one (audit N-157). */
+ * mount, fsck and mkfs refuse one. */
 #define CETRAFS_MAX_TOTAL_BLOCKS (1ULL << 48)
 /* A record's size, bounded by what the format can address: the kernel
  * refuses a record past it (-EUCLEAN, cetrafs_size_sane()) and fsck
@@ -2451,7 +2451,7 @@ static inline int cetrafs_extent_is_uninit(__le32 ee_len)
  * min3() cut; fsck's dirent-block merge. So the clamp below is never
  * reached -- were it reached, the blocks past it would be allocated and
  * named by nothing, a leak the scrub reclaims, never a shared block. It
- * is not silent in the kernel (BL-112). A new growing call needs the
+ * is not silent in the kernel. A new growing call needs the
  * same check.
  */
 static inline __le32 cetrafs_extent_pack_len(u32 len, int uninit)
@@ -2564,7 +2564,7 @@ static inline void cetrafs_ei_init(cetrafs_extent_idx_t *i, u64 lo, u64 end, u64
 
 /*
  * Sizes the format depends on, asserted at compile time for the kernel
- * and every tool (audit N-153). A whole-block structure is read and
+ * and every tool. A whole-block structure is read and
  * written as exactly one block; the tree and xattr arrays must end
  * before the block tail their readers index up to.
  */
