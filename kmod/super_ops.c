@@ -468,12 +468,7 @@ MODULE_PARM_DESC(evict_drop_nlink_ino, "TEST ONLY: evict this inode number with 
 
 /* Evicts that found the record changed between verdict and claim
  * (procfs evict_rereads_changed). */
-static atomic64_t cetrafs_evict_rereads_changed = ATOMIC64_INIT(0);
-
-u64 cetrafs_evict_rereads_changed_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_evict_rereads_changed);
-}
+atomic64_t cetrafs_evict_rereads_changed = ATOMIC64_INIT(0);
 
 /* TEST ONLY: free what the pre-claim read named (the old behaviour;
  * tests/kernel/evict_claim_reread.sh's negative control). */

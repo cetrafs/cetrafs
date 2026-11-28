@@ -108,12 +108,7 @@ MODULE_PARM_DESC(zg_read_unlocked, "TEST ONLY: copy a ZG record without the buff
 
 /* Copies that failed their own checksum re-check after the memcpy: a torn
  * copy, which the reader discards and re-reads. Zero under the lock. */
-static atomic64_t cetrafs_zg_copy_torn = ATOMIC64_INIT(0);
-
-u64 cetrafs_zg_copy_torn_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_zg_copy_torn);
-}
+atomic64_t cetrafs_zg_copy_torn = ATOMIC64_INIT(0);
 
 static int __cetrafs_read_zg(struct super_block *sb, u32 zg_id, cetrafs_zone_group_t *out, bool first_cached,
                              bool use_mark);
@@ -1186,20 +1181,10 @@ static bool cetrafs_zg_claim_always_waits;
 cetrafs_test_param(zg_claim_always_waits, cetrafs_zg_claim_always_waits, bool, 0644);
 MODULE_PARM_DESC(zg_claim_always_waits, "TEST ONLY: the heartbeat's Zone Group takeover waits for a peer's replay");
 
-static atomic64_t cetrafs_zg_claim_replay_deferrals = ATOMIC64_INIT(0);
+atomic64_t cetrafs_zg_claim_replay_deferrals = ATOMIC64_INIT(0);
 /* Claims that did not replay a dead owner's journal a second time under
  * the claim mutex (F-43). */
-static atomic64_t cetrafs_zg_claim_replay_skips = ATOMIC64_INIT(0);
-u64 cetrafs_zg_claim_replay_skip_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_zg_claim_replay_skips);
-}
-
-u64 cetrafs_zg_claim_replay_deferral_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_zg_claim_replay_deferrals);
-}
-
+atomic64_t cetrafs_zg_claim_replay_skips = ATOMIC64_INIT(0);
 /* TEST ONLY: a claim recounts over the layout it has, without catching
  * up with the device first -- the control of
  * tests/kernel/zg_claim_behind_grow.sh. */
@@ -2225,12 +2210,7 @@ cetrafs_test_param(release_delta_guard_off, cetrafs_release_delta_guard_off, boo
 MODULE_PARM_DESC(release_delta_guard_off, "TEST ONLY: release a Zone Group whose member still holds a free-count delta");
 
 /* Releases kept back because a member still held a delta (procfs info). */
-static atomic64_t cetrafs_release_held_delta = ATOMIC64_INIT(0);
-
-u64 cetrafs_release_held_delta_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_release_held_delta);
-}
+atomic64_t cetrafs_release_held_delta = ATOMIC64_INIT(0);
 
 /* TEST ONLY: hold the next Zone Group release after its members are
  * proven empty and durable, before its CAS, once
@@ -2789,19 +2769,10 @@ static int cetrafs_pf_append_mutate(void *image, unsigned int len, void *priv)
  * all: it rises only on a real multi-node volume. ctest's dir-storm, where
  * each node unlinks the files the OTHER node created, drives it. Exposed in
  * procfs 'info' so a two-node run can assert it moved. */
-static atomic64_t cetrafs_pending_appends = ATOMIC64_INIT(0);
-u64 cetrafs_pending_free_append_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pending_appends);
-}
+atomic64_t cetrafs_pending_appends = ATOMIC64_INIT(0);
 /* Entries those appends carried: one per extent appended, however many a
  * single compare-and-swap placed (pending_free_appends counts swaps). */
-static atomic64_t cetrafs_pending_entries = ATOMIC64_INIT(0);
-u64 cetrafs_pending_free_entry_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pending_entries);
-}
-
+atomic64_t cetrafs_pending_entries = ATOMIC64_INIT(0);
 /*
  * Freeze the forensic state of a foreign-free leak in the log. By the time
  * anyone inspects a recovered cluster, the owner that was not draining may
@@ -2853,33 +2824,16 @@ static bool cetrafs_pf_force_queue_full;
 cetrafs_test_param(pf_force_queue_full, cetrafs_pf_force_queue_full, bool, 0644);
 MODULE_PARM_DESC(pf_force_queue_full, "test-only: treat every pending-free queue as full");
 
-static atomic64_t cetrafs_pf_full_scans = ATOMIC64_INIT(0);
+atomic64_t cetrafs_pf_full_scans = ATOMIC64_INIT(0);
 /* Queue blocks actually read by drain passes. The drain runs on every
  * heartbeat tick for every owned ZG, so this is the number that must
  * stay proportional to how full the queue is, not to how big it is. */
-static atomic64_t cetrafs_pf_drain_blocks = ATOMIC64_INIT(0);
+atomic64_t cetrafs_pf_drain_blocks = ATOMIC64_INIT(0);
 /* Pending-free entries whose blocks a drain applied: what a drain gave
  * back, where pf_drain_blocks counts what it read. */
 static atomic64_t cetrafs_pf_applied = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_pf_drop_runs = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_pf_drop_blocks = ATOMIC64_INIT(0);
-
-u64 cetrafs_pf_full_scans_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_full_scans);
-}
-u64 cetrafs_pf_drain_blocks_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_drain_blocks);
-}
-u64 cetrafs_pf_drop_runs_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_drop_runs);
-}
-u64 cetrafs_pf_drop_blocks_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_drop_blocks);
-}
+atomic64_t cetrafs_pf_drop_runs = ATOMIC64_INIT(0);
+atomic64_t cetrafs_pf_drop_blocks = ATOMIC64_INIT(0);
 
 /* TEST ONLY: every foreign-free queue append waits this long first, so
  * a truncate of a fragmented file keeps its frees in flight for as long
@@ -2897,12 +2851,7 @@ MODULE_PARM_DESC(pf_append_serial, "TEST ONLY: a foreign-free append reads its q
 
 /* Read requests the appends' planning reads made: one per batched pass,
  * or one per block read singly (procfs info pf_append_reads). */
-static atomic64_t cetrafs_pf_append_reads = ATOMIC64_INIT(0);
-
-u64 cetrafs_pf_append_read_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_append_reads);
-}
+atomic64_t cetrafs_pf_append_reads = ATOMIC64_INIT(0);
 
 #define CETRAFS_PF_APPEND_CHUNK 8U
 
@@ -3239,24 +3188,9 @@ static unsigned int cetrafs_pf_drain_consume_stall_ms;
 cetrafs_test_param(pf_drain_consume_stall_ms, cetrafs_pf_drain_consume_stall_ms, uint, 0644);
 MODULE_PARM_DESC(pf_drain_consume_stall_ms, "TEST ONLY: one-shot pause between a drain's queue read and its consumes");
 
-static atomic64_t cetrafs_pf_drain_sweeps = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_pf_drain_held = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_pf_drain_busy_waits = ATOMIC64_INIT(0);
-
-u64 cetrafs_pf_drain_busy_waits_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_drain_busy_waits);
-}
-
-u64 cetrafs_pf_drain_sweeps_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_drain_sweeps);
-}
-
-u64 cetrafs_pf_drain_held_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_drain_held);
-}
+atomic64_t cetrafs_pf_drain_sweeps = ATOMIC64_INIT(0);
+atomic64_t cetrafs_pf_drain_held = ATOMIC64_INIT(0);
+atomic64_t cetrafs_pf_drain_busy_waits = ATOMIC64_INIT(0);
 
 /* A busy region's consume is retried this many times, backing off 1, 2,
  * 4 ... ms (about a quarter of a second in all) before the drain gives
@@ -3737,12 +3671,7 @@ static unsigned int cetrafs_pf_drain_min_ms = CETRAFS_PF_DRAIN_MIN_MS;
 module_param_named(pf_drain_min_ms, cetrafs_pf_drain_min_ms, uint, 0644);
 MODULE_PARM_DESC(pf_drain_min_ms, "minimum ms between on-demand pending-free drains (0 = every allocation)");
 
-static atomic64_t cetrafs_pf_drains = ATOMIC64_INIT(0);
-
-u64 cetrafs_pf_drain_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_drains);
-}
+atomic64_t cetrafs_pf_drains = ATOMIC64_INIT(0);
 
 /* TEST ONLY: probe each queue on its own, as before audit 2026-11-14
  * A5 -- the control of tests/kernel/pf_probe_batched.sh. */
@@ -3823,12 +3752,7 @@ MODULE_PARM_DESC(pf_head_only, "TEST ONLY: pending-free drains never sweep a que
  * applied within five minutes. */
 #define CETRAFS_PF_FULL_SWEEP_TICKS 20
 
-static atomic64_t cetrafs_pf_whole_sweeps = ATOMIC64_INIT(0);
-
-u64 cetrafs_pf_whole_sweep_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_whole_sweeps);
-}
+atomic64_t cetrafs_pf_whole_sweeps = ATOMIC64_INIT(0);
 
 static int __cetrafs_zg_drain_pending_frees(struct super_block *sb, bool may_wait, bool wait_lock);
 
@@ -3850,7 +3774,7 @@ static unsigned int cetrafs_pf_drain_hold_ms;
 cetrafs_test_param(pf_drain_hold_ms, cetrafs_pf_drain_hold_ms, uint, 0644);
 MODULE_PARM_DESC(pf_drain_hold_ms, "TEST ONLY: a heartbeat drain holds its mutex this long before starting");
 
-static atomic64_t cetrafs_alloc_drain_waits = ATOMIC64_INIT(0);
+atomic64_t cetrafs_alloc_drain_waits = ATOMIC64_INIT(0);
 
 /* A drain inside pf_drain_hold_ms right now (procfs; tests only use it). */
 static atomic_t cetrafs_pf_drain_holding = ATOMIC_INIT(0);
@@ -3858,11 +3782,6 @@ static atomic_t cetrafs_pf_drain_holding = ATOMIC_INIT(0);
 int cetrafs_pf_drain_holding_now(void)
 {
     return atomic_read(&cetrafs_pf_drain_holding);
-}
-
-u64 cetrafs_alloc_drain_wait_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_alloc_drain_waits);
 }
 
 /*
@@ -3988,12 +3907,7 @@ int cetrafs_alloc_pick_run(struct super_block *sb, u64 count, u64 *out_lba)
  * rebuilds the descriptor; meanwhile its blocks are simply not used.
  * An I/O error still ends the allocation.
  */
-static atomic64_t cetrafs_alloc_damaged_skips = ATOMIC64_INIT(0);
-
-u64 cetrafs_alloc_damaged_skip_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_alloc_damaged_skips);
-}
+atomic64_t cetrafs_alloc_damaged_skips = ATOMIC64_INIT(0);
 
 /* TEST ONLY: a damaged owned descriptor ends the allocation, as before
  * BM-6 (tests/kernel/alloc_skips_damaged_bg.sh's control). */
@@ -4034,18 +3948,8 @@ int cetrafs_alloc_pick_run_resv(struct super_block *sb, u64 count, u64 *out_lba,
  * an operator chasing write throughput) can see that the per-block
  * allocation path is NOT scanning every owned BG descriptor. Module-wide
  * like cas_ops, so assert on a delta. */
-static atomic64_t cetrafs_bg_pick_cursor = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_bg_pick_scan = ATOMIC64_INIT(0);
-
-u64 cetrafs_bg_pick_cursor_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bg_pick_cursor);
-}
-
-u64 cetrafs_bg_pick_scan_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bg_pick_scan);
-}
+atomic64_t cetrafs_bg_pick_cursor = ATOMIC64_INIT(0);
+atomic64_t cetrafs_bg_pick_scan = ATOMIC64_INIT(0);
 
 /* TEST ONLY: an allocation out of space does not look for a grow -- the
  * negative control for ctest grow-twice. */
@@ -4062,12 +3966,7 @@ static bool cetrafs_alloc_adopt_first;
 cetrafs_test_param(alloc_adopt_first, cetrafs_alloc_adopt_first, bool, 0644);
 MODULE_PARM_DESC(alloc_adopt_first, "TEST ONLY: an allocator waits for a dead owner's Zone Group before the pool claim");
 
-static atomic64_t cetrafs_alloc_adopt_skips = ATOMIC64_INIT(0);
-
-u64 cetrafs_alloc_adopt_skip_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_alloc_adopt_skips);
-}
+atomic64_t cetrafs_alloc_adopt_skips = ATOMIC64_INIT(0);
 
 /* TEST ONLY: a workqueue allocator waits for an adoption too, as before
  * audit 2026-11-15 BM-40 (tests/kernel/alloc_pool_before_adopt.sh). */
@@ -4111,19 +4010,9 @@ MODULE_PARM_DESC(alloc_enospc_refresh_off, "TEST ONLY: ENOSPC does not refresh t
 static bool cetrafs_enospc_always_rescan;
 cetrafs_test_param(enospc_always_rescan, cetrafs_enospc_always_rescan, bool, 0644);
 MODULE_PARM_DESC(enospc_always_rescan, "TEST ONLY: ENOSPC rescans after the release wait even with no release");
-static atomic64_t cetrafs_enospc_rescans = ATOMIC64_INIT(0);
-u64 cetrafs_enospc_rescan_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_enospc_rescans);
-}
-
+atomic64_t cetrafs_enospc_rescans = ATOMIC64_INIT(0);
 /* Rescans after the drain before ENOSPC found frees it applied. */
-static atomic64_t cetrafs_enospc_drain_rescans = ATOMIC64_INIT(0);
-u64 cetrafs_enospc_drain_rescan_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_enospc_drain_rescans);
-}
-
+atomic64_t cetrafs_enospc_drain_rescans = ATOMIC64_INIT(0);
 /*
  * Pick a Block Group to allocate a new data block from -- a BG with free
  * space, drawn only from a ZG this node owns. This is what actually

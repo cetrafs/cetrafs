@@ -66,42 +66,13 @@
 /* How long one hand-back pass may spend starting discards. */
 #define CETRAFS_HANDBACK_TRIM_BUDGET_MS 1000
 
-static atomic64_t cetrafs_discard_cmds = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_discard_blocks = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_discard_errors = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_discard_refused = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_discard_handback_bgs = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_discard_handback_deferred = ATOMIC64_INIT(0); /* over budget */
-static atomic64_t cetrafs_discard_handback_unknown = ATOMIC64_INIT(0);  /* outcome unknown: kept */
-
-u64 cetrafs_discard_cmds_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_discard_cmds);
-}
-u64 cetrafs_discard_blocks_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_discard_blocks);
-}
-u64 cetrafs_discard_errors_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_discard_errors);
-}
-u64 cetrafs_discard_refused_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_discard_refused);
-}
-u64 cetrafs_discard_handback_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_discard_handback_bgs);
-}
-u64 cetrafs_discard_handback_deferred_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_discard_handback_deferred);
-}
-u64 cetrafs_discard_handback_unknown_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_discard_handback_unknown);
-}
+atomic64_t cetrafs_discard_cmds = ATOMIC64_INIT(0);
+atomic64_t cetrafs_discard_blocks = ATOMIC64_INIT(0);
+atomic64_t cetrafs_discard_errors = ATOMIC64_INIT(0);
+atomic64_t cetrafs_discard_refused = ATOMIC64_INIT(0);
+atomic64_t cetrafs_discard_handback_bgs = ATOMIC64_INIT(0);
+atomic64_t cetrafs_discard_handback_deferred = ATOMIC64_INIT(0); /* over budget */
+atomic64_t cetrafs_discard_handback_unknown = ATOMIC64_INIT(0);  /* outcome unknown: kept */
 
 /* TEST ONLY: hold a claimed run this long before its discard, so a
  * writer allocates while the UNMAP is still to come

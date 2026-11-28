@@ -40,12 +40,7 @@
  * but it has never been seen. Counted rather than assumed: if it stays
  * zero across real cluster time, the retry below is dead code and
  * should go; if it does not, this is the number that says so. */
-static atomic64_t cetrafs_bg_recounts = ATOMIC64_INIT(0);
-
-u64 cetrafs_bg_recount_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bg_recounts);
-}
+atomic64_t cetrafs_bg_recounts = ATOMIC64_INIT(0);
 
 
 /* Test-only: send every data-block free down the FOREIGN path, so the
@@ -67,11 +62,6 @@ MODULE_PARM_DESC(noop_free_dirties, "TEST ONLY: a no-op free dirties the bitmap 
 
 atomic64_t cetrafs_bmap_crc_bad = ATOMIC64_INIT(0);
 
-
-u64 cetrafs_bmap_crc_bad_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bmap_crc_bad);
-}
 
 u32 cetrafs_bmap_sector_crc(const void *sector)
 {
@@ -628,18 +618,13 @@ static bool cetrafs_ibmap_trust_image;
 cetrafs_test_param(ibmap_trust_image, cetrafs_ibmap_trust_image, bool, 0644);
 MODULE_PARM_DESC(ibmap_trust_image, "TEST ONLY: an inode number claimed by an unknown-outcome swap is used");
 
-static atomic64_t cetrafs_ibmap_abandoned = ATOMIC64_INIT(0);
+atomic64_t cetrafs_ibmap_abandoned = ATOMIC64_INIT(0);
 
 /* TEST ONLY: an abandoned number keeps its never-written record, and a
  * virgin create claims nothing, as before review F-11. */
 static bool cetrafs_ibmap_abandon_no_stamp;
 cetrafs_test_param(ibmap_abandon_no_stamp, cetrafs_ibmap_abandon_no_stamp, bool, 0644);
 MODULE_PARM_DESC(ibmap_abandon_no_stamp, "TEST ONLY: an abandoned inode number is not stamped dead");
-
-u64 cetrafs_ibmap_abandoned_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_ibmap_abandoned);
-}
 
 /* TEST ONLY: the inode allocator starts where this node id would
  * (-1: this node's own), so one host can show where a peer starts
@@ -661,12 +646,7 @@ static bool cetrafs_ibmap_spread_off;
 cetrafs_test_param(ibmap_spread_off, cetrafs_ibmap_spread_off, bool, 0644);
 MODULE_PARM_DESC(ibmap_spread_off, "TEST ONLY: every node starts at region 0 and a contended region fails EBUSY");
 
-static atomic64_t cetrafs_ibmap_busy_skips = ATOMIC64_INIT(0);
-
-u64 cetrafs_ibmap_busy_skip_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_ibmap_busy_skips);
-}
+atomic64_t cetrafs_ibmap_busy_skips = ATOMIC64_INIT(0);
 
 /* Passes over every region, all of them contended, before a create gives
  * up: each contended region already lost its swap 16 times in a row, so
@@ -1800,12 +1780,7 @@ static u32 cetrafs_bg_crc_verify(const void *raw)
 /* Calls to cetrafs_read_bg_geom(). The lookup that answers "which Block
  * Group holds this LBA" is O(1) arithmetic, not a scan of the table;
  * this counter is how a test can tell the difference. */
-static atomic64_t cetrafs_bg_geom_reads = ATOMIC64_INIT(0);
-
-u64 cetrafs_bg_geom_read_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bg_geom_reads);
-}
+atomic64_t cetrafs_bg_geom_reads = ATOMIC64_INIT(0);
 
 /* TEST ONLY: accept any in-bounds layout, as before audit 2026-11-15
  * BL-33 (tests/kernel/bg_layout_exact.sh). */
@@ -1981,18 +1956,8 @@ static int cetrafs_read_bg_geom(struct super_block *sb, u32 bg_id, struct cetraf
  * below are leaving this node's OWN hot descriptors alone. Module-wide
  * like cas_ops, so tests must assert on a delta.
  */
-static atomic64_t cetrafs_bg_desc_kept = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_bg_desc_refreshed = ATOMIC64_INIT(0);
-
-u64 cetrafs_bg_desc_kept_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bg_desc_kept);
-}
-
-u64 cetrafs_bg_desc_refreshed_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bg_desc_refreshed);
-}
+atomic64_t cetrafs_bg_desc_kept = ATOMIC64_INIT(0);
+atomic64_t cetrafs_bg_desc_refreshed = ATOMIC64_INIT(0);
 
 /*
  * Prepare BG #bg_id's descriptor for one of the whole-volume read-only
@@ -2907,12 +2872,7 @@ int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferr
 static bool cetrafs_run_claim_per_bit;
 cetrafs_test_param(run_claim_per_bit, cetrafs_run_claim_per_bit, bool, 0644);
 MODULE_PARM_DESC(run_claim_per_bit, "TEST ONLY: a speculative run claim looks the bitmap block up per bit");
-static atomic64_t cetrafs_run_claim_bmap_lookups = ATOMIC64_INIT(0);
-u64 cetrafs_run_claim_bmap_lookup_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_run_claim_bmap_lookups);
-}
-
+atomic64_t cetrafs_run_claim_bmap_lookups = ATOMIC64_INIT(0);
 /*
  * Claim up to 'max' blocks running CONSECUTIVELY from 'start_lba',
  * stopping at the first one already taken. Returns how many were
@@ -3010,12 +2970,7 @@ int cetrafs_alloc_data_run(struct super_block *sb, u32 bg_id, u64 count, u64 *ou
 static bool cetrafs_defrag_run_per_bit;
 cetrafs_test_param(defrag_run_per_bit, cetrafs_defrag_run_per_bit, bool, 0644);
 MODULE_PARM_DESC(defrag_run_per_bit, "TEST ONLY: the defrag run allocator tests and claims one bit at a time");
-static atomic64_t cetrafs_defrag_run_bmap_lookups = ATOMIC64_INIT(0);
-u64 cetrafs_defrag_run_bmap_lookup_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_defrag_run_bmap_lookups);
-}
-
+atomic64_t cetrafs_defrag_run_bmap_lookups = ATOMIC64_INIT(0);
 /*
  * As above, but when 'span' is given it is PUBLISHED on the reservation
  * list inside the same alloc_mutex section that sets the bits. The two
@@ -3271,12 +3226,7 @@ void cetrafs_shadow_seed(struct super_block *sb)
 
 /* Descriptor reads made by cetrafs_bg_id_for_lba() after its arithmetic
  * missed: O(log BGs) per miss now, a whole table before (audit L20). */
-static atomic64_t cetrafs_bg_lookup_reads = ATOMIC64_INIT(0);
-
-u64 cetrafs_bg_lookup_reads_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bg_lookup_reads);
-}
+atomic64_t cetrafs_bg_lookup_reads = ATOMIC64_INIT(0);
 
 static int cetrafs_bg_id_for_lba_once(struct super_block *sb, u64 lba, u32 *out_bg_id)
 {
@@ -3649,12 +3599,7 @@ MODULE_PARM_DESC(bmap_flush_no_cache_flush, "TEST ONLY: no device cache flush af
 static bool cetrafs_bmap_flush_scan_all;
 cetrafs_test_param(bmap_flush_scan_all, cetrafs_bmap_flush_scan_all, bool, 0644);
 MODULE_PARM_DESC(bmap_flush_scan_all, "TEST ONLY: the bitmap flush tests every Block Group's mark");
-static atomic64_t cetrafs_bmap_flush_visits = ATOMIC64_INIT(0);
-u64 cetrafs_bmap_flush_visit_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bmap_flush_visits);
-}
-
+atomic64_t cetrafs_bmap_flush_visits = ATOMIC64_INIT(0);
 static u32 cetrafs_bmap_flush_first(struct super_block *sb, u32 from, u32 bg_count)
 {
     u32 b;
@@ -3673,12 +3618,7 @@ static bool cetrafs_bmap_flush_serial;
 cetrafs_test_param(bmap_flush_serial, cetrafs_bmap_flush_serial, bool, 0644);
 MODULE_PARM_DESC(bmap_flush_serial, "TEST ONLY: the boundary bitmap flush writes one block at a time");
 
-static atomic64_t cetrafs_bmap_flush_batches = ATOMIC64_INIT(0);
-u64 cetrafs_bmap_flush_batch_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bmap_flush_batches);
-}
-
+atomic64_t cetrafs_bmap_flush_batches = ATOMIC64_INIT(0);
 #define CETRAFS_BMAP_FLUSH_BATCH 256
 
 /* The bitmap blocks a flush collected, sent and waited for together. */
@@ -3870,12 +3810,7 @@ out:
 /* Gate calls that found something to flush: the same workload must enter
  * as often with the dirty count as with the chunk walk it replaced
  * (tests/kernel/bmap_gate_cost.sh). */
-static atomic64_t cetrafs_bmap_gate_entries = ATOMIC64_INIT(0);
-u64 cetrafs_bmap_gate_entry_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bmap_gate_entries);
-}
-
+atomic64_t cetrafs_bmap_gate_entries = ATOMIC64_INIT(0);
 /*
  * cetrafs_alloc_flush_bitmaps(), but nearly free when there is nothing to
  * flush -- for the extent-tree edit gate in file.c, which runs once per
@@ -3940,12 +3875,7 @@ u64 cetrafs_foreign_free_leak_count(void)
 static bool cetrafs_free_per_bit;
 cetrafs_test_param(free_per_bit, cetrafs_free_per_bit, bool, 0644);
 MODULE_PARM_DESC(free_per_bit, "TEST ONLY: a data free looks the bitmap block up per bit");
-static atomic64_t cetrafs_free_bmap_lookups = ATOMIC64_INIT(0);
-u64 cetrafs_free_bmap_lookup_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_free_bmap_lookups);
-}
-
+atomic64_t cetrafs_free_bmap_lookups = ATOMIC64_INIT(0);
 /* TEST ONLY: at most this many entries per pending-free swap (0 = the batch's
  * full size; 1 = one swap per extent, the control of
  * tests/kernel/pf_batch_cas.sh). */
@@ -4466,12 +4396,7 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
 
 /* Pending-free entries the drain dropped because their stamp is not the
  * Block Group's free_gen any more: a copy from before a scrub reclaim. */
-static atomic64_t cetrafs_pf_stale_drops = ATOMIC64_INIT(0);
-
-u64 cetrafs_pf_stale_drop_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_stale_drops);
-}
+atomic64_t cetrafs_pf_stale_drops = ATOMIC64_INIT(0);
 
 /* TEST ONLY: the drain applies an entry whatever its stamp -- the
  * negative control of tests/kernel/pf_late_copy_after_reclaim.sh. */
@@ -4490,12 +4415,7 @@ MODULE_PARM_DESC(pf_apply_one_hold, "TEST ONLY: apply a pending free under one a
 static bool cetrafs_pf_apply_per_bit;
 cetrafs_test_param(pf_apply_per_bit, cetrafs_pf_apply_per_bit, bool, 0644);
 MODULE_PARM_DESC(pf_apply_per_bit, "TEST ONLY: a pending-free apply looks the bitmap block up per bit");
-static atomic64_t cetrafs_pf_apply_bmap_lookups = ATOMIC64_INIT(0);
-u64 cetrafs_pf_apply_bmap_lookup_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_apply_bmap_lookups);
-}
-
+atomic64_t cetrafs_pf_apply_bmap_lookups = ATOMIC64_INIT(0);
 /* TEST ONLY: a late copy for a group that left the Zone Group counts as
  * corruption, as before audit 2026-11-15 M-7 (tests/kernel/pf_late_copy_not_corrupt.sh). */
 static bool cetrafs_pf_late_copy_corrupt;
@@ -4547,12 +4467,7 @@ static bool cetrafs_pf_apply_still_ours(struct super_block *sb, u32 bg_id, u32 e
  * crash, or a double free (procfs pf_apply_already_free, audit
  * 2026-11-22 N-203). Not damage by itself -- a replayed entry is
  * legitimate -- but no longer invisible. */
-static atomic64_t cetrafs_pf_apply_already_free = ATOMIC64_INIT(0);
-
-u64 cetrafs_pf_apply_already_free_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_apply_already_free);
-}
+atomic64_t cetrafs_pf_apply_already_free = ATOMIC64_INIT(0);
 
 /* TEST ONLY: the apply neither counts an entry naming no data region as
  * damage nor counts already-clear bits, as before audit 2026-11-22
@@ -4565,12 +4480,7 @@ MODULE_PARM_DESC(pf_apply_uncounted, "TEST ONLY: pending-free applies count neit
  * (procfs pf_apply_deferred_dropped). TEST ONLY knob: the apply keeps
  * them listed, as before -- the control of
  * tests/kernel/pf_apply_drops_deferred.sh. */
-static atomic64_t cetrafs_pf_apply_deferred_dropped = ATOMIC64_INIT(0);
-
-u64 cetrafs_pf_apply_deferred_dropped_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_pf_apply_deferred_dropped);
-}
+atomic64_t cetrafs_pf_apply_deferred_dropped = ATOMIC64_INIT(0);
 
 static bool cetrafs_pf_apply_keeps_deferred;
 cetrafs_test_param(pf_apply_keeps_deferred, cetrafs_pf_apply_keeps_deferred, bool, 0644);
@@ -4858,12 +4768,7 @@ static int cetrafs_bg_gen_mutate(void *image, unsigned int len, void *priv)
     return 0;
 }
 
-static atomic64_t cetrafs_bg_gen_bumps = ATOMIC64_INIT(0);
-
-u64 cetrafs_bg_gen_bump_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bg_gen_bumps);
-}
+atomic64_t cetrafs_bg_gen_bumps = ATOMIC64_INIT(0);
 
 /*
  * Raise Block Group bg_id's free_gen, before the scrub reclaims a leak in
@@ -5056,12 +4961,7 @@ static int __cetrafs_reconcile_locked(struct super_block *sb, u32 bg_id, s64 *ou
 
 /* Recounts that kept a matching count's epoch without a swap (procfs
  * info reconcile_epoch_kept). */
-static atomic64_t cetrafs_reconcile_epoch_kept = ATOMIC64_INIT(0);
-
-u64 cetrafs_reconcile_epoch_kept_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_reconcile_epoch_kept);
-}
+atomic64_t cetrafs_reconcile_epoch_kept = ATOMIC64_INIT(0);
 
 /* Under the flush right: the recount's write is a flight like a flush's
  * (cetrafs_bg_chunk.bg_flight_gen) -- see the swap below -- and two
@@ -5968,12 +5868,7 @@ release:
 static bool cetrafs_release_walk_all;
 cetrafs_test_param(release_walk_all, cetrafs_release_walk_all, bool, 0644);
 MODULE_PARM_DESC(release_walk_all, "TEST ONLY: the per-tick empty-group release walks every Block Group");
-static atomic64_t cetrafs_release_visits = ATOMIC64_INIT(0);
-u64 cetrafs_release_visit_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_release_visits);
-}
-
+atomic64_t cetrafs_release_visits = ATOMIC64_INIT(0);
 /*
  * Hand back every Block Group of zg_id that has gone completely empty,
  * keeping any that still holds data.
@@ -6751,12 +6646,7 @@ static bool cetrafs_trim_skip_claim;
 cetrafs_test_param(trim_skip_claim, cetrafs_trim_skip_claim, bool, 0644);
 MODULE_PARM_DESC(trim_skip_claim, "TEST ONLY: FITRIM discards free runs without claiming them first");
 
-static atomic64_t cetrafs_trim_leaked_blocks = ATOMIC64_INIT(0);
-
-u64 cetrafs_trim_leaked_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_trim_leaked_blocks);
-}
+atomic64_t cetrafs_trim_leaked_blocks = ATOMIC64_INIT(0);
 
 /* The first run of at least 'minlen' free bits at or after 'from', its
  * length capped at 'maxlen' after it is counted to its real end, so a

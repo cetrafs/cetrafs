@@ -123,10 +123,10 @@ MODULE_PARM_DESC(layout_refresh_hb_off, "TEST ONLY: the heartbeat does not refre
 static unsigned int cetrafs_hb_maint_delay_ms;
 /* Completed stale-journal sweeps (the end of the maintenance pass): a
  * pass parked behind a lock stops this counter. */
-static atomic64_t cetrafs_hb_sweeps = ATOMIC64_INIT(0);
+atomic64_t cetrafs_hb_sweeps = ATOMIC64_INIT(0);
 /* Registry round trips the sweep made, and its TEST ONLY control: one read per
  * row as before audit P13 (tests/kernel/hb_rows_batched.sh). */
-static atomic64_t cetrafs_hb_row_reads = ATOMIC64_INIT(0);
+atomic64_t cetrafs_hb_row_reads = ATOMIC64_INIT(0);
 static bool cetrafs_hb_rows_serial;
 cetrafs_test_param(hb_rows_serial, cetrafs_hb_rows_serial, bool, 0644);
 MODULE_PARM_DESC(hb_rows_serial, "TEST ONLY: the heartbeat sweep reads each registry row on its own");
@@ -593,16 +593,6 @@ static void cetrafs_heartbeat_maint(struct work_struct *work)
     /* 4. stale peers with a dirty journal: fence, then replay. */
     cetrafs_hb_sweep_stale_peers(sb, my_node_id);
     atomic64_inc(&cetrafs_hb_sweeps);
-}
-
-u64 cetrafs_hb_row_read_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_hb_row_reads);
-}
-
-u64 cetrafs_hb_sweep_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_hb_sweeps);
 }
 
 /* This node's heartbeat period, for publishing in its registry row so

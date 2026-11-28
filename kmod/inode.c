@@ -23,7 +23,7 @@
  * (it cannot tell a record write from any other) and which a loop
  * device cannot show either (its CAS fallback is itself a write, so
  * folding a write into a CAS nets to zero there). */
-static atomic64_t cetrafs_record_writes = ATOMIC64_INIT(0);
+atomic64_t cetrafs_record_writes = ATOMIC64_INIT(0);
 
 /* The task-local scope of an fdatasync (file.c cetrafs_sync_inode_meta()).
  * Kept in a table of our own, keyed on the task: current->journal_info is
@@ -74,11 +74,6 @@ bool cetrafs_dsync_drop_times(struct inode *inode)
     }
     spin_unlock(&cetrafs_dsync_lock);
     return found;
-}
-
-u64 cetrafs_record_write_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_record_writes);
 }
 
 static void cetrafs_record_write_counted(void)
@@ -1117,12 +1112,7 @@ static bool cetrafs_half_born_settle_off;
 cetrafs_test_param(half_born_settle_off, cetrafs_half_born_settle_off, bool, 0644);
 MODULE_PARM_DESC(half_born_settle_off, "TEST ONLY: walks leave a dead creator's half-born record unknown");
 
-static atomic64_t cetrafs_half_born_settled = ATOMIC64_INIT(0);
-u64 cetrafs_half_born_settled_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_half_born_settled);
-}
-
+atomic64_t cetrafs_half_born_settled = ATOMIC64_INIT(0);
 /*
  * A half-born record names its creator: the birth claim stamped
  * ns_lock_owner and ns_lock_incarnation. Is that create over for good?
@@ -2111,12 +2101,8 @@ cetrafs_test_param(record_publish_stall_ino, cetrafs_record_publish_stall_ino, u
 MODULE_PARM_DESC(record_publish_stall_ino, "TEST ONLY: the inode record_publish_stall_ms applies to (0: any)");
 
 /* A refused new record: see cetrafs_write_raw_inode_new(). */
-static atomic64_t cetrafs_record_op_refusals = ATOMIC64_INIT(0);
+atomic64_t cetrafs_record_op_refusals = ATOMIC64_INIT(0);
 
-u64 cetrafs_record_op_refusal_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_record_op_refusals);
-}
 /* TEST ONLY: a refused new record stops the mount, as before A-4
  * (tests/kernel/record_nospc_create.sh's control). */
 static bool cetrafs_new_record_refusal_stops;
@@ -3202,12 +3188,7 @@ out:
  * and was paid per mapped block; ei_block_end makes it O(1). A test
  * watching this ratio is the only thing that can tell the difference --
  * throughput alone looks like SAN noise until the file is huge. */
-static atomic64_t cetrafs_tree_reads = ATOMIC64_INIT(0);
-
-u64 cetrafs_tree_read_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_reads);
-}
+atomic64_t cetrafs_tree_reads = ATOMIC64_INIT(0);
 
 /* Of those, the ones read off the device because the caller could not
  * trust its cache (not a cache miss) -- procfs tree_reads_fresh. */
@@ -3638,12 +3619,7 @@ enum cetrafs_apply_decline {
 static int __cetrafs_apply_raw_to_vfs_inode(struct inode *inode, const cetrafs_inode_t *raw,
                                             enum cetrafs_apply_decline *why, bool pub_held, u64 epoch);
 
-static atomic64_t cetrafs_label_invalidations = ATOMIC64_INIT(0);
-
-u64 cetrafs_label_invalidation_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_label_invalidations);
-}
+atomic64_t cetrafs_label_invalidations = ATOMIC64_INIT(0);
 
 /*
  * An LSM's cached inode label (class 42's sibling of S_NOSEC). A peer's
@@ -3740,12 +3716,7 @@ static bool cetrafs_refresh_ns_unguarded;
 cetrafs_test_param(refresh_ns_unguarded, cetrafs_refresh_ns_unguarded, bool, 0644);
 MODULE_PARM_DESC(refresh_ns_unguarded, "TEST ONLY: a refresh applies its read over a local namespace publish");
 
-static atomic64_t cetrafs_refresh_ns_rereads = ATOMIC64_INIT(0);
-
-u64 cetrafs_refresh_ns_reread_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_refresh_ns_rereads);
-}
+atomic64_t cetrafs_refresh_ns_rereads = ATOMIC64_INIT(0);
 
 /*
  * Make the namespace half of *raw the record as the device holds it NOW,

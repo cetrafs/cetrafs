@@ -175,12 +175,7 @@ cetrafs_test_param(dio_overwrite_nolock, cetrafs_dio_overwrite_nolock, bool, 064
 MODULE_PARM_DESC(dio_overwrite_nolock, "TEST ONLY: a shared-lock overwrite takes no inode_lock (negative control)");
 
 /* Overwrites that ran in the shared section (procfs dio_overwrites). */
-static atomic64_t cetrafs_dio_overwrites = ATOMIC64_INIT(0);
-
-u64 cetrafs_dio_overwrite_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_dio_overwrites);
-}
+atomic64_t cetrafs_dio_overwrites = ATOMIC64_INIT(0);
 
 /* Test-only: fail an O_DIRECT write right after it allocated a block
  * (cetrafs_dio_get_block()), leaving that block allocated and unwritten. */
@@ -201,21 +196,11 @@ static unsigned int cetrafs_leaf_front_shrink_stall_ms;
 cetrafs_test_param(leaf_front_shrink_stall_ms, cetrafs_leaf_front_shrink_stall_ms, uint, 0644);
 MODULE_PARM_DESC(leaf_front_shrink_stall_ms, "TEST ONLY: stall halfway through a front shrink of an extent entry");
 
-static atomic64_t cetrafs_dio_fallbacks = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_dio_converts = ATOMIC64_INIT(0);
+atomic64_t cetrafs_dio_fallbacks = ATOMIC64_INIT(0);
+atomic64_t cetrafs_dio_converts = ATOMIC64_INIT(0);
 
 /* O_DIRECT writes the DIO code handed back to the buffered path. */
-u64 cetrafs_dio_fallback_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_dio_fallbacks);
-}
-
 /* O_DIRECT write completions that converted preallocated blocks. */
-u64 cetrafs_dio_convert_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_dio_converts);
-}
-
 /* A DIO mapping whose blocks read as zeros until the completion converts
  * them. buffer_new makes the DIO code zero whatever part of a block the
  * write does not cover (the block's old contents become reachable the
@@ -572,12 +557,7 @@ static ssize_t cetrafs_write_capacity(struct kiocb *iocb, struct iov_iter *from)
 static bool cetrafs_dio_privs_nosec_off;
 cetrafs_test_param(dio_privs_nosec_off, cetrafs_dio_privs_nosec_off, bool, 0644);
 MODULE_PARM_DESC(dio_privs_nosec_off, "TEST ONLY: the shared O_DIRECT path asks for a capability on every write");
-static atomic64_t cetrafs_dio_privs_xattr_reads = ATOMIC64_INIT(0);
-u64 cetrafs_dio_privs_xattr_reads_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_dio_privs_xattr_reads);
-}
-
+atomic64_t cetrafs_dio_privs_xattr_reads = ATOMIC64_INIT(0);
 /*
  * Would this write strip a privilege? file_remove_privs() is a notify_change()
  * into cetrafs_setattr(), which needs the exclusive lock, so such a write takes
@@ -1061,18 +1041,8 @@ static bool cetrafs_dio_nospc_probe_off; /* TEST ONLY: see the parameter */
 cetrafs_test_param(dio_nospc_probe_off, cetrafs_dio_nospc_probe_off, bool, 0644);
 MODULE_PARM_DESC(dio_nospc_probe_off, "TEST ONLY: a failed O_DIRECT write stays EIO, the device not asked (before BM-15)");
 
-static atomic64_t cetrafs_dio_nospc_probes = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_dio_nospc_found = ATOMIC64_INIT(0);
-
-u64 cetrafs_dio_nospc_probe_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_dio_nospc_probes);
-}
-
-u64 cetrafs_dio_nospc_found_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_dio_nospc_found);
-}
+atomic64_t cetrafs_dio_nospc_probes = ATOMIC64_INIT(0);
+atomic64_t cetrafs_dio_nospc_found = ATOMIC64_INIT(0);
 
 /*
  * A failed O_DIRECT write, asked again whether the device refused it for
@@ -1690,12 +1660,7 @@ int cetrafs_tree_flatten_max(struct inode *inode, const cetrafs_inode_t *raw, u3
  */
 static atomic_t cetrafs_tree_moves_begun = ATOMIC_INIT(0);
 static atomic_t cetrafs_tree_moves_ended = ATOMIC_INIT(0);
-static atomic64_t cetrafs_tree_move_reruns = ATOMIC64_INIT(0);
-
-u64 cetrafs_tree_move_rerun_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_move_reruns);
-}
+atomic64_t cetrafs_tree_move_reruns = ATOMIC64_INIT(0);
 
 /* TEST ONLY: a miss during a move is believed -- the negative control of
  * tests/kernel/split_hides_extent.sh. */
@@ -2175,18 +2140,8 @@ static int cetrafs_ext_run_cmp(const void *a, const void *b)
 static bool cetrafs_runs_overlap(const struct cetrafs_ext_run *r, u32 n);
 
 /* Sorted maps reused from the inode, and built (procfs). */
-static atomic64_t cetrafs_smap_hits = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_smap_builds = ATOMIC64_INIT(0);
-
-u64 cetrafs_smap_hit_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_smap_hits);
-}
-
-u64 cetrafs_smap_build_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_smap_builds);
-}
+atomic64_t cetrafs_smap_hits = ATOMIC64_INIT(0);
+atomic64_t cetrafs_smap_builds = ATOMIC64_INIT(0);
 
 /* One tree block's term in cetrafs_tree_identity(): its eh_generation
  * and tail CRC beside its address, through an odd multiplier, so two
@@ -2273,12 +2228,7 @@ static bool cetrafs_smap_unbounded;
 cetrafs_test_param(smap_unbounded, cetrafs_smap_unbounded, bool, 0644);
 MODULE_PARM_DESC(smap_unbounded, "TEST ONLY: SEEK/FIEMAP build a whole map whatever its size, as before F-62");
 
-static atomic64_t cetrafs_smap_windows = ATOMIC64_INIT(0);
-
-u64 cetrafs_smap_window_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_smap_windows);
-}
+atomic64_t cetrafs_smap_windows = ATOMIC64_INIT(0);
 
 /* At least two runs: a healthy tree has at most one run covering a
  * block, so a window of two always reaches past the block it starts at
@@ -3002,7 +2952,7 @@ void cetrafs_tree_free_meta(struct inode *inode, const cetrafs_inode_t *raw);
 static bool cetrafs_map_yield_off;
 cetrafs_test_param(map_yield_off, cetrafs_map_yield_off, bool, 0644);
 MODULE_PARM_DESC(map_yield_off, "TEST ONLY: loops over a flattened extent map never yield");
-static atomic64_t cetrafs_map_yields = ATOMIC64_INIT(0);
+atomic64_t cetrafs_map_yields = ATOMIC64_INIT(0);
 
 void __cetrafs_map_yield(void)
 {
@@ -3010,11 +2960,6 @@ void __cetrafs_map_yield(void)
         return;
     atomic64_inc(&cetrafs_map_yields);
     cond_resched();
-}
-
-u64 cetrafs_map_yield_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_map_yields);
 }
 
 /*
@@ -3166,21 +3111,11 @@ cetrafs_leaf_array_insert(cetrafs_extent_t *arr, __le16 *entries, u16 max, u64 i
  * split now grows the tree instead, so this moves only when that growth
  * itself fails (cetrafs_tree_convert_append()). It reached hundreds per
  * write on a shared LUN, one free_data_block() each. */
-static atomic64_t cetrafs_giveback_blocks = ATOMIC64_INIT(0);
-
-u64 cetrafs_giveback_block_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_giveback_blocks);
-}
+atomic64_t cetrafs_giveback_blocks = ATOMIC64_INIT(0);
 
 /* Converts that met a FULL leaf and grew the tree instead: the evidence
  * that a test splitting preallocated extents reached that path at all. */
-static atomic64_t cetrafs_convert_leaf_full = ATOMIC64_INIT(0);
-
-u64 cetrafs_convert_leaf_full_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_convert_leaf_full);
-}
+atomic64_t cetrafs_convert_leaf_full = ATOMIC64_INIT(0);
 
 /*
  * Find the WRITTEN extents a just-converted run [iblock, +count) at 'lba'
@@ -3907,12 +3842,7 @@ static int cetrafs_leaf_array_punch(struct super_block *sb,
  * means a file actually spilled out of its 4 inline slots -- which a
  * cost test must confirm before measuring anything about leaves, since
  * filefrag coalesces and cannot tell you. */
-static atomic64_t cetrafs_tree_blocks = ATOMIC64_INIT(0);
-
-u64 cetrafs_tree_block_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_blocks);
-}
+atomic64_t cetrafs_tree_blocks = ATOMIC64_INIT(0);
 
 /*
  * Write a brand-new tree block at 'level' (0: a leaf of extents, else an
@@ -4742,18 +4672,8 @@ static bool cetrafs_tree_patch_no_flush;
 cetrafs_test_param(tree_patch_no_flush, cetrafs_tree_patch_no_flush, bool, 0644);
 MODULE_PARM_DESC(tree_patch_no_flush, "TEST ONLY: a tree patch does not write the inode's held-back tree blocks first");
 
-static atomic64_t cetrafs_tree_patches = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_tree_patch_writes = ATOMIC64_INIT(0);
-
-u64 cetrafs_tree_patch_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_patches);
-}
-
-u64 cetrafs_tree_patch_write_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_patch_writes);
-}
+atomic64_t cetrafs_tree_patches = ATOMIC64_INIT(0);
+atomic64_t cetrafs_tree_patch_writes = ATOMIC64_INIT(0);
 
 
 /*
@@ -5136,12 +5056,7 @@ MODULE_PARM_DESC(wb_walk_stall_ms, "TEST ONLY: the next writeback tree walk wait
 static bool cetrafs_wb_walk_undrained;
 cetrafs_test_param(wb_walk_undrained, cetrafs_wb_walk_undrained, bool, 0644);
 MODULE_PARM_DESC(wb_walk_undrained, "TEST ONLY: old tree blocks are freed without waiting for writeback walks");
-static atomic64_t cetrafs_wb_tree_walks = ATOMIC64_INIT(0);
-
-u64 cetrafs_wb_tree_walk_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_wb_tree_walks);
-}
+atomic64_t cetrafs_wb_tree_walks = ATOMIC64_INIT(0);
 
 /*
  * Free the tree meta of 'raw' that 'keep' does not also name: the old
@@ -5218,12 +5133,7 @@ static int cetrafs_tree_append(struct inode *inode,
  */
 /* Converts whose leaf had no room for the split: the piece went to the
  * tree's last leaf instead (G-3: what a rebuild's slack saves). */
-static atomic64_t cetrafs_convert_spills = ATOMIC64_INIT(0);
-
-u64 cetrafs_convert_spill_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_convert_spills);
-}
+atomic64_t cetrafs_convert_spills = ATOMIC64_INIT(0);
 
 /* TEST ONLY: one-shot, the next convert's append of its block fails -EIO
  * after the leaf was shrunk (tests/kernel/convert_append_fail_marks.sh). */
@@ -5409,12 +5319,7 @@ static bool cetrafs_convert_flush_always;
 cetrafs_test_param(convert_flush_always, cetrafs_convert_flush_always, bool, 0644);
 MODULE_PARM_DESC(convert_flush_always, "TEST ONLY: a split of a full leaf writes its source at once, as before");
 
-static atomic64_t cetrafs_convert_source_flushes = ATOMIC64_INIT(0);
-
-u64 cetrafs_convert_source_flush_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_convert_source_flushes);
-}
+atomic64_t cetrafs_convert_source_flushes = ATOMIC64_INIT(0);
 
 /*
  * A split that hands part of an extent to ANOTHER leaf (the converted
@@ -5476,12 +5381,7 @@ static int cetrafs_convert_source_durable(struct inode *inode, struct buffer_hea
  * full interiors before the last plus the last one's entries. Until at
  * least half the interiors exist it reads nothing.
  */
-static atomic64_t cetrafs_tree_half_full = ATOMIC64_INIT(0);
-
-u64 cetrafs_tree_half_full_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_half_full);
-}
+atomic64_t cetrafs_tree_half_full = ATOMIC64_INIT(0);
 
 /* Leaf blocks a tree uses, or 0 while it cannot be past half of what the
  * deepest tree holds (*max). */
@@ -5559,12 +5459,7 @@ static unsigned int cetrafs_leaf_split_stall_ms;
 cetrafs_test_param(leaf_split_stall_ms, cetrafs_leaf_split_stall_ms, uint, 0644);
 MODULE_PARM_DESC(leaf_split_stall_ms, "TEST ONLY: stall the next leaf split before its entries move, once");
 
-static atomic64_t cetrafs_leaf_splits = ATOMIC64_INIT(0);
-
-u64 cetrafs_leaf_split_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_leaf_splits);
-}
+atomic64_t cetrafs_leaf_splits = ATOMIC64_INIT(0);
 
 /* A tree block's entry count, read under its buffer lock (a writer may
  * be mid-edit on this node), and whether it is a leaf. */
@@ -6445,12 +6340,7 @@ static int cetrafs_tree_convert(struct inode *inode, cetrafs_inode_t *raw, u64 i
 cetrafs_test_param(tree_any_leaf_off, cetrafs_tree_any_leaf_off, bool, 0644);
 MODULE_PARM_DESC(tree_any_leaf_off, "TEST ONLY: a full tree returns ENOSPC instead of filling free leaf slots");
 
-static atomic64_t cetrafs_tree_any_leaf_inserts = ATOMIC64_INIT(0);
-
-u64 cetrafs_tree_any_leaf_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_any_leaf_inserts);
-}
+atomic64_t cetrafs_tree_any_leaf_inserts = ATOMIC64_INIT(0);
 
 static int cetrafs_tree_insert_any_leaf(struct inode *inode,
                                         cetrafs_inode_t *raw,
@@ -6694,12 +6584,7 @@ MODULE_PARM_DESC(tree_lock_check, "TEST ONLY: count tree appends whose writer la
 static bool cetrafs_tree_lock_check_dir_inval;
 cetrafs_test_param(tree_lock_check_dir_inval, cetrafs_tree_lock_check_dir_inval, bool, 0644);
 MODULE_PARM_DESC(tree_lock_check_dir_inval, "TEST ONLY: the tree lock check expects invalidate_lock of a directory too");
-static atomic64_t cetrafs_tree_lock_violations = ATOMIC64_INIT(0);
-
-u64 cetrafs_tree_lock_violations_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_lock_violations);
-}
+atomic64_t cetrafs_tree_lock_violations = ATOMIC64_INIT(0);
 
 static void cetrafs_tree_writer_check(struct inode *inode)
 {
@@ -6776,18 +6661,8 @@ int cetrafs_inode_map_block(struct inode *inode, u64 iblock, bool create, u64 *o
  * mapping is working. Exposed in procfs so a test can tell the
  * difference without a profiler. Module-wide, so assert on a delta. */
 
-static atomic64_t cetrafs_map_calls = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_map_blocks = ATOMIC64_INIT(0);
-
-u64 cetrafs_map_call_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_map_calls);
-}
-
-u64 cetrafs_map_block_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_map_blocks);
-}
+atomic64_t cetrafs_map_calls = ATOMIC64_INIT(0);
+atomic64_t cetrafs_map_blocks = ATOMIC64_INIT(0);
 
 /* Blocks claimed per speculative run; 0 restores one allocator call per
  * block. 256 == 1 MiB. PERF: docs/PERFORMANCE.md */
@@ -6838,18 +6713,8 @@ cetrafs_test_param(convert_unit_blocks, cetrafs_convert_unit_blocks, uint, 0644)
 MODULE_PARM_DESC(convert_unit_blocks,
                  "blocks marked written together on a first write into preallocated space (power of two, 1-256; 1 = off)");
 
-static atomic64_t cetrafs_convert_widened = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_convert_unit_busy = ATOMIC64_INIT(0);
-
-u64 cetrafs_convert_widened_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_convert_widened);
-}
-
-u64 cetrafs_convert_unit_busy_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_convert_unit_busy);
-}
+atomic64_t cetrafs_convert_widened = ATOMIC64_INIT(0);
+atomic64_t cetrafs_convert_unit_busy = ATOMIC64_INIT(0);
 
 static int cetrafs_convert_zero(struct super_block *sb, u64 lba, u64 count)
 {
@@ -6911,12 +6776,7 @@ static bool cetrafs_convert_heal_off;
 cetrafs_test_param(convert_heal_off, cetrafs_convert_heal_off, bool, 0644);
 MODULE_PARM_DESC(convert_heal_off, "TEST ONLY: a split unit is never converted whole again");
 
-static atomic64_t cetrafs_convert_healed = ATOMIC64_INIT(0);
-u64 cetrafs_convert_healed_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_convert_healed);
-}
-
+atomic64_t cetrafs_convert_healed = ATOMIC64_INIT(0);
 static bool cetrafs_convert_heal(struct inode *inode, cetrafs_inode_t *raw, u64 iblock, u64 lba, u32 want, u64 ws,
                                  u64 we, bool pending_landed, bool *moving)
 {
@@ -7028,25 +6888,10 @@ static bool cetrafs_dio_hole_run_off;
 cetrafs_test_param(dio_hole_run_off, cetrafs_dio_hole_run_off, bool, 0644);
 MODULE_PARM_DESC(dio_hole_run_off, "TEST ONLY: an O_DIRECT write into a hole maps one block per call");
 
-static atomic64_t cetrafs_dio_hole_runs = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_dio_hole_run_blocks = ATOMIC64_INIT(0);
+atomic64_t cetrafs_dio_hole_runs = ATOMIC64_INIT(0);
+atomic64_t cetrafs_dio_hole_run_blocks = ATOMIC64_INIT(0);
 
-u64 cetrafs_dio_hole_run_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_dio_hole_runs);
-}
-
-u64 cetrafs_dio_hole_run_block_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_dio_hole_run_blocks);
-}
-
-static atomic64_t cetrafs_sparse_units = ATOMIC64_INIT(0);
-u64 cetrafs_sparse_unit_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_sparse_units);
-}
-
+atomic64_t cetrafs_sparse_units = ATOMIC64_INIT(0);
 /*
  * A first write into a SPARSE file's hole allocates the aligned unit
  * around it (convert_unit_blocks, 64 KiB by default) as one preallocated
@@ -9326,12 +9171,7 @@ static int cetrafs_fallocate_modified(struct file *file)
  * whole block of the range was found mapped, so the caller may skip the
  * preallocation.
  */
-static atomic64_t cetrafs_zero_inplace_blocks = ATOMIC64_INIT(0);
-
-u64 cetrafs_zero_inplace_block_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_zero_inplace_blocks);
-}
+atomic64_t cetrafs_zero_inplace_blocks = ATOMIC64_INIT(0);
 
 /* TEST ONLY: ZERO_RANGE takes the punch + preallocation path, as on a
  * device without WRITE ZEROES (tests/kernel/zero_range_inplace.sh). */
@@ -9351,12 +9191,7 @@ MODULE_PARM_DESC(zero_inplace_off, "TEST ONLY: ZERO_RANGE punches and preallocat
  * source by a cancelled migration. The price: space a guest gives back
  * during the window stays the file's (docs/internal/TODO.md).
  */
-static atomic64_t cetrafs_peer_zeroed = ATOMIC64_INIT(0);
-
-u64 cetrafs_peer_zeroed_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_peer_zeroed);
-}
+atomic64_t cetrafs_peer_zeroed = ATOMIC64_INIT(0);
 
 /* TEST ONLY: refuse a punch or ZERO_RANGE of a file a peer has open
  * with EOPNOTSUPP, as before -- the control of
@@ -9368,12 +9203,7 @@ MODULE_PARM_DESC(peer_zero_refuse, "TEST ONLY: punch/ZERO_RANGE refuse a file a 
 /* Punches refused for a peer before the drain and the locks (procfs
  * punch_early_refusals); TEST ONLY punch_precheck_off: decided under
  * them only, as before. */
-static atomic64_t cetrafs_punch_early_refusals = ATOMIC64_INIT(0);
-
-u64 cetrafs_punch_early_refusal_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_punch_early_refusals);
-}
+atomic64_t cetrafs_punch_early_refusals = ATOMIC64_INIT(0);
 
 static bool cetrafs_punch_precheck_off;
 cetrafs_test_param(punch_precheck_off, cetrafs_punch_precheck_off, bool, 0644);

@@ -453,12 +453,7 @@ static int cetrafs_journal_claim_mutate(void *image, unsigned int len, void *pri
 /* Journal ENTRIES committed. Each costs two device cache flushes (before
  * and after its target) and two synchronous writes, so this is the number that says whether a
  * write path is paying for the journal per block. */
-static atomic64_t cetrafs_journal_writes = ATOMIC64_INIT(0);
-
-u64 cetrafs_journal_write_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_writes);
-}
+atomic64_t cetrafs_journal_writes = ATOMIC64_INIT(0);
 
 /*
  * Replay-claim outcomes, counted for the same reason cas_miscompares is:
@@ -467,43 +462,18 @@ u64 cetrafs_journal_write_count(void)
  * indistinguishable from one in which the loser correctly walked away.
  * A contention test that cannot tell those apart is asserting nothing.
  */
-static atomic64_t cetrafs_journal_replays = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_journal_replay_declines = ATOMIC64_INIT(0);
+atomic64_t cetrafs_journal_replays = ATOMIC64_INIT(0);
+atomic64_t cetrafs_journal_replay_declines = ATOMIC64_INIT(0);
 /* Entries replay REFUSED to apply because the target no longer held the
  * image the entry was written against -- i.e. somebody else has written
  * the block since. Every one of these is a cross-node corruption that
  * did not happen; a nonzero value is worth alerting on. */
-static atomic64_t cetrafs_journal_replay_refused = ATOMIC64_INIT(0);
+atomic64_t cetrafs_journal_replay_refused = ATOMIC64_INIT(0);
 /* Entries skipped as already-applied or as F_FRESH: routine, not a fault. */
-static atomic64_t cetrafs_journal_replay_skipped = ATOMIC64_INIT(0);
+atomic64_t cetrafs_journal_replay_skipped = ATOMIC64_INIT(0);
 /* Entries replay actually APPLIED (a genuine redo of a write that never
  * reached the device). */
-static atomic64_t cetrafs_journal_replay_applied = ATOMIC64_INIT(0);
-
-u64 cetrafs_journal_replay_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_replays);
-}
-
-u64 cetrafs_journal_replay_decline_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_replay_declines);
-}
-
-u64 cetrafs_journal_replay_refused_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_replay_refused);
-}
-
-u64 cetrafs_journal_replay_skipped_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_replay_skipped);
-}
-
-u64 cetrafs_journal_replay_applied_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_replay_applied);
-}
+atomic64_t cetrafs_journal_replay_applied = ATOMIC64_INIT(0);
 
 /* TEST ONLY: treat a foreign replay claim as held by a LIVE node. A
  * genuinely live peer mid-replaying an area cannot be fabricated on the
@@ -1243,12 +1213,7 @@ static bool cetrafs_journal_nospc_stops;
 cetrafs_test_param(journal_nospc_stops, cetrafs_journal_nospc_stops, bool, 0644);
 MODULE_PARM_DESC(journal_nospc_stops, "TEST ONLY: a refused dirent/xattr write stops the mount, as before A-4");
 
-static atomic64_t cetrafs_journal_op_refusals = ATOMIC64_INIT(0);
-
-u64 cetrafs_journal_op_refusal_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_op_refusals);
-}
+atomic64_t cetrafs_journal_op_refusals = ATOMIC64_INIT(0);
 
 /* TEST ONLY: choose by whether the content passes the dirent or xattr
  * structure check, as before audit 2026-11-22 N-52 -- an extent leaf
@@ -1762,18 +1727,8 @@ journal_failed:
  * flushes are what a write into a preallocated image pays for; the
  * flushes per batch are the number tests/kernel/deferred_batch_flushes.sh
  * reads. */
-static atomic64_t cetrafs_batch_count = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_batch_flush_count = ATOMIC64_INIT(0);
-
-u64 cetrafs_deferred_batch_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_batch_count);
-}
-
-u64 cetrafs_deferred_batch_flush_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_batch_flush_count);
-}
+atomic64_t cetrafs_batch_count = ATOMIC64_INIT(0);
+atomic64_t cetrafs_batch_flush_count = ATOMIC64_INIT(0);
 
 static int cetrafs_batch_flush(struct super_block *sb)
 {
@@ -1970,12 +1925,7 @@ static bool cetrafs_journal_aged_drain_off;
 cetrafs_test_param(journal_aged_drain_off, cetrafs_journal_aged_drain_off, bool, 0644);
 MODULE_PARM_DESC(journal_aged_drain_off, "TEST ONLY: the heartbeat leaves a completed batch's entries live");
 
-static atomic64_t cetrafs_journal_aged_drains = ATOMIC64_INIT(0);
-
-u64 cetrafs_journal_aged_drain_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_aged_drains);
-}
+atomic64_t cetrafs_journal_aged_drains = ATOMIC64_INIT(0);
 
 /*
  * The heartbeat's bound on how long a completed batch's entries stay
@@ -2011,12 +1961,7 @@ cetrafs_test_param(release_journal_unsettled, cetrafs_release_journal_unsettled,
 MODULE_PARM_DESC(release_journal_unsettled, "TEST ONLY: hand back blocks with live journal entries for them");
 
 /* Hand-backs that spent the last batch's entries first (procfs info). */
-static atomic64_t cetrafs_release_journal_drains = ATOMIC64_INIT(0);
-
-u64 cetrafs_release_journal_drain_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_release_journal_drains);
-}
+atomic64_t cetrafs_release_journal_drains = ATOMIC64_INIT(0);
 
 static bool cetrafs_lba_in(u64 lba, u64 first, u64 count)
 {
@@ -2103,12 +2048,7 @@ static bool cetrafs_journal_batch_nomem_old;
 cetrafs_test_param(journal_batch_nomem_old, cetrafs_journal_batch_nomem_old, bool, 0644);
 MODULE_PARM_DESC(journal_batch_nomem_old, "TEST ONLY: a tree batch short of memory stops or counts a refusal, as before");
 
-static atomic64_t cetrafs_journal_batch_nomems = ATOMIC64_INIT(0);
-
-u64 cetrafs_journal_batch_nomem_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_batch_nomems);
-}
+atomic64_t cetrafs_journal_batch_nomems = ATOMIC64_INIT(0);
 
 /* A whole deferred batch: k entries in k slots already taken. */
 static int cetrafs_journal_batch_chunk(struct super_block *sb, struct cetrafs_journal *j,
@@ -3123,36 +3063,16 @@ static int cetrafs_journal_replay_cmp(const void *a, const void *b)
 /* Entries replay applied because the target was TORN -- the journal
  * doing the one job it exists for. Distinct from a plain apply so a
  * test can tell "it repaired a tear" from "it redid a lost write". */
-static atomic64_t cetrafs_journal_replay_torn = ATOMIC64_INIT(0);
+atomic64_t cetrafs_journal_replay_torn = ATOMIC64_INIT(0);
 
 /* Entries kept because a live node had their file open (nofilelock). */
-static atomic64_t cetrafs_journal_replay_live_kept = ATOMIC64_INIT(0);
-
-u64 cetrafs_journal_replay_live_kept_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_replay_live_kept);
-}
+atomic64_t cetrafs_journal_replay_live_kept = ATOMIC64_INIT(0);
 
 /* Replays that kept entries for live openers yet let their caller on. */
-static atomic64_t cetrafs_journal_replay_scoped_ok = ATOMIC64_INIT(0);
-
-u64 cetrafs_journal_replay_scoped_ok_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_replay_scoped_ok);
-}
+atomic64_t cetrafs_journal_replay_scoped_ok = ATOMIC64_INIT(0);
 
 /* Redos run under this node's own opener's invalidate_lock. */
-static atomic64_t cetrafs_journal_replay_own_opener = ATOMIC64_INIT(0);
-
-u64 cetrafs_journal_replay_own_opener_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_replay_own_opener);
-}
-
-u64 cetrafs_journal_replay_torn_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_replay_torn);
-}
+atomic64_t cetrafs_journal_replay_own_opener = ATOMIC64_INIT(0);
 
 /*
  * Is this target a COMPLETE image, whoever wrote it?
@@ -3396,12 +3316,7 @@ cetrafs_test_param(journal_consume_fail_park, cetrafs_journal_consume_fail_park,
 MODULE_PARM_DESC(journal_consume_fail_park, "TEST ONLY: park the area clean after a failed consume");
 
 /* Entries a replay kept undecided (procfs journal_replay_kept). */
-static atomic64_t cetrafs_journal_replay_kept = ATOMIC64_INIT(0);
-
-u64 cetrafs_journal_replay_kept_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_replay_kept);
-}
+atomic64_t cetrafs_journal_replay_kept = ATOMIC64_INIT(0);
 
 /* An entry the scan could not judge: what it names is all it records. */
 static void cetrafs_journal_entry_undecided(struct cetrafs_journal_replay_entry *e,

@@ -580,12 +580,7 @@ MODULE_PARM_DESC(xattr_cow_nospc, "TEST ONLY: a regular file's xattr copy finds 
 static bool cetrafs_xattr_cow_nospc_fails;
 cetrafs_test_param(xattr_cow_nospc_fails, cetrafs_xattr_cow_nospc_fails, bool, 0644);
 MODULE_PARM_DESC(xattr_cow_nospc_fails, "TEST ONLY: no block for the xattr copy fails the call (before F-20)");
-static atomic64_t cetrafs_xattr_inplace_fallbacks = ATOMIC64_INIT(0);
-
-u64 cetrafs_xattr_inplace_fallback_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_xattr_inplace_fallbacks);
-}
+atomic64_t cetrafs_xattr_inplace_fallbacks = ATOMIC64_INIT(0);
 
 /* TEST ONLY: hold a setxattr after its second peer-user ask, right before
  * its publish (tests/kernel/xattr_set_peer_late.sh, audit 2026-11-15

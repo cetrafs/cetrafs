@@ -483,12 +483,7 @@ bool cetrafs_bh_begin_update_was_uptodate(struct buffer_head *bh)
     return was;
 }
 
-static atomic64_t cetrafs_update_crcs = ATOMIC64_INIT(0);
-
-u64 cetrafs_update_crc_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_update_crcs);
-}
+atomic64_t cetrafs_update_crcs = ATOMIC64_INIT(0);
 
 /*
  * cetrafs_bh_begin_update() for a block that is about to be JOURNALED,
@@ -613,12 +608,7 @@ MODULE_PARM_DESC(held_store_fail, "TEST ONLY: listing a held metadata block fail
 static bool cetrafs_held_store_fallback_dirty;
 cetrafs_test_param(held_store_fallback_dirty, cetrafs_held_store_fallback_dirty, bool, 0644);
 MODULE_PARM_DESC(held_store_fallback_dirty, "TEST ONLY: a held block that cannot be listed is dirtied for writeback, as before audit BC-8");
-static atomic64_t cetrafs_held_store_retries = ATOMIC64_INIT(0);
-
-u64 cetrafs_held_store_retry_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_held_store_retries);
-}
+atomic64_t cetrafs_held_store_retries = ATOMIC64_INIT(0);
 
 /*
  * End an update of an allocation-bitmap block: HELD from the device, not
@@ -719,12 +709,7 @@ static bool cetrafs_held_flush_serial;
 cetrafs_test_param(held_flush_serial, cetrafs_held_flush_serial, bool, 0644);
 MODULE_PARM_DESC(held_flush_serial, "TEST ONLY: the held-bitmap flush writes one block at a time");
 
-static atomic64_t cetrafs_held_flush_batches = ATOMIC64_INIT(0);
-
-u64 cetrafs_held_flush_batch_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_held_flush_batches);
-}
+atomic64_t cetrafs_held_flush_batches = ATOMIC64_INIT(0);
 
 #define CETRAFS_HELD_BATCH 256
 
@@ -964,12 +949,7 @@ static bool cetrafs_space_wait_stops;
 cetrafs_test_param(space_wait_stops, cetrafs_space_wait_stops, bool, 0644);
 MODULE_PARM_DESC(space_wait_stops, "TEST ONLY: an overwrite refused for space stops the mount, as before A-4's wait");
 
-static atomic64_t cetrafs_space_waits = ATOMIC64_INIT(0);
-
-u64 cetrafs_space_wait_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_space_waits);
-}
+atomic64_t cetrafs_space_waits = ATOMIC64_INIT(0);
 
 static int cetrafs_write_locked_bh_once(struct buffer_head *bh);
 
@@ -1356,12 +1336,7 @@ static bool cetrafs_held_unlist_off; /* TEST ONLY: see the parameter */
 cetrafs_test_param(held_unlist_off, cetrafs_held_unlist_off, bool, 0644);
 MODULE_PARM_DESC(held_unlist_off, "TEST ONLY: a written held block stays listed until the held flush, as before F-27");
 
-static atomic64_t cetrafs_held_unlisted = ATOMIC64_INIT(0);
-
-u64 cetrafs_held_unlisted_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_held_unlisted);
-}
+atomic64_t cetrafs_held_unlisted = ATOMIC64_INIT(0);
 
 /* How many blocks the held list pins now (procfs; a test's measure). */
 unsigned long cetrafs_held_listed(struct super_block *sb)
@@ -1999,12 +1974,7 @@ MODULE_PARM_DESC(keep_lock_inorder, "TEST ONLY: a flush batch waits for each buf
 
 /* A batch's buffer that someone else held locked, written after the rest
  * of the batch was released (see below). */
-static atomic64_t cetrafs_keep_lock_deferred = ATOMIC64_INIT(0);
-
-u64 cetrafs_keep_lock_deferred_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_keep_lock_deferred);
-}
+atomic64_t cetrafs_keep_lock_deferred = ATOMIC64_INIT(0);
 
 /* 'trylock': a block someone holds locked is skipped, still held -- the
  * heartbeat's flush, which must never wait out a writer that is itself
@@ -2685,12 +2655,7 @@ cetrafs_test_param(deferred_tail_eager, cetrafs_tail_eager, bool, 0644);
 MODULE_PARM_DESC(deferred_tail_eager, "TEST ONLY: stamp a held-back tree block's tail CRC on every edit");
 
 /* Edits of a held-back block whose tail CRC was left for the boundary. */
-static atomic64_t cetrafs_tail_lazy = ATOMIC64_INIT(0);
-
-u64 cetrafs_tail_lazy_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tail_lazy);
-}
+atomic64_t cetrafs_tail_lazy = ATOMIC64_INIT(0);
 
 /* TEST ONLY: leave an extent block's eh_generation as it is (the
  * control for tests/kernel/journal_redo_leaf_aba.sh). */

@@ -60,37 +60,22 @@
  * stays silent. That shipped once; file_cache_drops is how a test sees
  * it. */
 static atomic64_t cetrafs_file_cache_drops = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_verdict_fills = ATOMIC64_INIT(0); /* foreign-opener verdicts read from the device */
-static atomic64_t cetrafs_read_stamp_fills = ATOMIC64_INIT(0); /* reader file_seq checks read from the device */
+atomic64_t cetrafs_verdict_fills = ATOMIC64_INIT(0); /* foreign-opener verdicts read from the device */
+atomic64_t cetrafs_read_stamp_fills = ATOMIC64_INIT(0); /* reader file_seq checks read from the device */
 
 /* Reconciles COMPLETED by the deferred worker. Every drop must be
  * followed by one: until it lands the inode reads every tree block
  * forced-fresh, which is a device round trip per read. A drops count
  * that outruns this one means inodes are stuck on the slow path --
  * which is exactly what "the VM is extremely slow" looked like. */
-static atomic64_t cetrafs_file_cache_reconciles = ATOMIC64_INIT(0);
-
-u64 cetrafs_file_cache_reconcile_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_file_cache_reconciles);
-}
+atomic64_t cetrafs_file_cache_reconciles = ATOMIC64_INIT(0);
 
 /* Default-mount lock suspensions and resumptions (flock(LOCK_UN)/(LOCK_EX)
  * on a file this node auto-locked). A suspend that is never resumed shows
  * up here as a gap, which is what an orchestrator leaking handoff windows
  * looks like from outside. */
-static atomic64_t cetrafs_lock_suspends = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_lock_resumes = ATOMIC64_INIT(0);
-
-u64 cetrafs_lock_suspend_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_lock_suspends);
-}
-
-u64 cetrafs_lock_resume_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_lock_resumes);
-}
+atomic64_t cetrafs_lock_suspends = ATOMIC64_INIT(0);
+atomic64_t cetrafs_lock_resumes = ATOMIC64_INIT(0);
 
 /* Poll interval for a blocking flock(LOCK_EX) waiting on a held lock
  * (local or a peer). The on-disk claim is a non-blocking CAS, so blocking
@@ -904,25 +889,10 @@ static bool cetrafs_hole_cache_off;
 cetrafs_test_param(hole_cache_off, cetrafs_hole_cache_off, bool, 0644);
 MODULE_PARM_DESC(hole_cache_off, "TEST ONLY: the extent cache remembers no holes");
 
-static atomic64_t cetrafs_hole_cache_hits = ATOMIC64_INIT(0);
+atomic64_t cetrafs_hole_cache_hits = ATOMIC64_INIT(0);
 
-u64 cetrafs_hole_cache_hit_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_hole_cache_hits);
-}
-
-static atomic64_t cetrafs_ext_cache_hits = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_ext_cache_misses = ATOMIC64_INIT(0);
-
-u64 cetrafs_ext_cache_hit_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_ext_cache_hits);
-}
-
-u64 cetrafs_ext_cache_miss_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_ext_cache_misses);
-}
+atomic64_t cetrafs_ext_cache_hits = ATOMIC64_INIT(0);
+atomic64_t cetrafs_ext_cache_misses = ATOMIC64_INIT(0);
 
 /* TEST ONLY: the key leaves out the block count -- the negative control
  * of tests/kernel/hole_cache.sh: an allocation into a remembered hole is
@@ -1002,12 +972,7 @@ static bool cetrafs_ext_cache_ignore_gen;
 cetrafs_test_param(ext_cache_ignore_gen, cetrafs_ext_cache_ignore_gen, bool, 0644);
 MODULE_PARM_DESC(ext_cache_ignore_gen, "TEST ONLY: an extent-cache store ignores drops made since its walk began");
 
-static atomic64_t cetrafs_ext_cache_stale_refused = ATOMIC64_INIT(0);
-
-u64 cetrafs_ext_cache_stale_refused_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_ext_cache_stale_refused);
-}
+atomic64_t cetrafs_ext_cache_stale_refused = ATOMIC64_INIT(0);
 
 /* The generation a walk samples before it reads the tree. */
 u32 cetrafs_inode_ext_cache_gen(struct inode *inode)
@@ -1688,12 +1653,7 @@ static void cetrafs_tree_cold_settle(struct cetrafs_inode_info *ci, int g)
 }
 
 /* Cold marks, every file (procfs info `tree_cold_marks`). */
-static atomic64_t cetrafs_tree_cold_marks = ATOMIC64_INIT(0);
-
-u64 cetrafs_tree_cold_mark_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_cold_marks);
-}
+atomic64_t cetrafs_tree_cold_marks = ATOMIC64_INIT(0);
 
 static void cetrafs_tree_mark_cold_ci(struct cetrafs_inode_info *ci)
 {
@@ -2226,13 +2186,8 @@ MODULE_PARM_DESC(convert_append_nospc, "TEST ONLY: tree blocks for a convert's a
 static uint cetrafs_tree_alloc_fail_at;
 cetrafs_test_param(tree_alloc_fail_at, cetrafs_tree_alloc_fail_at, uint, 0644);
 MODULE_PARM_DESC(tree_alloc_fail_at, "TEST ONLY: the Nth tree-block allocation from now fails with ENOSPC (0 = off)");
-static atomic64_t cetrafs_tree_allocs = ATOMIC64_INIT(0);
+atomic64_t cetrafs_tree_allocs = ATOMIC64_INIT(0);
 static DEFINE_SPINLOCK(cetrafs_tree_alloc_lock);
-
-u64 cetrafs_tree_alloc_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_allocs);
-}
 
 static bool cetrafs_tree_alloc_hit(void)
 {
@@ -2438,12 +2393,7 @@ static bool cetrafs_close_space_wait_off;
 cetrafs_test_param(close_space_wait_off, cetrafs_close_space_wait_off, bool, 0644);
 MODULE_PARM_DESC(close_space_wait_off, "TEST ONLY: the last close drops writes a full pool refused, as before F-47");
 
-static atomic64_t cetrafs_close_space_waits = ATOMIC64_INIT(0);
-
-u64 cetrafs_close_space_wait_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_close_space_waits);
-}
+atomic64_t cetrafs_close_space_waits = ATOMIC64_INIT(0);
 
 /* Every refusal the device made for space, wherever it was counted. */
 static u64 cetrafs_pool_refusals(void)
@@ -2453,12 +2403,7 @@ static u64 cetrafs_pool_refusals(void)
 }
 MODULE_PARM_DESC(close_nospc_stops, "TEST ONLY: a last close refused ENOSPC converting buffered blocks stops the mount");
 
-static atomic64_t cetrafs_close_nospc_drops = ATOMIC64_INIT(0);
-
-u64 cetrafs_close_nospc_drop_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_close_nospc_drops);
-}
+atomic64_t cetrafs_close_nospc_drops = ATOMIC64_INIT(0);
 
 /* Drop the pending set and the page cache over its span: the blocks read
  * as zeros from the device, and a cached copy of the refused data must
@@ -2930,12 +2875,7 @@ module_param_named(lock_yield_wait_ms, cetrafs_lock_yield_wait_ms, uint, 0644);
 MODULE_PARM_DESC(lock_yield_wait_ms,
                  "How long an open waits for a background defrag of the file to step aside (ms, 0 = refuse at once)");
 
-static atomic64_t cetrafs_lock_yield_asks = ATOMIC64_INIT(0);
-u64 cetrafs_lock_yield_ask_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_lock_yield_asks);
-}
-
+atomic64_t cetrafs_lock_yield_asks = ATOMIC64_INIT(0);
 /*
  * A live peer holds the file only to relocate it (RELOCATING or YIELD).
  * Ask for it back and wait, killably and bounded, until the lock is no
@@ -3275,18 +3215,8 @@ MODULE_PARM_DESC(open_journal_peek_off, "TEST ONLY: a nofilelock open waits for 
 
 /* Opens let past such an opener by its journal, and opens that waited
  * for its beat instead (procfs open_peer_settled / open_peer_waits). */
-static atomic64_t cetrafs_open_peer_settled = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_open_peer_waits = ATOMIC64_INIT(0);
-
-u64 cetrafs_open_peer_settled_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_open_peer_settled);
-}
-
-u64 cetrafs_open_peer_waits_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_open_peer_waits);
-}
+atomic64_t cetrafs_open_peer_settled = ATOMIC64_INIT(0);
+atomic64_t cetrafs_open_peer_waits = ATOMIC64_INIT(0);
 
 /*
  * May a nofilelock open go past node n -- not stale, with a dirty
@@ -4774,12 +4704,7 @@ static bool cetrafs_close_defer_off;
 cetrafs_test_param(close_defer_off, cetrafs_close_defer_off, bool, 0644);
 MODULE_PARM_DESC(close_defer_off, "TEST ONLY: a dying task's close waits for lock_mutex instead of deferring");
 
-static atomic64_t cetrafs_close_deferrals = ATOMIC64_INIT(0);
-
-u64 cetrafs_lock_close_deferral_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_close_deferrals);
-}
+atomic64_t cetrafs_close_deferrals = ATOMIC64_INIT(0);
 
 /*
  * ->release: drops this node's local open count (read or write alike --
@@ -5090,16 +5015,6 @@ void cetrafs_lock_retry_deferred(struct super_block *sb)
         iput(inode);
     }
     kfree(raw);
-}
-
-u64 cetrafs_read_stamp_fill_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_read_stamp_fills);
-}
-
-u64 cetrafs_verdict_fill_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_verdict_fills);
 }
 
 u64 cetrafs_file_cache_drop_count(void)
@@ -5919,12 +5834,7 @@ MODULE_PARM_DESC(alloc_trust_ignore_stamp, "TEST ONLY: the window's allocating m
 
 /* Allocating mappings in the window that found the tree cold and walked
  * it from the device (procfs alloc_trust_cold). */
-static atomic64_t cetrafs_alloc_trust_cold = ATOMIC64_INIT(0);
-
-u64 cetrafs_alloc_trust_cold_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_alloc_trust_cold);
-}
+atomic64_t cetrafs_alloc_trust_cold = ATOMIC64_INIT(0);
 
 /*
  * May an ALLOCATING mapping in the migration window -- a peer in the
@@ -6401,12 +6311,7 @@ MODULE_PARM_DESC(lock_sweep_recount_off, "TEST ONLY: the re-attach sweep does no
 static bool cetrafs_sweep_walk_each;
 cetrafs_test_param(sweep_walk_each, cetrafs_sweep_walk_each, bool, 0644);
 MODULE_PARM_DESC(sweep_walk_each, "TEST ONLY: the mount sweep recounts each stopped file in a walk of its own");
-static atomic64_t cetrafs_sweep_name_walks = ATOMIC64_INIT(0);
-u64 cetrafs_sweep_name_walk_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_sweep_name_walks);
-}
-
+atomic64_t cetrafs_sweep_name_walks = ATOMIC64_INIT(0);
 #define CETRAFS_SWEEP_RECOUNT_BATCH 256
 
 struct cetrafs_sweep_pending {
@@ -6770,12 +6675,7 @@ cetrafs_test_param(lock_resweep_ignore_incarnation, cetrafs_lock_resweep_ignore_
 MODULE_PARM_DESC(lock_resweep_ignore_incarnation,
                  "TEST ONLY: the late own-claim sweep clears this mount's own incarnation's claims too");
 
-static atomic64_t cetrafs_late_claims_cleared = ATOMIC64_INIT(0);
-u64 cetrafs_late_claims_cleared_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_late_claims_cleared);
-}
-
+atomic64_t cetrafs_late_claims_cleared = ATOMIC64_INIT(0);
 struct cetrafs_late_claims_ctx {
     u32 me;
     u32 my_incarnation; /* claims stamped with it are this mount's: never swept */
@@ -7547,12 +7447,7 @@ cetrafs_test_param(flock_no_precheck, cetrafs_flock_no_precheck, bool, 0644);
 MODULE_PARM_DESC(flock_no_precheck, "TEST ONLY: nofilelock flock claims before asking about peer openers");
 
 /* Claims flock took and gave back on finding a peer opener (procfs). */
-static atomic64_t cetrafs_flock_backouts = ATOMIC64_INIT(0);
-
-u64 cetrafs_flock_backout_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_flock_backouts);
-}
+atomic64_t cetrafs_flock_backouts = ATOMIC64_INIT(0);
 
 /*
  * The non-blocking claim behind flock(fd, LOCK_EX) (cetrafs_flock below).
@@ -8294,18 +8189,8 @@ MODULE_PARM_DESC(reader_clear_dirty_ok, "TEST ONLY: a stale node's presence bit 
 
 /* Counters for the I/O-path verdict and its deferred reclaims (procfs
  * info; tests/kernel/verdict_refill_single_flight.sh). */
-static atomic64_t cetrafs_verdict_fill_fences = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_reader_reclaims_deferred = ATOMIC64_INIT(0);
-
-u64 cetrafs_verdict_fill_fence_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_verdict_fill_fences);
-}
-
-u64 cetrafs_reader_reclaim_deferred_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_reader_reclaims_deferred);
-}
+atomic64_t cetrafs_verdict_fill_fences = ATOMIC64_INIT(0);
+atomic64_t cetrafs_reader_reclaims_deferred = ATOMIC64_INIT(0);
 
 /* The decision half of cetrafs_lock_foreign_reader_exists(), from a
  * record the caller has already read fresh. Callers entitled to write

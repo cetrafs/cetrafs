@@ -176,12 +176,7 @@ cetrafs_test_param(defrag_copy_serial, cetrafs_defrag_copy_serial, bool, 0644);
 MODULE_PARM_DESC(defrag_copy_serial, "TEST ONLY: the defrag mover copies one block per round trip");
 
 /* Moves stopped because a peer asked for the file (procfs defrag_yields). */
-static atomic64_t cetrafs_defrag_yields = ATOMIC64_INIT(0);
-u64 cetrafs_defrag_yield_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_defrag_yields);
-}
-
+atomic64_t cetrafs_defrag_yields = ATOMIC64_INIT(0);
 /* TEST ONLY: the mover ignores a peer's request to step aside -- the
  * negative control of ctest's defrag-yield. */
 static bool cetrafs_defrag_ignore_yield;
@@ -198,12 +193,7 @@ MODULE_PARM_DESC(defrag_local_stop_quiets, "TEST ONLY: a local stop ask quiets t
 /* The most blocks any one step has moved under the locks since the
  * module loaded -- procfs info's defrag_max_step_blocks, which is what
  * shows the cap holding (tests/kernel/defrag_step_bounded.sh). */
-static atomic64_t cetrafs_defrag_max_step = ATOMIC64_INIT(0);
-u64 cetrafs_defrag_max_step_blocks(void)
-{
-    return (u64) atomic64_read(&cetrafs_defrag_max_step);
-}
-
+atomic64_t cetrafs_defrag_max_step = ATOMIC64_INIT(0);
 /*
  * The mover mutates the extent tree and frees the blocks it moved off.
  * inode_lock excludes write(2), truncate, punch and fallocate -- but not
@@ -475,12 +465,7 @@ static bool cetrafs_defrag_one_run;
 cetrafs_test_param(defrag_one_run, cetrafs_defrag_one_run, bool, 0644);
 MODULE_PARM_DESC(defrag_one_run, "TEST ONLY: defrag needs one free run the size of the file, as before");
 
-static atomic64_t cetrafs_defrag_segments = ATOMIC64_INIT(0);
-
-u64 cetrafs_defrag_segment_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_defrag_segments);
-}
+atomic64_t cetrafs_defrag_segments = ATOMIC64_INIT(0);
 
 /* The segment holding rank r (r below the last segment's end). */
 static const struct cetrafs_defrag_seg *cetrafs_defrag_seg_of(const struct cetrafs_defrag_dst *d, u64 r)
@@ -1582,30 +1567,16 @@ struct cetrafs_defrag {
 };
 
 /* Requests that found their inode number reused by another file. */
-static atomic64_t cetrafs_defrag_stale_reqs = ATOMIC64_INIT(0);
+atomic64_t cetrafs_defrag_stale_reqs = ATOMIC64_INIT(0);
 /* Background passes started, and those a growing file cancelled. */
-static atomic64_t cetrafs_defrag_passes = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_defrag_growth_cancels = ATOMIC64_INIT(0);
-u64 cetrafs_defrag_pass_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_defrag_passes);
-}
-u64 cetrafs_defrag_growth_cancel_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_defrag_growth_cancels);
-}
-
+atomic64_t cetrafs_defrag_passes = ATOMIC64_INIT(0);
+atomic64_t cetrafs_defrag_growth_cancels = ATOMIC64_INIT(0);
 /* TEST ONLY: a pass a growing file cancelled is requeued at once and
  * leaves the append trigger armed, as before audit 2026-11-14 M2 -- the
  * control of tests/kernel/defrag_growth_backoff.sh. */
 static bool cetrafs_defrag_growth_requeue;
 cetrafs_test_param(defrag_growth_requeue, cetrafs_defrag_growth_requeue, bool, 0644);
 MODULE_PARM_DESC(defrag_growth_requeue, "TEST ONLY: requeue a growth-cancelled defrag at once");
-u64 cetrafs_defrag_stale_req_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_defrag_stale_reqs);
-}
-
 struct cetrafs_defrag_req {
     struct work_struct work;
     struct super_block *sb;

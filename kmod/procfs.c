@@ -162,7 +162,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     /* Damaged metadata found by this mount, every retry included; any
      * nonzero count means unmount everywhere and run fsck.cetra. */
     seq_printf(m, "corruptions: %u\n", cetrafs_sb_corruptions(sb));
-    seq_printf(m, "fence_witness_reads: %llu\n", (unsigned long long) cetrafs_sb_fence_witness_reads());
+    seq_printf(m, "fence_witness_reads: %llu\n", (unsigned long long) atomic64_read(&cetrafs_fence_witness_reads));
     seq_printf(m, "fallocate_alloc_calls: %ld\n", cetrafs_falloc_alloc_call_count());
     seq_printf(m, "fallocate_tree_lookups: %ld\n", cetrafs_falloc_tree_lookup_count());
     {
@@ -301,106 +301,106 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
      * this device.
      */
     seq_printf(m, "cas_miscompares: %llu\n", cetrafs_cas_miscompare_count());
-    seq_printf(m, "cas_undecided_naps: %llu\n", cetrafs_cas_undecided_nap_count());
-    seq_printf(m, "cas_ops: %llu\n", cetrafs_cas_op_count());
-    seq_printf(m, "record_writes: %llu\n", cetrafs_record_write_count());
-    seq_printf(m, "pending_free_appends: %llu\n", cetrafs_pending_free_append_count());
-    seq_printf(m, "held_store_retries: %llu\n", cetrafs_held_store_retry_count());
-    seq_printf(m, "cas_unstamped: %llu\n", cetrafs_cas_unstamped_count());
-    seq_printf(m, "cas_stamp_decided: %llu\n", cetrafs_cas_stamp_decided_count());
-    seq_printf(m, "pf_append_reads: %llu\n", cetrafs_pf_append_read_count());
-    seq_printf(m, "pending_free_entries: %llu\n", cetrafs_pending_free_entry_count());
+    seq_printf(m, "cas_undecided_naps: %llu\n", atomic64_read(&cetrafs_cas_undecided_naps));
+    seq_printf(m, "cas_ops: %llu\n", atomic64_read(&cetrafs_cas_ops));
+    seq_printf(m, "record_writes: %llu\n", atomic64_read(&cetrafs_record_writes));
+    seq_printf(m, "pending_free_appends: %llu\n", atomic64_read(&cetrafs_pending_appends));
+    seq_printf(m, "held_store_retries: %llu\n", atomic64_read(&cetrafs_held_store_retries));
+    seq_printf(m, "cas_unstamped: %llu\n", atomic64_read(&cetrafs_cas_unstamped));
+    seq_printf(m, "cas_stamp_decided: %llu\n", atomic64_read(&cetrafs_cas_stamp_decided));
+    seq_printf(m, "pf_append_reads: %llu\n", atomic64_read(&cetrafs_pf_append_reads));
+    seq_printf(m, "pending_free_entries: %llu\n", atomic64_read(&cetrafs_pending_entries));
     seq_printf(m, "foreign_free_leaks: %llu\n", cetrafs_foreign_free_leak_count());
-    seq_printf(m, "scrub_reclaimed: %llu\n", cetrafs_scrub_reclaimed_count());
-    seq_printf(m, "scrub_orphan_inodes_reclaimed: %llu\n", cetrafs_scrub_orphans_count());
-    seq_printf(m, "scrub_cycles: %llu\n", cetrafs_scrub_cycle_count());
+    seq_printf(m, "scrub_reclaimed: %llu\n", atomic64_read(&cetrafs_scrub_reclaimed));
+    seq_printf(m, "scrub_orphan_inodes_reclaimed: %llu\n", atomic64_read(&cetrafs_scrub_orphans));
+    seq_printf(m, "scrub_cycles: %llu\n", atomic64_read(&cetrafs_scrub_cycles));
     seq_printf(m, "resv_releases: %llu\n", cetrafs_sb_resv_seq_range(sb, 0, 0)); /* node-wide */
-    seq_printf(m, "scrub_inflight_skips: %llu\n", cetrafs_scrub_inflight_skip_count());
-    seq_printf(m, "scrub_dead_journal_skips: %llu\n", cetrafs_scrub_dead_journal_skip_count());
-    seq_printf(m, "scrub_dead_journal_kept: %llu\n", cetrafs_scrub_dead_journal_kept_count());
-    seq_printf(m, "frees_announced: %llu\n", cetrafs_frees_announced_count());
-    seq_printf(m, "scrub_last_run_unix: %llu\n", cetrafs_scrub_last_start_unix());
-    seq_printf(m, "scrub_last_run_ms: %llu\n", cetrafs_scrub_last_duration_ms());
+    seq_printf(m, "scrub_inflight_skips: %llu\n", atomic64_read(&cetrafs_scrub_inflight_skips));
+    seq_printf(m, "scrub_dead_journal_skips: %llu\n", atomic64_read(&cetrafs_scrub_dead_journal_skips));
+    seq_printf(m, "scrub_dead_journal_kept: %llu\n", atomic64_read(&cetrafs_scrub_dead_journal_kept));
+    seq_printf(m, "frees_announced: %llu\n", atomic64_read(&cetrafs_frees_announced));
+    seq_printf(m, "scrub_last_run_unix: %llu\n", atomic64_read(&cetrafs_scrub_last_start));
+    seq_printf(m, "scrub_last_run_ms: %llu\n", atomic64_read(&cetrafs_scrub_last_ms));
     /* Descriptor sweeps that LEFT this node's own BG descriptors cached
      * vs ones they forced back to the device. kept must rise on any
      * volume this node owns ZGs on -- it is what keeps
      * cetrafs_alloc_pick_bg()'s per-block reads off the wire. */
-    seq_printf(m, "bg_desc_kept: %llu\n", cetrafs_bg_desc_kept_count());
-    seq_printf(m, "bg_desc_refreshed: %llu\n", cetrafs_bg_desc_refreshed_count());
+    seq_printf(m, "bg_desc_kept: %llu\n", atomic64_read(&cetrafs_bg_desc_kept));
+    seq_printf(m, "bg_desc_refreshed: %llu\n", atomic64_read(&cetrafs_bg_desc_refreshed));
     /* Allocation-cursor hits vs full owned-BG scans in
      * cetrafs_alloc_pick_bg(), which runs once per allocated block.
      * scan climbing in step with cursor means the per-block path is
      * reading (and CRC-ing) every owned BG descriptor again. */
-    seq_printf(m, "bg_pick_cursor: %llu\n", cetrafs_bg_pick_cursor_count());
-    seq_printf(m, "bg_pick_scan: %llu\n", cetrafs_bg_pick_scan_count());
+    seq_printf(m, "bg_pick_cursor: %llu\n", atomic64_read(&cetrafs_bg_pick_cursor));
+    seq_printf(m, "bg_pick_scan: %llu\n", atomic64_read(&cetrafs_bg_pick_scan));
     /* Descriptor reads by the LBA -> Block Group lookup once its
      * arithmetic missed (a grown volume, or an LBA in no region). */
-    seq_printf(m, "bg_lookup_reads: %llu\n", cetrafs_bg_lookup_reads_count());
+    seq_printf(m, "bg_lookup_reads: %llu\n", atomic64_read(&cetrafs_bg_lookup_reads));
     /* CAS seeds a mutator refused and re-read fresh (torn or edited). */
-    seq_printf(m, "cas_seed_refused: %llu\n", cetrafs_cas_seed_refused_count());
-    seq_printf(m, "cas_seed_reverdicts: %llu\n", cetrafs_cas_seed_reverdict_count());
+    seq_printf(m, "cas_seed_refused: %llu\n", atomic64_read(&cetrafs_cas_seed_refused));
+    seq_printf(m, "cas_seed_reverdicts: %llu\n", atomic64_read(&cetrafs_cas_seed_reverdicts));
     /* ZG records copied torn (failed their own checksum after the copy) and re-read. */
-    seq_printf(m, "zg_copy_torn: %llu\n", cetrafs_zg_copy_torn_count());
+    seq_printf(m, "zg_copy_torn: %llu\n", atomic64_read(&cetrafs_zg_copy_torn));
     seq_printf(m, "zg_unreadable: %u\n", cetrafs_sb_zg_unreadable_count(sb));
-    seq_printf(m, "nslock_restarts: %llu\n", cetrafs_nslock_restart_count());
-    seq_printf(m, "nslock_silent_extends: %llu\n", cetrafs_nslock_silent_extend_count());
-    seq_printf(m, "nslock_settle_deferred: %llu\n", cetrafs_nslock_settle_deferred_count());
-    seq_printf(m, "nslock_restart_elsewhere: %llu\n", cetrafs_nslock_restart_elsewhere_count());
-    seq_printf(m, "close_deferrals: %llu\n", cetrafs_lock_close_deferral_count());
-    seq_printf(m, "convert_source_flushes: %llu\n", cetrafs_convert_source_flush_count());
-    seq_printf(m, "deferred_cap_flushes: %llu\n", cetrafs_deferred_cap_flush_count());
-    seq_printf(m, "deferred_room_refusals: %llu\n", cetrafs_deferred_room_refusal_count());
-    seq_printf(m, "deferred_stale_sets: %llu\n", cetrafs_deferred_stale_set_count());
-    seq_printf(m, "deferred_window_losses: %llu\n", cetrafs_deferred_window_loss_count());
-    seq_printf(m, "deferred_window_unverified: %llu\n", cetrafs_deferred_window_unverified_count());
-    seq_printf(m, "wb_tree_walks: %llu\n", cetrafs_wb_tree_walk_count());
+    seq_printf(m, "nslock_restarts: %llu\n", atomic64_read(&cetrafs_nslock_restarts));
+    seq_printf(m, "nslock_silent_extends: %llu\n", atomic64_read(&cetrafs_nslock_silent_extends));
+    seq_printf(m, "nslock_settle_deferred: %llu\n", atomic64_read(&cetrafs_nslock_settle_deferred));
+    seq_printf(m, "nslock_restart_elsewhere: %llu\n", atomic64_read(&cetrafs_nslock_restart_elsewhere));
+    seq_printf(m, "close_deferrals: %llu\n", atomic64_read(&cetrafs_close_deferrals));
+    seq_printf(m, "convert_source_flushes: %llu\n", atomic64_read(&cetrafs_convert_source_flushes));
+    seq_printf(m, "deferred_cap_flushes: %llu\n", atomic64_read(&cetrafs_deferred_cap_flushes));
+    seq_printf(m, "deferred_room_refusals: %llu\n", atomic64_read(&cetrafs_deferred_room_refusals));
+    seq_printf(m, "deferred_stale_sets: %llu\n", atomic64_read(&cetrafs_deferred_stale_sets));
+    seq_printf(m, "deferred_window_losses: %llu\n", atomic64_read(&cetrafs_deferred_window_losses));
+    seq_printf(m, "deferred_window_unverified: %llu\n", atomic64_read(&cetrafs_deferred_window_unverified));
+    seq_printf(m, "wb_tree_walks: %llu\n", atomic64_read(&cetrafs_wb_tree_walks));
     /* Heartbeat maintenance passes that reached their end. */
-    seq_printf(m, "hb_sweeps: %llu\n", cetrafs_hb_sweep_count());
-    seq_printf(m, "hb_row_reads: %llu\n", cetrafs_hb_row_read_count());
-    seq_printf(m, "zg_claim_replay_deferrals: %llu\n", cetrafs_zg_claim_replay_deferral_count());
-    seq_printf(m, "zg_claim_replay_skips: %llu\n", cetrafs_zg_claim_replay_skip_count());
+    seq_printf(m, "hb_sweeps: %llu\n", atomic64_read(&cetrafs_hb_sweeps));
+    seq_printf(m, "hb_row_reads: %llu\n", atomic64_read(&cetrafs_hb_row_reads));
+    seq_printf(m, "zg_claim_replay_deferrals: %llu\n", atomic64_read(&cetrafs_zg_claim_replay_deferrals));
+    seq_printf(m, "zg_claim_replay_skips: %llu\n", atomic64_read(&cetrafs_zg_claim_replay_skips));
     /* Existing-block mappings vs the blocks they covered. Equal means
      * every caller is coming back per 4 KiB; blocks > calls means
      * cetrafs_get_block() is answering with contiguous runs. */
-    seq_printf(m, "map_calls: %llu\n", cetrafs_map_call_count());
-    seq_printf(m, "map_blocks: %llu\n", cetrafs_map_block_count());
+    seq_printf(m, "map_calls: %llu\n", atomic64_read(&cetrafs_map_calls));
+    seq_printf(m, "map_blocks: %llu\n", atomic64_read(&cetrafs_map_blocks));
     /* O_DIRECT writes finished through the page cache (each one a
      * synchronous flush under inode_lock), and O_DIRECT completions that
      * converted preallocated blocks. The first should stay at zero. */
-    seq_printf(m, "dio_fallbacks: %llu\n", cetrafs_dio_fallback_count());
-    seq_printf(m, "dio_converts: %llu\n", cetrafs_dio_convert_count());
+    seq_printf(m, "dio_fallbacks: %llu\n", atomic64_read(&cetrafs_dio_fallbacks));
+    seq_printf(m, "dio_converts: %llu\n", atomic64_read(&cetrafs_dio_converts));
     /* O_DIRECT overwrites of written blocks that ran under the SHARED
      * inode_lock (file.c, cetrafs_dio_overwrite_write()). */
-    seq_printf(m, "dio_overwrites: %llu\n", cetrafs_dio_overwrite_count());
-    seq_printf(m, "bmap_gate_walks: %llu\n", cetrafs_bmap_gate_walks_count());
-    seq_printf(m, "bmap_gate_entries: %llu\n", cetrafs_bmap_gate_entry_count());
-    seq_printf(m, "dio_privs_xattr_reads: %llu\n", cetrafs_dio_privs_xattr_reads_count());
+    seq_printf(m, "dio_overwrites: %llu\n", atomic64_read(&cetrafs_dio_overwrites));
+    seq_printf(m, "bmap_gate_walks: %llu\n", atomic64_read(&cetrafs_bmap_gate_walks));
+    seq_printf(m, "bmap_gate_entries: %llu\n", atomic64_read(&cetrafs_bmap_gate_entries));
+    seq_printf(m, "dio_privs_xattr_reads: %llu\n", atomic64_read(&cetrafs_dio_privs_xattr_reads));
     seq_printf(m, "zg_pending_deltas: %u\n", cetrafs_sb_pending_zg_deltas(sb));
-    seq_printf(m, "journal_replays: %llu\n", cetrafs_journal_replay_count());
-    seq_printf(m, "journal_replay_declines: %llu\n", cetrafs_journal_replay_decline_count());
+    seq_printf(m, "journal_replays: %llu\n", atomic64_read(&cetrafs_journal_replays));
+    seq_printf(m, "journal_replay_declines: %llu\n", atomic64_read(&cetrafs_journal_replay_declines));
     seq_printf(m, "file_cache_drops: %llu\n", cetrafs_file_cache_drop_count());
-    seq_printf(m, "verdict_fills: %llu\n", cetrafs_verdict_fill_count());
-    seq_printf(m, "read_stamp_fills: %llu\n", cetrafs_read_stamp_fill_count());
-    seq_printf(m, "verdict_fill_fences: %llu\n", cetrafs_verdict_fill_fence_count());
-    seq_printf(m, "reader_reclaims_deferred: %llu\n", cetrafs_reader_reclaim_deferred_count());
-    seq_printf(m, "journal_writes: %llu\n", cetrafs_journal_write_count());
-    seq_printf(m, "journal_op_refusals: %llu\n", cetrafs_journal_op_refusal_count());
-    seq_printf(m, "record_op_refusals: %llu\n", cetrafs_record_op_refusal_count());
+    seq_printf(m, "verdict_fills: %llu\n", atomic64_read(&cetrafs_verdict_fills));
+    seq_printf(m, "read_stamp_fills: %llu\n", atomic64_read(&cetrafs_read_stamp_fills));
+    seq_printf(m, "verdict_fill_fences: %llu\n", atomic64_read(&cetrafs_verdict_fill_fences));
+    seq_printf(m, "reader_reclaims_deferred: %llu\n", atomic64_read(&cetrafs_reader_reclaims_deferred));
+    seq_printf(m, "journal_writes: %llu\n", atomic64_read(&cetrafs_journal_writes));
+    seq_printf(m, "journal_op_refusals: %llu\n", atomic64_read(&cetrafs_journal_op_refusals));
+    seq_printf(m, "record_op_refusals: %llu\n", atomic64_read(&cetrafs_record_op_refusals));
     seq_printf(m, "bmap_refusals: %llu\n", cetrafs_bmap_refusal_count());
     seq_printf(m, "held_refusals: %llu\n", cetrafs_held_refusal_count());
-    seq_printf(m, "space_waits: %llu\n", cetrafs_space_wait_count());
-    seq_printf(m, "close_space_waits: %llu\n", cetrafs_close_space_wait_count());
+    seq_printf(m, "space_waits: %llu\n", atomic64_read(&cetrafs_space_waits));
+    seq_printf(m, "close_space_waits: %llu\n", atomic64_read(&cetrafs_close_space_waits));
     seq_printf(m, "tree_refusals: %llu\n", cetrafs_tree_refusal_count());
-    seq_printf(m, "alloc_damaged_skips: %llu\n", cetrafs_alloc_damaged_skip_count());
-    seq_printf(m, "label_invalidations: %llu\n", cetrafs_label_invalidation_count());
-    seq_printf(m, "refresh_ns_rereads: %llu\n", cetrafs_refresh_ns_reread_count());
-    seq_printf(m, "ext_cache_stale_refused: %llu\n", cetrafs_ext_cache_stale_refused_count());
-    seq_printf(m, "late_claims_cleared: %llu\n", cetrafs_late_claims_cleared_count());
-    seq_printf(m, "ns_recounts: %llu\n", cetrafs_ns_recounts_count());
-    seq_printf(m, "layout_refreshes: %llu\n", cetrafs_layout_refresh_count());
-    seq_printf(m, "layout_refresh_calls: %llu\n", cetrafs_layout_refresh_calls_count());
-    seq_printf(m, "tree_lock_violations: %llu\n", cetrafs_tree_lock_violations_count());
-    seq_printf(m, "layout_refresh_refused: %llu\n", cetrafs_layout_refresh_refused_count());
+    seq_printf(m, "alloc_damaged_skips: %llu\n", atomic64_read(&cetrafs_alloc_damaged_skips));
+    seq_printf(m, "label_invalidations: %llu\n", atomic64_read(&cetrafs_label_invalidations));
+    seq_printf(m, "refresh_ns_rereads: %llu\n", atomic64_read(&cetrafs_refresh_ns_rereads));
+    seq_printf(m, "ext_cache_stale_refused: %llu\n", atomic64_read(&cetrafs_ext_cache_stale_refused));
+    seq_printf(m, "late_claims_cleared: %llu\n", atomic64_read(&cetrafs_late_claims_cleared));
+    seq_printf(m, "ns_recounts: %llu\n", atomic64_read(&cetrafs_ns_recounts));
+    seq_printf(m, "layout_refreshes: %llu\n", atomic64_read(&cetrafs_layout_refreshes));
+    seq_printf(m, "layout_refresh_calls: %llu\n", atomic64_read(&cetrafs_layout_refresh_calls));
+    seq_printf(m, "tree_lock_violations: %llu\n", atomic64_read(&cetrafs_tree_lock_violations));
+    seq_printf(m, "layout_refresh_refused: %llu\n", atomic64_read(&cetrafs_layout_refresh_refused));
     {
         u32 stray, missing;
 
@@ -408,44 +408,44 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
         seq_printf(m, "owned_bgs_stray: %u\n", stray);
         seq_printf(m, "owned_bgs_missing: %u\n", missing);
     }
-    seq_printf(m, "owned_derive_overlaps: %llu\n", cetrafs_owned_derive_overlap_count());
-    seq_printf(m, "deferred_orphaned: %llu\n", cetrafs_deferred_orphaned_count());
-    seq_printf(m, "deferred_adopted: %llu\n", cetrafs_deferred_adopted_count());
-    seq_printf(m, "deferred_holds: %llu\n", cetrafs_deferred_hold_count());
-    seq_printf(m, "tree_allocs: %llu\n", cetrafs_tree_alloc_count());
-    seq_printf(m, "deferred_batches: %llu\n", cetrafs_deferred_batch_count());
-    seq_printf(m, "deferred_batch_flushes: %llu\n", cetrafs_deferred_batch_flush_count());
-    seq_printf(m, "deferred_list_steps: %llu\n", cetrafs_deferred_list_step_count());
-    seq_printf(m, "update_crcs: %llu\n", cetrafs_update_crc_count());
-    seq_printf(m, "tail_lazy: %llu\n", cetrafs_tail_lazy_count());
-    seq_printf(m, "reconcile_epoch_kept: %llu\n", cetrafs_reconcile_epoch_kept_count());
-    seq_printf(m, "release_held_delta: %llu\n", cetrafs_release_held_delta_count());
-    seq_printf(m, "release_journal_drains: %llu\n", cetrafs_release_journal_drain_count());
-    seq_printf(m, "journal_aged_drains: %llu\n", cetrafs_journal_aged_drain_count());
-    seq_printf(m, "journal_batch_nomem: %llu\n", cetrafs_journal_batch_nomem_count());
+    seq_printf(m, "owned_derive_overlaps: %llu\n", atomic64_read(&cetrafs_owned_derive_overlaps));
+    seq_printf(m, "deferred_orphaned: %llu\n", atomic64_read(&cetrafs_deferred_orphaned));
+    seq_printf(m, "deferred_adopted: %llu\n", atomic64_read(&cetrafs_deferred_adopted));
+    seq_printf(m, "deferred_holds: %llu\n", atomic64_read(&cetrafs_deferred_holds));
+    seq_printf(m, "tree_allocs: %llu\n", atomic64_read(&cetrafs_tree_allocs));
+    seq_printf(m, "deferred_batches: %llu\n", atomic64_read(&cetrafs_batch_count));
+    seq_printf(m, "deferred_batch_flushes: %llu\n", atomic64_read(&cetrafs_batch_flush_count));
+    seq_printf(m, "deferred_list_steps: %llu\n", atomic64_read(&cetrafs_deferred_list_steps));
+    seq_printf(m, "update_crcs: %llu\n", atomic64_read(&cetrafs_update_crcs));
+    seq_printf(m, "tail_lazy: %llu\n", atomic64_read(&cetrafs_tail_lazy));
+    seq_printf(m, "reconcile_epoch_kept: %llu\n", atomic64_read(&cetrafs_reconcile_epoch_kept));
+    seq_printf(m, "release_held_delta: %llu\n", atomic64_read(&cetrafs_release_held_delta));
+    seq_printf(m, "release_journal_drains: %llu\n", atomic64_read(&cetrafs_release_journal_drains));
+    seq_printf(m, "journal_aged_drains: %llu\n", atomic64_read(&cetrafs_journal_aged_drains));
+    seq_printf(m, "journal_batch_nomem: %llu\n", atomic64_read(&cetrafs_journal_batch_nomems));
     /* Slots held by entries a failed write kept for replay. Nonzero is a
      * device that refused writes; at the slot count, journaled writes
      * fail until a rewrite of those blocks (or a remount) frees them. */
     seq_printf(m, "journal_slots_stuck: %llu\n", cetrafs_journal_held_slots(sb));
-    seq_printf(m, "bg_geom_reads: %llu\n", cetrafs_bg_geom_read_count());
-    seq_printf(m, "pf_drains: %llu\n", cetrafs_pf_drain_count());
-    seq_printf(m, "pf_whole_sweeps: %llu\n", cetrafs_pf_whole_sweep_count());
-    seq_printf(m, "pf_full_scans: %llu\n", cetrafs_pf_full_scans_count());
-    seq_printf(m, "alloc_drain_waits: %llu\n", cetrafs_alloc_drain_wait_count());
+    seq_printf(m, "bg_geom_reads: %llu\n", atomic64_read(&cetrafs_bg_geom_reads));
+    seq_printf(m, "pf_drains: %llu\n", atomic64_read(&cetrafs_pf_drains));
+    seq_printf(m, "pf_whole_sweeps: %llu\n", atomic64_read(&cetrafs_pf_whole_sweeps));
+    seq_printf(m, "pf_full_scans: %llu\n", atomic64_read(&cetrafs_pf_full_scans));
+    seq_printf(m, "alloc_drain_waits: %llu\n", atomic64_read(&cetrafs_alloc_drain_waits));
     seq_printf(m, "pf_drain_holding: %d\n", cetrafs_pf_drain_holding_now());
-    seq_printf(m, "pf_drain_blocks: %llu\n", cetrafs_pf_drain_blocks_count());
-    seq_printf(m, "pf_drain_sweeps: %llu\n", cetrafs_pf_drain_sweeps_count());
-    seq_printf(m, "pf_drain_held: %llu\n", cetrafs_pf_drain_held_count());
-    seq_printf(m, "pf_drain_busy_waits: %llu\n", cetrafs_pf_drain_busy_waits_count());
-    seq_printf(m, "discard_cmds: %llu\n", cetrafs_discard_cmds_count());
-    seq_printf(m, "discard_blocks: %llu\n", cetrafs_discard_blocks_count());
-    seq_printf(m, "discard_errors: %llu\n", cetrafs_discard_errors_count());
-    seq_printf(m, "discard_refused: %llu\n", cetrafs_discard_refused_count());
-    seq_printf(m, "discard_handback_bgs: %llu\n", cetrafs_discard_handback_count());
-    seq_printf(m, "discard_handback_deferred: %llu\n", cetrafs_discard_handback_deferred_count());
-    seq_printf(m, "discard_handback_unknown: %llu\n", cetrafs_discard_handback_unknown_count());
+    seq_printf(m, "pf_drain_blocks: %llu\n", atomic64_read(&cetrafs_pf_drain_blocks));
+    seq_printf(m, "pf_drain_sweeps: %llu\n", atomic64_read(&cetrafs_pf_drain_sweeps));
+    seq_printf(m, "pf_drain_held: %llu\n", atomic64_read(&cetrafs_pf_drain_held));
+    seq_printf(m, "pf_drain_busy_waits: %llu\n", atomic64_read(&cetrafs_pf_drain_busy_waits));
+    seq_printf(m, "discard_cmds: %llu\n", atomic64_read(&cetrafs_discard_cmds));
+    seq_printf(m, "discard_blocks: %llu\n", atomic64_read(&cetrafs_discard_blocks));
+    seq_printf(m, "discard_errors: %llu\n", atomic64_read(&cetrafs_discard_errors));
+    seq_printf(m, "discard_refused: %llu\n", atomic64_read(&cetrafs_discard_refused));
+    seq_printf(m, "discard_handback_bgs: %llu\n", atomic64_read(&cetrafs_discard_handback_bgs));
+    seq_printf(m, "discard_handback_deferred: %llu\n", atomic64_read(&cetrafs_discard_handback_deferred));
+    seq_printf(m, "discard_handback_unknown: %llu\n", atomic64_read(&cetrafs_discard_handback_unknown));
     seq_printf(m, "discard_pending_bgs: %u\n", cetrafs_sb_discard_pending_count(sb));
-    seq_printf(m, "trim_leaked_blocks: %llu\n", cetrafs_trim_leaked_count());
+    seq_printf(m, "trim_leaked_blocks: %llu\n", atomic64_read(&cetrafs_trim_leaked_blocks));
     seq_printf(m, "trim_quarantined: %llu\n", (unsigned long long) cetrafs_trim_quarantined_count(sb));
     seq_printf(m, "resv_span_blocks: %llu\n", (unsigned long long) cetrafs_resv_span_blocks(sb));
     seq_printf(m, "trim_held_zone_groups: %u\n", cetrafs_sb_zg_scrub_held_count(sb));
@@ -463,108 +463,108 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
         seq_printf(m, "inline_discard_cmds: %llu\n", c);
         seq_printf(m, "inline_discard_blocks: %llu\n", bl);
     }
-    seq_printf(m, "bg_recounts: %llu\n", cetrafs_bg_recount_count());
-    seq_printf(m, "bmap_crc_bad: %llu\n", cetrafs_bmap_crc_bad_count());
-    seq_printf(m, "pf_drop_runs: %llu\n", cetrafs_pf_drop_runs_count());
-    seq_printf(m, "pf_drop_blocks: %llu\n", cetrafs_pf_drop_blocks_count());
+    seq_printf(m, "bg_recounts: %llu\n", atomic64_read(&cetrafs_bg_recounts));
+    seq_printf(m, "bmap_crc_bad: %llu\n", atomic64_read(&cetrafs_bmap_crc_bad));
+    seq_printf(m, "pf_drop_runs: %llu\n", atomic64_read(&cetrafs_pf_drop_runs));
+    seq_printf(m, "pf_drop_blocks: %llu\n", atomic64_read(&cetrafs_pf_drop_blocks));
     /* Pending-free entries dropped for a stale stamp, and the scrub raises of free_gen behind them. */
-    seq_printf(m, "pf_stale_drops: %llu\n", cetrafs_pf_stale_drop_count());
+    seq_printf(m, "pf_stale_drops: %llu\n", atomic64_read(&cetrafs_pf_stale_drops));
     seq_printf(m, "pf_apply_left_drops: %llu\n", cetrafs_pf_apply_left_drop_count());
-    seq_printf(m, "bg_gen_bumps: %llu\n", cetrafs_bg_gen_bump_count());
-    seq_printf(m, "giveback_blocks: %llu\n", cetrafs_giveback_block_count());
+    seq_printf(m, "bg_gen_bumps: %llu\n", atomic64_read(&cetrafs_bg_gen_bumps));
+    seq_printf(m, "giveback_blocks: %llu\n", atomic64_read(&cetrafs_giveback_blocks));
     seq_printf(m, "meta_nospc: %llu\n", cetrafs_meta_nospc_count());
-    seq_printf(m, "tree_half_full: %llu\n", cetrafs_tree_half_full_count());
-    seq_printf(m, "close_nospc_drops: %llu\n", cetrafs_close_nospc_drop_count());
-    seq_printf(m, "held_flush_batches: %llu\n", cetrafs_held_flush_batch_count());
-    seq_printf(m, "held_unlisted: %llu\n", cetrafs_held_unlisted_count());
-    seq_printf(m, "keep_lock_deferred: %llu\n", cetrafs_keep_lock_deferred_count());
-    seq_printf(m, "dio_nospc_probes: %llu\n", cetrafs_dio_nospc_probe_count());
-    seq_printf(m, "dio_nospc_found: %llu\n", cetrafs_dio_nospc_found_count());
+    seq_printf(m, "tree_half_full: %llu\n", atomic64_read(&cetrafs_tree_half_full));
+    seq_printf(m, "close_nospc_drops: %llu\n", atomic64_read(&cetrafs_close_nospc_drops));
+    seq_printf(m, "held_flush_batches: %llu\n", atomic64_read(&cetrafs_held_flush_batches));
+    seq_printf(m, "held_unlisted: %llu\n", atomic64_read(&cetrafs_held_unlisted));
+    seq_printf(m, "keep_lock_deferred: %llu\n", atomic64_read(&cetrafs_keep_lock_deferred));
+    seq_printf(m, "dio_nospc_probes: %llu\n", atomic64_read(&cetrafs_dio_nospc_probes));
+    seq_printf(m, "dio_nospc_found: %llu\n", atomic64_read(&cetrafs_dio_nospc_found));
     seq_printf(m, "held_listed: %lu\n", cetrafs_held_listed(sb));
-    seq_printf(m, "ibmap_abandoned: %llu\n", cetrafs_ibmap_abandoned_count());
-    seq_printf(m, "ibmap_busy_skips: %llu\n", cetrafs_ibmap_busy_skip_count());
-    seq_printf(m, "convert_leaf_full: %llu\n", cetrafs_convert_leaf_full_count());
-    seq_printf(m, "leaf_splits: %llu\n", cetrafs_leaf_split_count());
-    seq_printf(m, "convert_spills: %llu\n", cetrafs_convert_spill_count());
-    seq_printf(m, "convert_units_widened: %llu\n", cetrafs_convert_widened_count());
-    seq_printf(m, "convert_units_healed: %llu\n", cetrafs_convert_healed_count());
-    seq_printf(m, "sparse_units: %llu\n", cetrafs_sparse_unit_count());
-    seq_printf(m, "dio_hole_runs: %llu\n", cetrafs_dio_hole_run_count());
-    seq_printf(m, "dio_hole_run_blocks: %llu\n", cetrafs_dio_hole_run_block_count());
-    seq_printf(m, "hole_cache_hits: %llu\n", cetrafs_hole_cache_hit_count());
-    seq_printf(m, "tree_patches: %llu\n", cetrafs_tree_patch_count());
-    seq_printf(m, "defrag_segments: %llu\n", cetrafs_defrag_segment_count());
-    seq_printf(m, "tree_patch_writes: %llu\n", cetrafs_tree_patch_write_count());
-    seq_printf(m, "convert_units_busy: %llu\n", cetrafs_convert_unit_busy_count());
-    seq_printf(m, "tree_any_leaf_inserts: %llu\n", cetrafs_tree_any_leaf_count());
-    seq_printf(m, "tree_move_reruns: %llu\n", cetrafs_tree_move_rerun_count());
-    seq_printf(m, "zero_inplace_blocks: %llu\n", cetrafs_zero_inplace_block_count());
-    seq_printf(m, "tree_blocks: %llu\n", cetrafs_tree_block_count());
-    seq_printf(m, "tree_reads: %llu\n", cetrafs_tree_read_count());
+    seq_printf(m, "ibmap_abandoned: %llu\n", atomic64_read(&cetrafs_ibmap_abandoned));
+    seq_printf(m, "ibmap_busy_skips: %llu\n", atomic64_read(&cetrafs_ibmap_busy_skips));
+    seq_printf(m, "convert_leaf_full: %llu\n", atomic64_read(&cetrafs_convert_leaf_full));
+    seq_printf(m, "leaf_splits: %llu\n", atomic64_read(&cetrafs_leaf_splits));
+    seq_printf(m, "convert_spills: %llu\n", atomic64_read(&cetrafs_convert_spills));
+    seq_printf(m, "convert_units_widened: %llu\n", atomic64_read(&cetrafs_convert_widened));
+    seq_printf(m, "convert_units_healed: %llu\n", atomic64_read(&cetrafs_convert_healed));
+    seq_printf(m, "sparse_units: %llu\n", atomic64_read(&cetrafs_sparse_units));
+    seq_printf(m, "dio_hole_runs: %llu\n", atomic64_read(&cetrafs_dio_hole_runs));
+    seq_printf(m, "dio_hole_run_blocks: %llu\n", atomic64_read(&cetrafs_dio_hole_run_blocks));
+    seq_printf(m, "hole_cache_hits: %llu\n", atomic64_read(&cetrafs_hole_cache_hits));
+    seq_printf(m, "tree_patches: %llu\n", atomic64_read(&cetrafs_tree_patches));
+    seq_printf(m, "defrag_segments: %llu\n", atomic64_read(&cetrafs_defrag_segments));
+    seq_printf(m, "tree_patch_writes: %llu\n", atomic64_read(&cetrafs_tree_patch_writes));
+    seq_printf(m, "convert_units_busy: %llu\n", atomic64_read(&cetrafs_convert_unit_busy));
+    seq_printf(m, "tree_any_leaf_inserts: %llu\n", atomic64_read(&cetrafs_tree_any_leaf_inserts));
+    seq_printf(m, "tree_move_reruns: %llu\n", atomic64_read(&cetrafs_tree_move_reruns));
+    seq_printf(m, "zero_inplace_blocks: %llu\n", atomic64_read(&cetrafs_zero_inplace_blocks));
+    seq_printf(m, "tree_blocks: %llu\n", atomic64_read(&cetrafs_tree_blocks));
+    seq_printf(m, "tree_reads: %llu\n", atomic64_read(&cetrafs_tree_reads));
     seq_printf(m, "tree_reads_fresh: %llu\n", cetrafs_tree_read_fresh_count());
-    seq_printf(m, "tree_cold_marks: %llu\n", cetrafs_tree_cold_mark_count());
-    seq_printf(m, "smap_hits: %llu\n", cetrafs_smap_hit_count());
-    seq_printf(m, "smap_builds: %llu\n", cetrafs_smap_build_count());
-    seq_printf(m, "smap_windows: %llu\n", cetrafs_smap_window_count());
-    seq_printf(m, "tree_shared_skips: %llu\n", cetrafs_tree_shared_skip_count());
+    seq_printf(m, "tree_cold_marks: %llu\n", atomic64_read(&cetrafs_tree_cold_marks));
+    seq_printf(m, "smap_hits: %llu\n", atomic64_read(&cetrafs_smap_hits));
+    seq_printf(m, "smap_builds: %llu\n", atomic64_read(&cetrafs_smap_builds));
+    seq_printf(m, "smap_windows: %llu\n", atomic64_read(&cetrafs_smap_windows));
+    seq_printf(m, "tree_shared_skips: %llu\n", atomic64_read(&cetrafs_tree_shared_skips));
     /* The remembered-extent hit rate. Exposed because throughput alone
      * cannot tell a cache that works from one that silently never hits:
      * both look like SAN noise until the file is big enough. */
-    seq_printf(m, "ext_cache_hits: %llu\n", cetrafs_ext_cache_hit_count());
-    seq_printf(m, "ext_cache_misses: %llu\n", cetrafs_ext_cache_miss_count());
-    seq_printf(m, "file_cache_reconciles: %llu\n", cetrafs_file_cache_reconcile_count());
+    seq_printf(m, "ext_cache_hits: %llu\n", atomic64_read(&cetrafs_ext_cache_hits));
+    seq_printf(m, "ext_cache_misses: %llu\n", atomic64_read(&cetrafs_ext_cache_misses));
+    seq_printf(m, "file_cache_reconciles: %llu\n", atomic64_read(&cetrafs_file_cache_reconciles));
     seq_printf(m, "file_cache_cold_parked: %u\n", cetrafs_sb_cold_parked_count(sb));
-    seq_printf(m, "lock_suspends: %llu\n", cetrafs_lock_suspend_count());
-    seq_printf(m, "lock_resumes: %llu\n", cetrafs_lock_resume_count());
-    seq_printf(m, "open_peer_settled: %llu\n", cetrafs_open_peer_settled_count());
-    seq_printf(m, "open_peer_waits: %llu\n", cetrafs_open_peer_waits_count());
-    seq_printf(m, "alloc_trust_cold: %llu\n", cetrafs_alloc_trust_cold_count());
-    seq_printf(m, "peer_zeroed: %llu\n", cetrafs_peer_zeroed_count());
-    seq_printf(m, "punch_early_refusals: %llu\n", cetrafs_punch_early_refusal_count());
-    seq_printf(m, "journal_replay_applied: %llu\n", cetrafs_journal_replay_applied_count());
-    seq_printf(m, "journal_replay_skipped: %llu\n", cetrafs_journal_replay_skipped_count());
+    seq_printf(m, "lock_suspends: %llu\n", atomic64_read(&cetrafs_lock_suspends));
+    seq_printf(m, "lock_resumes: %llu\n", atomic64_read(&cetrafs_lock_resumes));
+    seq_printf(m, "open_peer_settled: %llu\n", atomic64_read(&cetrafs_open_peer_settled));
+    seq_printf(m, "open_peer_waits: %llu\n", atomic64_read(&cetrafs_open_peer_waits));
+    seq_printf(m, "alloc_trust_cold: %llu\n", atomic64_read(&cetrafs_alloc_trust_cold));
+    seq_printf(m, "peer_zeroed: %llu\n", atomic64_read(&cetrafs_peer_zeroed));
+    seq_printf(m, "punch_early_refusals: %llu\n", atomic64_read(&cetrafs_punch_early_refusals));
+    seq_printf(m, "journal_replay_applied: %llu\n", atomic64_read(&cetrafs_journal_replay_applied));
+    seq_printf(m, "journal_replay_skipped: %llu\n", atomic64_read(&cetrafs_journal_replay_skipped));
     /* Nonzero means replay caught an entry whose target another node had
      * already rewritten and refused to roll it back: a cross-node
      * corruption prevented. Worth alerting on. */
-    seq_printf(m, "journal_replay_refused: %llu\n", cetrafs_journal_replay_refused_count());
-    seq_printf(m, "journal_replay_torn: %llu\n", cetrafs_journal_replay_torn_count());
-    seq_printf(m, "journal_replay_live_kept: %llu\n", cetrafs_journal_replay_live_kept_count());
+    seq_printf(m, "journal_replay_refused: %llu\n", atomic64_read(&cetrafs_journal_replay_refused));
+    seq_printf(m, "journal_replay_torn: %llu\n", atomic64_read(&cetrafs_journal_replay_torn));
+    seq_printf(m, "journal_replay_live_kept: %llu\n", atomic64_read(&cetrafs_journal_replay_live_kept));
     seq_printf(m, "journal_reused_kept: %llu\n", cetrafs_journal_reused_kept_count());
-    seq_printf(m, "journal_replay_own_opener: %llu\n", cetrafs_journal_replay_own_opener_count());
-    seq_printf(m, "journal_replay_scoped_ok: %llu\n", cetrafs_journal_replay_scoped_ok_count());
-    seq_printf(m, "journal_replay_kept: %llu\n", cetrafs_journal_replay_kept_count());
-    seq_printf(m, "evict_rereads_changed: %llu\n", cetrafs_evict_rereads_changed_count());
-    seq_printf(m, "bmap_flush_batches: %llu\n", cetrafs_bmap_flush_batch_count());
-    seq_printf(m, "flock_backouts: %llu\n", cetrafs_flock_backout_count());
-    seq_printf(m, "xattr_inplace_fallbacks: %llu\n", cetrafs_xattr_inplace_fallback_count());
-    seq_printf(m, "defrag_stale_requests: %llu\n", cetrafs_defrag_stale_req_count());
+    seq_printf(m, "journal_replay_own_opener: %llu\n", atomic64_read(&cetrafs_journal_replay_own_opener));
+    seq_printf(m, "journal_replay_scoped_ok: %llu\n", atomic64_read(&cetrafs_journal_replay_scoped_ok));
+    seq_printf(m, "journal_replay_kept: %llu\n", atomic64_read(&cetrafs_journal_replay_kept));
+    seq_printf(m, "evict_rereads_changed: %llu\n", atomic64_read(&cetrafs_evict_rereads_changed));
+    seq_printf(m, "bmap_flush_batches: %llu\n", atomic64_read(&cetrafs_bmap_flush_batches));
+    seq_printf(m, "flock_backouts: %llu\n", atomic64_read(&cetrafs_flock_backouts));
+    seq_printf(m, "xattr_inplace_fallbacks: %llu\n", atomic64_read(&cetrafs_xattr_inplace_fallbacks));
+    seq_printf(m, "defrag_stale_requests: %llu\n", atomic64_read(&cetrafs_defrag_stale_reqs));
     seq_printf(m, "defrag_pinned: %u\n", cetrafs_defrag_pin_count());
-    seq_printf(m, "defrag_yields: %llu\n", cetrafs_defrag_yield_count());
-    seq_printf(m, "bmap_flush_visits: %llu\n", cetrafs_bmap_flush_visit_count());
-    seq_printf(m, "free_bmap_lookups: %llu\n", cetrafs_free_bmap_lookup_count());
-    seq_printf(m, "pf_apply_bmap_lookups: %llu\n", cetrafs_pf_apply_bmap_lookup_count());
-    seq_printf(m, "pf_apply_already_free: %llu\n", cetrafs_pf_apply_already_free_count());
-    seq_printf(m, "pf_apply_deferred_dropped: %llu\n", cetrafs_pf_apply_deferred_dropped_count());
-    seq_printf(m, "run_claim_bmap_lookups: %llu\n", cetrafs_run_claim_bmap_lookup_count());
-    seq_printf(m, "defrag_run_bmap_lookups: %llu\n", cetrafs_defrag_run_bmap_lookup_count());
-    seq_printf(m, "map_yields: %llu\n", cetrafs_map_yield_count());
-    seq_printf(m, "enospc_rescans: %llu\n", cetrafs_enospc_rescan_count());
-    seq_printf(m, "enospc_drain_rescans: %llu\n", cetrafs_enospc_drain_rescan_count());
-    seq_printf(m, "alloc_adopt_skips: %llu\n", cetrafs_alloc_adopt_skip_count());
-    seq_printf(m, "sweep_name_walks: %llu\n", cetrafs_sweep_name_walk_count());
-    seq_printf(m, "release_visits: %llu\n", cetrafs_release_visit_count());
-    seq_printf(m, "scrub_set_bytes_peak: %llu\n", cetrafs_scrub_set_bytes_peak_count());
-    seq_printf(m, "scrub_cand_deferred: %llu\n", cetrafs_scrub_cand_deferred_count());
-    seq_printf(m, "scrub_bmap_damaged: %llu\n", cetrafs_scrub_bmap_damaged_count());
-    seq_printf(m, "scrub_free_calls: %llu\n", cetrafs_scrub_free_call_count());
-    seq_printf(m, "scrub_unknown_records: %llu\n", cetrafs_scrub_unknown_record_count());
-    seq_printf(m, "scrub_shadow_foreign: %llu\n", cetrafs_scrub_shadow_foreign_count());
-    seq_printf(m, "half_born_settled: %llu\n", cetrafs_half_born_settled_count());
-    seq_printf(m, "scrub_inode_readahead: %llu\n", cetrafs_scrub_inode_ra_count());
-    seq_printf(m, "defrag_passes: %llu\n", cetrafs_defrag_pass_count());
-    seq_printf(m, "defrag_growth_cancels: %llu\n", cetrafs_defrag_growth_cancel_count());
-    seq_printf(m, "lock_yield_asks: %llu\n", cetrafs_lock_yield_ask_count());
-    seq_printf(m, "defrag_max_step_blocks: %llu\n", cetrafs_defrag_max_step_blocks());
+    seq_printf(m, "defrag_yields: %llu\n", atomic64_read(&cetrafs_defrag_yields));
+    seq_printf(m, "bmap_flush_visits: %llu\n", atomic64_read(&cetrafs_bmap_flush_visits));
+    seq_printf(m, "free_bmap_lookups: %llu\n", atomic64_read(&cetrafs_free_bmap_lookups));
+    seq_printf(m, "pf_apply_bmap_lookups: %llu\n", atomic64_read(&cetrafs_pf_apply_bmap_lookups));
+    seq_printf(m, "pf_apply_already_free: %llu\n", atomic64_read(&cetrafs_pf_apply_already_free));
+    seq_printf(m, "pf_apply_deferred_dropped: %llu\n", atomic64_read(&cetrafs_pf_apply_deferred_dropped));
+    seq_printf(m, "run_claim_bmap_lookups: %llu\n", atomic64_read(&cetrafs_run_claim_bmap_lookups));
+    seq_printf(m, "defrag_run_bmap_lookups: %llu\n", atomic64_read(&cetrafs_defrag_run_bmap_lookups));
+    seq_printf(m, "map_yields: %llu\n", atomic64_read(&cetrafs_map_yields));
+    seq_printf(m, "enospc_rescans: %llu\n", atomic64_read(&cetrafs_enospc_rescans));
+    seq_printf(m, "enospc_drain_rescans: %llu\n", atomic64_read(&cetrafs_enospc_drain_rescans));
+    seq_printf(m, "alloc_adopt_skips: %llu\n", atomic64_read(&cetrafs_alloc_adopt_skips));
+    seq_printf(m, "sweep_name_walks: %llu\n", atomic64_read(&cetrafs_sweep_name_walks));
+    seq_printf(m, "release_visits: %llu\n", atomic64_read(&cetrafs_release_visits));
+    seq_printf(m, "scrub_set_bytes_peak: %llu\n", atomic64_read(&cetrafs_scrub_set_bytes_peak));
+    seq_printf(m, "scrub_cand_deferred: %llu\n", atomic64_read(&cetrafs_scrub_cand_deferred));
+    seq_printf(m, "scrub_bmap_damaged: %llu\n", atomic64_read(&cetrafs_scrub_bmap_damaged));
+    seq_printf(m, "scrub_free_calls: %llu\n", atomic64_read(&cetrafs_scrub_free_calls));
+    seq_printf(m, "scrub_unknown_records: %llu\n", atomic64_read(&cetrafs_scrub_unknown_records));
+    seq_printf(m, "scrub_shadow_foreign: %llu\n", atomic64_read(&cetrafs_scrub_shadow_foreign));
+    seq_printf(m, "half_born_settled: %llu\n", atomic64_read(&cetrafs_half_born_settled));
+    seq_printf(m, "scrub_inode_readahead: %llu\n", atomic64_read(&cetrafs_scrub_inode_ra));
+    seq_printf(m, "defrag_passes: %llu\n", atomic64_read(&cetrafs_defrag_passes));
+    seq_printf(m, "defrag_growth_cancels: %llu\n", atomic64_read(&cetrafs_defrag_growth_cancels));
+    seq_printf(m, "lock_yield_asks: %llu\n", atomic64_read(&cetrafs_lock_yield_asks));
+    seq_printf(m, "defrag_max_step_blocks: %llu\n", atomic64_read(&cetrafs_defrag_max_step));
 
     /* Each Block Group's owner, counted in one pass rather than one per
      * Zone Group: 64 x 2047 lookups a read, a whole-table walk per line.

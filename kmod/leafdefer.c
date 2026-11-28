@@ -67,8 +67,8 @@ struct cetrafs_deferred {
 
 /* Blocks handed to the orphan list by an eviction, and orphans an edit
  * brought back to their inode's list (procfs). */
-static atomic64_t cetrafs_deferred_orphaned = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_deferred_adopted = ATOMIC64_INIT(0);
+atomic64_t cetrafs_deferred_orphaned = ATOMIC64_INIT(0);
+atomic64_t cetrafs_deferred_adopted = ATOMIC64_INIT(0);
 
 /* TEST ONLY: the update path as it was before the orphan flag -- it
  * walks the inode's list to decide adoption, and computes the
@@ -83,18 +83,8 @@ bool cetrafs_deferred_eager(void)
     return READ_ONCE(cetrafs_deferred_eager_knob);
 }
 
-static atomic64_t cetrafs_deferred_holds = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_deferred_list_steps = ATOMIC64_INIT(0);
-
-u64 cetrafs_deferred_hold_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_deferred_holds);
-}
-
-u64 cetrafs_deferred_list_step_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_deferred_list_steps);
-}
+atomic64_t cetrafs_deferred_holds = ATOMIC64_INIT(0);
+atomic64_t cetrafs_deferred_list_steps = ATOMIC64_INIT(0);
 
 /* Is 'd' on 'head'? Under the xarray lock. Only the TEST ONLY eager
  * path calls it: the flag answers the same question in O(1). */
@@ -466,12 +456,7 @@ static int cetrafs_deferred_collect(struct xarray *xa, struct list_head *head, s
  * failed write is not the caller's to undo: the blocks stay held back
  * for the boundary, which reports it.
  */
-static atomic64_t cetrafs_deferred_cap_flushes = ATOMIC64_INIT(0);
-
-u64 cetrafs_deferred_cap_flush_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_deferred_cap_flushes);
-}
+atomic64_t cetrafs_deferred_cap_flushes = ATOMIC64_INIT(0);
 
 /* TEST ONLY: the room check never refuses -- the old behaviour, the
  * control of tests/kernel/deferred_room.sh. */
@@ -479,17 +464,12 @@ static bool cetrafs_deferred_room_off;
 cetrafs_test_param(deferred_room_off, cetrafs_deferred_room_off, bool, 0644);
 MODULE_PARM_DESC(deferred_room_off, "TEST ONLY: never refuse a tree mutation for a held-back set at its cap");
 
-static atomic64_t cetrafs_deferred_room_refusals = ATOMIC64_INIT(0);
+atomic64_t cetrafs_deferred_room_refusals = ATOMIC64_INIT(0);
 /* Set once any cap flush has failed: until then the room check has
  * nothing to look at, and it runs on the per-block allocation path
  * (docs/PERFORMANCE.md 1). Never cleared -- after a failure the check
  * costs what the cap check after each mutation already costs. */
 static atomic_t cetrafs_deferred_cap_failed = ATOMIC_INIT(0);
-
-u64 cetrafs_deferred_room_refusal_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_deferred_room_refusals);
-}
 
 /* Write the inode's held-back set if it reached half the journal. 0:
  * below the cap, or written; else the write's error, the set intact. */
@@ -556,16 +536,6 @@ int cetrafs_deferred_room(struct inode *inode)
     return ret;
 }
 
-u64 cetrafs_deferred_orphaned_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_deferred_orphaned);
-}
-
-u64 cetrafs_deferred_adopted_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_deferred_adopted);
-}
-
 /* An inode leaves the cache with blocks still held back (a boundary that
  * failed): they move to the mount's orphan list, which sync_fs and
  * unmount write. */
@@ -609,13 +579,8 @@ static bool cetrafs_late_flush_blind;
 cetrafs_test_param(late_flush_blind, cetrafs_late_flush_blind, bool, 0644);
 MODULE_PARM_DESC(late_flush_blind, "TEST ONLY: write held-back tree blocks without checking the device still holds what they replace");
 
-static atomic64_t cetrafs_deferred_stale_sets = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_deferred_window_losses = ATOMIC64_INIT(0); /* F-71: a peer's write inside the window */
-
-u64 cetrafs_deferred_stale_set_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_deferred_stale_sets);
-}
+atomic64_t cetrafs_deferred_stale_sets = ATOMIC64_INIT(0);
+atomic64_t cetrafs_deferred_window_losses = ATOMIC64_INIT(0); /* F-71: a peer's write inside the window */
 
 /*
  * Does the device still hold, for every block of the set, the image it
@@ -908,17 +873,7 @@ static int cetrafs_window_read_stamp(struct super_block *sb, const struct cetraf
     return ret;
 }
 
-static atomic64_t cetrafs_deferred_window_unverified = ATOMIC64_INIT(0);
-
-u64 cetrafs_deferred_window_loss_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_deferred_window_losses);
-}
-
-u64 cetrafs_deferred_window_unverified_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_deferred_window_unverified);
-}
+atomic64_t cetrafs_deferred_window_unverified = ATOMIC64_INIT(0);
 
 /*
  * After the writes: each written block re-read (a peer wrote after us),

@@ -84,20 +84,10 @@
  * SET_TRIES*SLEEP_MS (~160ms) while we wait on another. The total across
  * rounds is on the order of the single-lock budget, so genuine
  * contention still resolves before the operation gives up. */
-static atomic64_t cetrafs_nslock_restarts = ATOMIC64_INIT(0);
-
-u64 cetrafs_nslock_restart_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_nslock_restarts);
-}
+atomic64_t cetrafs_nslock_restarts = ATOMIC64_INIT(0);
 
 /* Budgets a silent holder extended instead of ending in EBUSY (M-17). */
-static atomic64_t cetrafs_nslock_silent_extends = ATOMIC64_INIT(0);
-
-u64 cetrafs_nslock_silent_extend_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_nslock_silent_extends);
-}
+atomic64_t cetrafs_nslock_silent_extends = ATOMIC64_INIT(0);
 
 #define CETRAFS_NSLOCK_SET_TRIES 8
 #define CETRAFS_NSLOCK_SET_ROUNDS 40
@@ -1364,12 +1354,7 @@ struct cetrafs_restart {
 /* Waits that ran somewhere other than the queuing task's return to user
  * space: fput() fell back to its workqueue. Expected zero (the restart
  * is refused to exiting tasks and kernel threads, the only fallbacks). */
-static atomic64_t cetrafs_nslock_restart_elsewhere = ATOMIC64_INIT(0);
-u64 cetrafs_nslock_restart_elsewhere_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_nslock_restart_elsewhere);
-}
-
+atomic64_t cetrafs_nslock_restart_elsewhere = ATOMIC64_INIT(0);
 static bool cetrafs_restart_here(const struct cetrafs_restart *r)
 {
     if (r->task == current)
@@ -1470,12 +1455,7 @@ static bool cetrafs_nslock_settle_in_vfs;
 cetrafs_test_param(nslock_settle_in_vfs, cetrafs_nslock_settle_in_vfs, bool, 0644);
 MODULE_PARM_DESC(nslock_settle_in_vfs, "TEST ONLY: recounts and foreign-user settles run under the VFS and set locks");
 
-static atomic64_t cetrafs_nslock_settle_deferred = ATOMIC64_INIT(0);
-u64 cetrafs_nslock_settle_deferred_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_nslock_settle_deferred);
-}
-
+atomic64_t cetrafs_nslock_settle_deferred = ATOMIC64_INIT(0);
 struct cetrafs_settle_mark {
     struct list_head node;
     const struct task_struct *task; /* compared, never dereferenced */

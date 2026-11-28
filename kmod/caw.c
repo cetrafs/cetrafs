@@ -95,12 +95,7 @@ static atomic64_t cetrafs_cas_miscompares = ATOMIC64_INIT(0);
  * layer does not account it, so on a real LUN these are the tens of
  * milliseconds each that appear in no /sys/block counter. Without this
  * the only way to see them is a tracer. */
-static atomic64_t cetrafs_cas_ops = ATOMIC64_INIT(0);
-
-u64 cetrafs_cas_op_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_cas_ops);
-}
+atomic64_t cetrafs_cas_ops = ATOMIC64_INIT(0);
 
 void cetrafs_cas_op_counted(void)
 {
@@ -109,12 +104,7 @@ void cetrafs_cas_op_counted(void)
 
 /* Waits of a swap whose outcome was unknown for a path to answer
  * (cetrafs_cas_undecided_nap()). */
-static atomic64_t cetrafs_cas_undecided_naps = ATOMIC64_INIT(0);
-
-u64 cetrafs_cas_undecided_nap_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_cas_undecided_naps);
-}
+atomic64_t cetrafs_cas_undecided_naps = ATOMIC64_INIT(0);
 
 u64 cetrafs_cas_miscompare_count(void)
 {
@@ -1325,18 +1315,8 @@ static bool cetrafs_cas_stamp_off_knob;
 cetrafs_test_param(cas_stamp_off, cetrafs_cas_stamp_off_knob, bool, 0644);
 MODULE_PARM_DESC(cas_stamp_off, "TEST ONLY: CAS swaps do not move the G-6 per-sector stamp");
 
-static atomic64_t cetrafs_cas_unstamped = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_cas_stamp_decided = ATOMIC64_INIT(0);
-
-u64 cetrafs_cas_stamp_decided_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_cas_stamp_decided);
-}
-
-u64 cetrafs_cas_unstamped_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_cas_unstamped);
-}
+atomic64_t cetrafs_cas_unstamped = ATOMIC64_INIT(0);
+atomic64_t cetrafs_cas_stamp_decided = ATOMIC64_INIT(0);
 
 /* Move a changed post-image's stamp past the pre-image's. Returns the
  * stamp written (0: none -- the region has no stamp). */
@@ -1568,21 +1548,11 @@ static void cetrafs_cas_refused_damage(struct super_block *sb, u64 fs_lba)
 /* Seeds a mutator refused (a torn or edited caller copy), each costing
  * a fresh read. Nonzero means some caller seeded with a copy that was not
  * the device's image -- tests/kernel/bg_seed_torn.sh. */
-static atomic64_t cetrafs_cas_seed_refused = ATOMIC64_INIT(0);
-
-u64 cetrafs_cas_seed_refused_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_cas_seed_refused);
-}
+atomic64_t cetrafs_cas_seed_refused = ATOMIC64_INIT(0);
 
 /* Seeded verdicts other than EUCLEAN that were asked again of a fresh
  * read (see the loop): the seed disagreed with what it decided. */
-static atomic64_t cetrafs_cas_seed_reverdicts = ATOMIC64_INIT(0);
-
-u64 cetrafs_cas_seed_reverdict_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_cas_seed_reverdicts);
-}
+atomic64_t cetrafs_cas_seed_reverdicts = ATOMIC64_INIT(0);
 
 /*
  * After a swap is known to be on the device: make this node's cached

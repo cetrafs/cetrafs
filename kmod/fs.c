@@ -2074,12 +2074,7 @@ MODULE_PARM_DESC(owned_derive_unlocked, "TEST ONLY: derive owned_bgs without own
  * it was: the suite's proof that its claim or release really landed in
  * the window. */
 static atomic_t cetrafs_publish_holding = ATOMIC_INIT(0);
-static atomic64_t cetrafs_owned_derive_overlaps = ATOMIC64_INIT(0);
-
-u64 cetrafs_owned_derive_overlap_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_owned_derive_overlaps);
-}
+atomic64_t cetrafs_owned_derive_overlaps = ATOMIC64_INIT(0);
 
 /*
  * Set or clear owned_bgs for every Block Group zg_id owns, after
@@ -2691,18 +2686,8 @@ static bool cetrafs_lba_bg_check_off;
 cetrafs_test_param(lba_bg_check_off, cetrafs_lba_bg_check_off, bool, 0644);
 MODULE_PARM_DESC(layout_past_end_no_refresh, "TEST ONLY: refuse past-the-end addresses without refreshing the layout");
 
-static atomic64_t cetrafs_layout_refreshes = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_layout_refresh_refused = ATOMIC64_INIT(0);
-
-u64 cetrafs_layout_refresh_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_layout_refreshes);
-}
-
-u64 cetrafs_layout_refresh_refused_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_layout_refresh_refused);
-}
+atomic64_t cetrafs_layout_refreshes = ATOMIC64_INIT(0);
+atomic64_t cetrafs_layout_refresh_refused = ATOMIC64_INIT(0);
 
 /*
  * Make 'nl' (built on 'cur' and walked) the published layout. Under
@@ -2932,12 +2917,7 @@ out:
 static bool cetrafs_layout_refresh_always_locked;
 cetrafs_test_param(layout_refresh_always_locked, cetrafs_layout_refresh_always_locked, bool, 0644);
 MODULE_PARM_DESC(layout_refresh_always_locked, "TEST ONLY: every layout refresh takes layout_mutex");
-static atomic64_t cetrafs_layout_refresh_calls = ATOMIC64_INIT(0);
-
-u64 cetrafs_layout_refresh_calls_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_layout_refresh_calls);
-}
+atomic64_t cetrafs_layout_refresh_calls = ATOMIC64_INIT(0);
 
 /*
  * The common answer, without layout_mutex: block 0, read fresh, names
@@ -5798,12 +5778,7 @@ static bool cetrafs_frees_announce_all;
 cetrafs_test_param(frees_announce_all, cetrafs_frees_announce_all, bool, 0644);
 MODULE_PARM_DESC(frees_announce_all, "TEST ONLY: announce every free in flight in the registry row, ours or not");
 
-static atomic64_t cetrafs_frees_announced = ATOMIC64_INIT(0);
-
-u64 cetrafs_frees_announced_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_frees_announced);
-}
+atomic64_t cetrafs_frees_announced = ATOMIC64_INIT(0);
 
 /* *foreign: in, the operation's verdict; out, what this begin counted --
  * the value its cetrafs_frees_end() must be given. */
@@ -7273,7 +7248,7 @@ bool cetrafs_sb_ro_refuses(struct super_block *sb, const char *what)
 /* TEST ONLY: boundaries trust the local lease clock alone (B-18's control). */
 static bool cetrafs_fence_witness_off;
 cetrafs_test_param(fence_witness_off, cetrafs_fence_witness_off, bool, 0644);
-static atomic64_t cetrafs_fence_witness_reads = ATOMIC64_INIT(0);
+atomic64_t cetrafs_fence_witness_reads = ATOMIC64_INIT(0);
 /* TEST ONLY: as before review F-8 -- a witness under a second old by
  * jiffies is trusted, and the journal, tree-batch and record-publish
  * gates ask the clock alone (cetrafs_sb_fence_witnessed_f8()). */
@@ -7341,11 +7316,6 @@ bool cetrafs_sb_fence_witnessed_f8(struct super_block *sb)
     if (READ_ONCE(cetrafs_fence_witness_f8_off))
         return cetrafs_sb_is_fenced(sb);
     return cetrafs_sb_fence_witnessed(sb);
-}
-
-u64 cetrafs_sb_fence_witness_reads(void)
-{
-    return (u64) atomic64_read(&cetrafs_fence_witness_reads);
 }
 
 /* TEST ONLY: a device smaller than the volume goes unnoticed, as before
@@ -8716,12 +8686,7 @@ void cetrafs_sb_note_bmap_alloc(struct super_block *sb, u32 bg_id)
 static bool cetrafs_bmap_gate_walk;
 cetrafs_test_param(bmap_gate_walk, cetrafs_bmap_gate_walk, bool, 0644);
 MODULE_PARM_DESC(bmap_gate_walk, "TEST ONLY: the dirty-bitmap gate walks every Block Group chunk");
-static atomic64_t cetrafs_bmap_gate_walks = ATOMIC64_INIT(0);
-u64 cetrafs_bmap_gate_walks_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_bmap_gate_walks);
-}
-
+atomic64_t cetrafs_bmap_gate_walks = ATOMIC64_INIT(0);
 /* Does any BG have allocation bits not yet on the device? One atomic
  * read -- the tree-edit gate asks this once per mapped block, and a walk
  * of every chunk was ~0.5 ms at 64 TiB (audit P7). The count is never

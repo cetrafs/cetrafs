@@ -358,7 +358,7 @@ u32 cetrafs_sb_incarnation(struct super_block *sb);
 void cetrafs_inode_wb_walk_begin(struct inode *inode);
 void cetrafs_inode_wb_walk_end(struct inode *inode);
 void cetrafs_inode_wb_walk_drain(struct inode *inode);
-u64 cetrafs_wb_tree_walk_count(void); /* file.c */
+extern atomic64_t cetrafs_wb_tree_walks; /* file.c */
 /* fs.c: bitmap blocks recently confirmed damaged (ioutil.c, F-67) */
 #define CETRAFS_BMAP_BAD_SLOTS 8
 #define CETRAFS_BMAP_BAD_SECS  10
@@ -481,7 +481,7 @@ u32 cetrafs_peer_window_floor_secs(u32 interval_secs, u32 stale_secs);
 int cetrafs_sb_mount_beat(struct super_block *sb);
 bool cetrafs_sb_defrag_draining(struct super_block *sb);
 bool cetrafs_sb_queue_cold(struct super_block *sb, struct work_struct *w);
-u64 cetrafs_lock_close_deferral_count(void);
+extern atomic64_t cetrafs_close_deferrals;
 void cetrafs_sb_cold_close(struct super_block *sb);
 #define CETRAFS_COLD_RETRIES_MAX 8u /* heartbeat ticks a failed reconcile is retried for */
 bool cetrafs_sb_cold_park(struct super_block *sb, struct list_head *e);
@@ -565,17 +565,17 @@ int cetrafs_sb_release_read_lock(struct super_block *sb);
 void cetrafs_sb_release_read_unlock(struct super_block *sb);
 int cetrafs_sb_release_seq(struct super_block *sb);
 bool cetrafs_sb_release_ended_since(struct super_block *sb, int seq);
-u64 cetrafs_enospc_rescan_count(void);
-u64 cetrafs_enospc_drain_rescan_count(void);
-u64 cetrafs_alloc_adopt_skip_count(void);
+extern atomic64_t cetrafs_enospc_rescans;
+extern atomic64_t cetrafs_enospc_drain_rescans;
+extern atomic64_t cetrafs_alloc_adopt_skips;
 void cetrafs_sb_zg_want_adopt(struct super_block *sb, u32 zg_id);
 bool cetrafs_sb_zg_adopt_is_wanted(struct super_block *sb, u32 zg_id);
 void cetrafs_sb_zg_adopt_done(struct super_block *sb, u32 zg_id);
 bool cetrafs_sb_has_heartbeat(struct super_block *sb);
 bool cetrafs_sb_zg_adopt_wait(struct super_block *sb, u32 zg_id);
 void cetrafs_zg_adopt_wanted(struct super_block *sb, u32 my_node_id);
-u64 cetrafs_zg_claim_replay_deferral_count(void);
-u64 cetrafs_zg_claim_replay_skip_count(void);
+extern atomic64_t cetrafs_zg_claim_replay_deferrals;
+extern atomic64_t cetrafs_zg_claim_replay_skips;
 bool cetrafs_sb_in_reclaim_lock(struct super_block *sb);
 bool cetrafs_sb_ro_refuses(struct super_block *sb, const char *what);
 void cetrafs_inode_set_wb_failed(struct inode *inode, bool failed);
@@ -609,12 +609,12 @@ int cetrafs_inode_file_seq_claim(struct super_block *sb, struct inode *inode, u6
                                  u64 set_to, u64 *out_seq);
 /* lock.c: clear every claim a previous incarnation of this node left */
 int cetrafs_lock_sweep_own_claims(struct super_block *sb, u32 my_node_id);
-u64 cetrafs_deferred_orphaned_count(void);
-u64 cetrafs_deferred_adopted_count(void);
-u64 cetrafs_deferred_window_loss_count(void);       /* leafdefer.c: a peer wrote inside a tree flush */
-u64 cetrafs_deferred_window_unverified_count(void); /* leafdefer.c: a tree flush's read-back never succeeded */
+extern atomic64_t cetrafs_deferred_orphaned;
+extern atomic64_t cetrafs_deferred_adopted;
+extern atomic64_t cetrafs_deferred_window_losses;       /* leafdefer.c: a peer wrote inside a tree flush */
+extern atomic64_t cetrafs_deferred_window_unverified; /* leafdefer.c: a tree flush's read-back never succeeded */
 int cetrafs_lock_resweep_own_claims(struct super_block *sb, u32 my_node_id, bool (*stop)(struct super_block *));
-u64 cetrafs_late_claims_cleared_count(void);
+extern atomic64_t cetrafs_late_claims_cleared;
 /* lock.c: clear a dead node's claims on a deleted record (the orphan scrub) */
 int cetrafs_lock_clear_dead_claims(struct super_block *sb, u64 ino, u32 my_node_id);
 /* Live speculative-run registry: lock.c publishes, scrub.c reads. A
@@ -657,7 +657,7 @@ int cetrafs_trim_claim_next(struct super_block *sb, u32 bg_id, u64 *cursor, u64 
                             struct cetrafs_trim_run *run);
 int cetrafs_trim_hold_durable(struct super_block *sb, const struct cetrafs_trim_run *run);
 void cetrafs_trim_release(struct super_block *sb, struct cetrafs_trim_run *run, bool keep);
-u64 cetrafs_trim_leaked_count(void);
+extern atomic64_t cetrafs_trim_leaked_blocks;
 int cetrafs_bg_data_region(struct super_block *sb, u32 bg_id, u64 *out_start, u64 *out_count, u32 *out_owner_zg);
 int cetrafs_bg_id_of_lba(struct super_block *sb, u64 lba, u32 *out_bg_id);
 
@@ -681,13 +681,13 @@ bool cetrafs_discard_handback_spent(struct super_block *sb, unsigned long *pass_
 int cetrafs_discard_handback(struct super_block *sb, u32 bg_id, unsigned long *pass_started, bool pending,
                              bool force, bool *discarded);
 long cetrafs_fitrim_ioctl(struct file *file, struct fstrim_range __user *arg);
-u64 cetrafs_discard_cmds_count(void);
-u64 cetrafs_discard_blocks_count(void);
-u64 cetrafs_discard_errors_count(void);
-u64 cetrafs_discard_refused_count(void);
-u64 cetrafs_discard_handback_count(void);
-u64 cetrafs_discard_handback_deferred_count(void);
-u64 cetrafs_discard_handback_unknown_count(void);
+extern atomic64_t cetrafs_discard_cmds;
+extern atomic64_t cetrafs_discard_blocks;
+extern atomic64_t cetrafs_discard_errors;
+extern atomic64_t cetrafs_discard_refused;
+extern atomic64_t cetrafs_discard_handback_bgs;
+extern atomic64_t cetrafs_discard_handback_deferred;
+extern atomic64_t cetrafs_discard_handback_unknown;
 /* Inline discard (`-o discard`): frees noted, a worker discards them. */
 struct cetrafs_inline_discard;
 struct cetrafs_inline_discard *cetrafs_inline_discard_create(struct super_block *sb, bool on);
@@ -709,13 +709,13 @@ struct cetrafs_inline_discard *cetrafs_sb_inline_discard(struct super_block *sb)
  * cetrafs_bg_chunk.bmap_alloc_dirty. */
 void cetrafs_sb_note_bmap_alloc(struct super_block *sb, u32 bg_id);
 bool cetrafs_sb_take_bmap_alloc_dirty(struct super_block *sb, u32 bg_id);
-u64 cetrafs_bmap_gate_walks_count(void);
-u64 cetrafs_sweep_name_walk_count(void);
-u64 cetrafs_bmap_gate_entry_count(void);
-u64 cetrafs_pf_apply_bmap_lookup_count(void);
-u64 cetrafs_pf_apply_already_free_count(void);
-u64 cetrafs_pf_apply_deferred_dropped_count(void);
-u64 cetrafs_run_claim_bmap_lookup_count(void);
+extern atomic64_t cetrafs_bmap_gate_walks;
+extern atomic64_t cetrafs_sweep_name_walks;
+extern atomic64_t cetrafs_bmap_gate_entries;
+extern atomic64_t cetrafs_pf_apply_bmap_lookups;
+extern atomic64_t cetrafs_pf_apply_already_free;
+extern atomic64_t cetrafs_pf_apply_deferred_dropped;
+extern atomic64_t cetrafs_run_claim_bmap_lookups;
 /* file.c: a loop over a flattened map -- up to millions of entries, under
  * exclusive locks -- yields every 4096 entries (audit 2026-11-22 N-18). */
 void __cetrafs_map_yield(void);
@@ -724,16 +724,16 @@ static inline void cetrafs_map_yield(u64 i)
     if (i && !(i & 4095))
         __cetrafs_map_yield();
 }
-u64 cetrafs_map_yield_count(void);
-u64 cetrafs_defrag_run_bmap_lookup_count(void); /* alloc.c: bitmap block lookups of the defrag run allocator */
-u64 cetrafs_dio_privs_xattr_reads_count(void);
+extern atomic64_t cetrafs_map_yields;
+extern atomic64_t cetrafs_defrag_run_bmap_lookups; /* alloc.c: bitmap block lookups of the defrag run allocator */
+extern atomic64_t cetrafs_dio_privs_xattr_reads;
 u32 cetrafs_sb_next_bmap_alloc_dirty(struct super_block *sb, u32 from);
 u32 cetrafs_sb_next_release_check(struct super_block *sb, u32 from);
 void cetrafs_sb_set_release_check(struct super_block *sb, u32 bg_id, bool on);
 unsigned int cetrafs_sb_waive_pending_discards(struct super_block *sb);
 bool cetrafs_sb_bg_discard_waived(struct super_block *sb, u32 bg_id);
 u32 cetrafs_sb_next_discard_pending(struct super_block *sb, u32 from);
-u64 cetrafs_release_visit_count(void);
+extern atomic64_t cetrafs_release_visits;
 int cetrafs_sb_bmap_flush_begin(struct super_block *sb);
 void cetrafs_sb_bmap_flush_end(struct super_block *sb);
 bool cetrafs_sb_bmap_flush_inflight(struct super_block *sb);
@@ -750,7 +750,7 @@ s64 cetrafs_sb_bg_flight_begin(struct super_block *sb, u32 bg_id, s64 desc);
 void cetrafs_sb_bg_flight_end(struct super_block *sb, u32 bg_id, s64 requeue);
 s64 cetrafs_sb_bg_flight_begin_value(struct super_block *sb, u32 bg_id, s64 value);
 bool cetrafs_sb_bg_delta_pending(struct super_block *sb, u32 bg_id);
-u64 cetrafs_release_held_delta_count(void);
+extern atomic64_t cetrafs_release_held_delta;
 void cetrafs_sb_bg_flight_settle_end(struct super_block *sb, u32 bg_id, s64 requeue);
 u64 cetrafs_sb_bg_epoch(struct super_block *sb, u32 bg_id);
 s64 cetrafs_sb_set_bg_epoch(struct super_block *sb, u32 bg_id, u64 seq);
@@ -861,14 +861,14 @@ int cetrafs_cas_record(struct super_block *sb, u64 fs_lba, cetrafs_cas_fn mutate
 int cetrafs_cas_record_nointr(struct super_block *sb, u64 fs_lba, cetrafs_cas_fn mutate, void *priv);
 unsigned int cetrafs_cas_region_size(struct super_block *sb);
 u64 cetrafs_cas_miscompare_count(void);
-u64 cetrafs_cas_undecided_nap_count(void);
+extern atomic64_t cetrafs_cas_undecided_naps;
 /* Device round trips an operation costs, made countable because neither
  * is visible in /sys/block: a CAW is a passthrough request the block
  * layer does not account, and a record write is one 4 KiB write among
  * many. */
-u64 cetrafs_cas_op_count(void);
+extern atomic64_t cetrafs_cas_ops;
 void cetrafs_cas_op_counted(void);
-u64 cetrafs_record_write_count(void);
+extern atomic64_t cetrafs_record_writes;
 /* fdatasync's task-local scope (file.c, inode.c): see cetrafs_sync_inode_meta(). */
 struct cetrafs_dsync_scope {
     struct list_head node;
@@ -882,38 +882,38 @@ bool cetrafs_dsync_drop_times(struct inode *inode);
 /* Foreign-free appends to a peer's pending-free queue (zonegroup.c). Zero
  * on a single-node/loop volume by construction; the only confirmation the
  * append path runs on a real multi-node volume. */
-u64 cetrafs_pending_free_append_count(void);
-u64 cetrafs_pf_append_read_count(void);
-u64 cetrafs_pending_free_entry_count(void);
+extern atomic64_t cetrafs_pending_appends;
+extern atomic64_t cetrafs_pf_append_reads;
+extern atomic64_t cetrafs_pending_entries;
 /* Replay-claim outcomes (journal.c): how many of a dead peer's journal
  * areas this node replayed, and how many it found another node already
  * on. The loser of that race returns success silently, so the decline
  * count is the only evidence the race occurred. */
-u64 cetrafs_journal_replay_count(void);
-u64 cetrafs_journal_replay_decline_count(void);
-u64 cetrafs_journal_replay_refused_count(void);
-u64 cetrafs_journal_replay_torn_count(void);
-u64 cetrafs_journal_replay_live_kept_count(void);
+extern atomic64_t cetrafs_journal_replays;
+extern atomic64_t cetrafs_journal_replay_declines;
+extern atomic64_t cetrafs_journal_replay_refused;
+extern atomic64_t cetrafs_journal_replay_torn;
+extern atomic64_t cetrafs_journal_replay_live_kept;
 u64 cetrafs_journal_reused_kept_count(void);
-u64 cetrafs_journal_replay_own_opener_count(void);
-u64 cetrafs_journal_replay_scoped_ok_count(void);
-u64 cetrafs_journal_replay_kept_count(void);
-u64 cetrafs_evict_rereads_changed_count(void);
-u64 cetrafs_bmap_flush_batch_count(void);
-u64 cetrafs_flock_backout_count(void);
-u64 cetrafs_xattr_inplace_fallback_count(void);
+extern atomic64_t cetrafs_journal_replay_own_opener;
+extern atomic64_t cetrafs_journal_replay_scoped_ok;
+extern atomic64_t cetrafs_journal_replay_kept;
+extern atomic64_t cetrafs_evict_rereads_changed;
+extern atomic64_t cetrafs_bmap_flush_batches;
+extern atomic64_t cetrafs_flock_backouts;
+extern atomic64_t cetrafs_xattr_inplace_fallbacks;
 extern bool cetrafs_read_trust_writer_defers; /* lock.c, TEST ONLY */
 extern bool cetrafs_pf_force_foreign;
-u64 cetrafs_pf_full_scans_count(void);
-u64 cetrafs_pf_drain_blocks_count(void);
-u64 cetrafs_pf_drain_sweeps_count(void);
-u64 cetrafs_pf_drain_held_count(void);
-u64 cetrafs_pf_drain_busy_waits_count(void);
-u64 cetrafs_bg_recount_count(void);
-u64 cetrafs_pf_drop_runs_count(void);
-u64 cetrafs_pf_drop_blocks_count(void);
-u64 cetrafs_journal_replay_skipped_count(void);
-u64 cetrafs_journal_replay_applied_count(void);
+extern atomic64_t cetrafs_pf_full_scans;
+extern atomic64_t cetrafs_pf_drain_blocks;
+extern atomic64_t cetrafs_pf_drain_sweeps;
+extern atomic64_t cetrafs_pf_drain_held;
+extern atomic64_t cetrafs_pf_drain_busy_waits;
+extern atomic64_t cetrafs_bg_recounts;
+extern atomic64_t cetrafs_pf_drop_runs;
+extern atomic64_t cetrafs_pf_drop_blocks;
+extern atomic64_t cetrafs_journal_replay_skipped;
+extern atomic64_t cetrafs_journal_replay_applied;
 
 /* file.c: FS_IOC_FIEMAP, shared with dir.c's inode_operations table */
 int cetrafs_fiemap(struct inode *inode, struct fiemap_extent_info *fi, u64 start, u64 len);
@@ -971,7 +971,7 @@ struct cetrafs_tw {
     u64 nodes;               /* out: external blocks walked */
     struct xarray *seen;     /* the walk's own: blocks already walked */
 };
-u64 cetrafs_tree_shared_skip_count(void);
+extern atomic64_t cetrafs_tree_shared_skips;
 
 int cetrafs_tree_walk(struct cetrafs_tw *w, const cetrafs_inode_t *raw);
 
@@ -1080,7 +1080,7 @@ void cetrafs_bh_end_update(struct super_block *sb, struct buffer_head *bh);
 void cetrafs_bh_end_update_dirty(struct buffer_head *bh);
 void cetrafs_write_pending_buffer(struct super_block *sb, struct buffer_head *bh, unsigned int op_flags);
 bool cetrafs_refusal_definite(int err);
-u64 cetrafs_journal_op_refusal_count(void);
+extern atomic64_t cetrafs_journal_op_refusals;
 void cetrafs_write_bhs_status(struct super_block *sb, struct buffer_head **bhs, unsigned int n, int *st);
 int cetrafs_sync_buffer_op_refusable(struct super_block *sb, struct buffer_head *bh);
 void cetrafs_bh_read_lock(struct buffer_head *bh);
@@ -1094,11 +1094,11 @@ int cetrafs_sync_buffers_keep(struct super_block *sb, struct buffer_head **bhs, 
 int cetrafs_sync_new_buffer(struct super_block *sb, struct buffer_head *bh);
 int cetrafs_sync_new_buffers(struct super_block *sb, struct buffer_head **bhs, unsigned int n);
 u64 cetrafs_meta_nospc_count(void);
-u64 cetrafs_tree_half_full_count(void); /* file.c */
-u64 cetrafs_close_nospc_drop_count(void); /* lock.c */
-u64 cetrafs_held_flush_batch_count(void); /* ioutil.c */
-u64 cetrafs_ibmap_abandoned_count(void); /* alloc.c */
-u64 cetrafs_ibmap_busy_skip_count(void); /* alloc.c */
+extern atomic64_t cetrafs_tree_half_full; /* file.c */
+extern atomic64_t cetrafs_close_nospc_drops; /* lock.c */
+extern atomic64_t cetrafs_held_flush_batches; /* ioutil.c */
+extern atomic64_t cetrafs_ibmap_abandoned; /* alloc.c */
+extern atomic64_t cetrafs_ibmap_busy_skips; /* alloc.c */
 extern bool cetrafs_convert_append_nospc; /* lock.c, test-only */
 bool cetrafs_bh_test_stable(struct buffer_head *bh, bool (*test)(const void *data, void *arg), void *arg);
 void cetrafs_bh_copy_stable(struct buffer_head *bh, void *out, size_t len);
@@ -1243,12 +1243,12 @@ bool cetrafs_inode_ext_cache_lookup_hole(struct inode *inode,
                                          bool *out_uninit,
                                          u64 *out_hole_end);
 void cetrafs_inode_ext_cache_store_hole(struct inode *inode, const cetrafs_inode_t *raw, u64 block, u64 len, u32 gen);
-u64 cetrafs_hole_cache_hit_count(void);
+extern atomic64_t cetrafs_hole_cache_hits;
 u32 cetrafs_inode_ext_cache_gen(struct inode *inode);
-u64 cetrafs_ext_cache_stale_refused_count(void);
+extern atomic64_t cetrafs_ext_cache_stale_refused;
 void cetrafs_inode_ext_cache_drop(struct inode *inode);
-u64 cetrafs_ext_cache_hit_count(void);
-u64 cetrafs_ext_cache_miss_count(void);
+extern atomic64_t cetrafs_ext_cache_hits;
+extern atomic64_t cetrafs_ext_cache_misses;
 /* A tree block read where its parent says 'level' sits: of that kind
  * (tail magic) and that depth, or refused -- never read as one (audit
  * 2026-11-22 N-185: the depth was each caller's to check). */
@@ -1281,9 +1281,9 @@ void cetrafs_tree_free_meta(struct inode *inode, const cetrafs_inode_t *raw);
 void cetrafs_tree_free_meta_except(struct inode *inode, const cetrafs_inode_t *raw, const cetrafs_inode_t *keep);
 int cetrafs_tree_patch(struct inode *inode, cetrafs_inode_t *raw, u64 start, u64 end, const cetrafs_extent_t *add,
                        u32 add_n, u32 want_n, u64 want_data, u64 *out_meta);
-u64 cetrafs_tree_patch_count(void);
-u64 cetrafs_defrag_segment_count(void);
-u64 cetrafs_tree_patch_write_count(void);
+extern atomic64_t cetrafs_tree_patches;
+extern atomic64_t cetrafs_defrag_segments;
+extern atomic64_t cetrafs_tree_patch_writes;
 u32 cetrafs_tree_extent_count(struct inode *inode, const cetrafs_inode_t *raw);
 u32 cetrafs_tree_extent_count_for(struct inode *inode, const cetrafs_inode_t *raw, bool reader);
 u64 cetrafs_flat_data_blocks(const cetrafs_extent_t *flat, u32 n);
@@ -1300,7 +1300,7 @@ int cetrafs_read_raw_inode_walk(struct super_block *sb, u64 ino, cetrafs_inode_t
 int cetrafs_read_raw_inode(struct super_block *sb, u64 ino, cetrafs_inode_t *out);
 int cetrafs_write_raw_inode_new(struct super_block *sb, u64 ino, const cetrafs_inode_t *in);
 void cetrafs_test_nospc_once(sector_t block); /* ioutil.c, TEST ONLY */
-u64 cetrafs_record_op_refusal_count(void);
+extern atomic64_t cetrafs_record_op_refusals;
 int cetrafs_write_raw_inode_self(struct inode *self, const cetrafs_inode_t *in); /* inode.c: holds fd_pub */
 void cetrafs_invalidate_raw_inode(struct super_block *sb, u64 ino);
 /*
@@ -1346,8 +1346,8 @@ u32 cetrafs_zg_hot_image_crc(const void *blk);
 u32 cetrafs_node_image_crc(const void *img);
 u64 cetrafs_cas_stamp_next(struct super_block *sb, u64 prev);
 int cetrafs_sb_bg_seg_role(struct super_block *sb, u64 lba);
-u64 cetrafs_cas_unstamped_count(void);
-u64 cetrafs_cas_stamp_decided_count(void);
+extern atomic64_t cetrafs_cas_unstamped;
+extern atomic64_t cetrafs_cas_stamp_decided;
 u32 cetrafs_inode_crc_fd(const cetrafs_inode_t *in);
 bool cetrafs_inode_crcs_ok(const cetrafs_inode_t *in);
 void cetrafs_inode_stamp_crc(struct super_block *sb, cetrafs_inode_t *in); /* whole record: echoes + both sector CRCs */
@@ -1370,7 +1370,7 @@ int cetrafs_ns_set_unverified(struct super_block *sb, u64 ino, u64 generation, b
 int cetrafs_ns_count_names(struct super_block *sb, const u64 *inos, u32 n, u32 *counts);
 int cetrafs_ns_publish_nlink(struct super_block *sb, u64 ino, u64 generation, const cetrafs_inode_t *seed,
                              u32 want, struct inode *self);
-u64 cetrafs_ns_recounts_count(void);
+extern atomic64_t cetrafs_ns_recounts;
 int cetrafs_dir_remove_entry(struct inode *dir, const struct qstr *name, u64 expect_ino, umode_t expect_mode,
                              u64 *out_ino, u8 *out_file_type);
 int cetrafs_dirent_block_init(struct super_block *sb, u64 lba, bool *keep);
@@ -1395,13 +1395,13 @@ int cetrafs_defrag_init(struct super_block *sb, struct cetrafs_defrag **out_d);
 void cetrafs_defrag_stop(struct cetrafs_defrag *d);
 void cetrafs_defrag_consider(struct inode *inode, u32 extents, u64 nblocks);
 void cetrafs_defrag_rejudge(struct inode *inode);
-u64 cetrafs_defrag_stale_req_count(void);
+extern atomic64_t cetrafs_defrag_stale_reqs;
 u32 cetrafs_defrag_pin_count(void);
-u64 cetrafs_lock_yield_ask_count(void);
-u64 cetrafs_defrag_yield_count(void);
-u64 cetrafs_defrag_pass_count(void);
-u64 cetrafs_defrag_growth_cancel_count(void);
-u64 cetrafs_defrag_max_step_blocks(void);
+extern atomic64_t cetrafs_lock_yield_asks;
+extern atomic64_t cetrafs_defrag_yields;
+extern atomic64_t cetrafs_defrag_passes;
+extern atomic64_t cetrafs_defrag_growth_cancels;
+extern atomic64_t cetrafs_defrag_max_step;
 
 // nslock.c -- the per-inode namespace lock
 int cetrafs_nslock_acquire(struct inode *inode);
@@ -1413,10 +1413,10 @@ void cetrafs_nslock_release(struct inode *inode);
 #define CETRAFS_NSLOCK_MAX_SET 5
 int cetrafs_nslock_acquire_set(struct inode **inodes, int n);
 int cetrafs_nslock_acquire_set_vfs(struct inode **inodes, int n);
-u64 cetrafs_nslock_restart_count(void);
-u64 cetrafs_nslock_silent_extend_count(void);
-u64 cetrafs_nslock_settle_deferred_count(void);
-u64 cetrafs_nslock_restart_elsewhere_count(void);
+extern atomic64_t cetrafs_nslock_restarts;
+extern atomic64_t cetrafs_nslock_silent_extends;
+extern atomic64_t cetrafs_nslock_settle_deferred;
+extern atomic64_t cetrafs_nslock_restart_elsewhere;
 void cetrafs_nslock_exit(void);
 void cetrafs_nslock_release_set(struct inode **inodes, int n);
 
@@ -1457,10 +1457,10 @@ struct cetrafs_smap {
     bool overlap;
     struct cetrafs_ext_run runs[];
 };
-u64 cetrafs_smap_window_count(void);
+extern atomic64_t cetrafs_smap_windows;
 void cetrafs_smap_put(struct cetrafs_smap *m);
-u64 cetrafs_smap_hit_count(void);
-u64 cetrafs_smap_build_count(void);
+extern atomic64_t cetrafs_smap_hits;
+extern atomic64_t cetrafs_smap_builds;
 /* lock.c: the per-inode cache of the above. */
 struct cetrafs_smap *cetrafs_inode_smap_get(struct inode *inode, u64 key);
 void cetrafs_inode_smap_store(struct inode *inode, struct cetrafs_smap *m);
@@ -1478,12 +1478,12 @@ extern const struct xattr_handler *const cetrafs_xattr_handlers[];
 int cetrafs_init_security(struct inode *inode, struct inode *dir, const struct qstr *qstr);
 
 // alloc.c
-u64 cetrafs_bg_lookup_reads_count(void);
-u64 cetrafs_cas_seed_refused_count(void);
-u64 cetrafs_cas_seed_reverdict_count(void); /* caw.c */
-u64 cetrafs_zg_copy_torn_count(void); /* zonegroup.c: ZG copies that failed their re-check */
-u64 cetrafs_hb_row_read_count(void);
-u64 cetrafs_hb_sweep_count(void); /* heartbeat.c */
+extern atomic64_t cetrafs_bg_lookup_reads;
+extern atomic64_t cetrafs_cas_seed_refused;
+extern atomic64_t cetrafs_cas_seed_reverdicts; /* caw.c */
+extern atomic64_t cetrafs_zg_copy_torn; /* zonegroup.c: ZG copies that failed their re-check */
+extern atomic64_t cetrafs_hb_row_reads;
+extern atomic64_t cetrafs_hb_sweeps; /* heartbeat.c */
 int cetrafs_alloc_inode(struct super_block *sb, u64 *out_ino);
 int cetrafs_free_inode(struct super_block *sb, u64 ino);
 /* The scrub's conditioned variant: frees ONLY if a fresh read still shows
@@ -1550,9 +1550,9 @@ static inline int cetrafs_free_data_block(struct super_block *sb, u64 lba)
 }
 int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 expect_zg, u64 stamp);
 int cetrafs_bg_bump_free_gen(struct super_block *sb, u32 bg_id, u32 expect_zg);
-u64 cetrafs_pf_stale_drop_count(void);
+extern atomic64_t cetrafs_pf_stale_drops;
 u64 cetrafs_pf_apply_left_drop_count(void);
-u64 cetrafs_bg_gen_bump_count(void);
+extern atomic64_t cetrafs_bg_gen_bumps;
 int cetrafs_count_free_inodes(struct super_block *sb, u64 *out_free);
 int cetrafs_bg_data_block_stats(struct super_block *sb, u32 bg_id, u64 *out_total, u64 *out_free);
 int cetrafs_bg_mount_info(struct super_block *sb, const cetrafs_superblock_t *raw_sb, u32 bg_id, u64 desc_lba,
@@ -1623,12 +1623,12 @@ long cetrafs_grow_ioctl(struct file *file, const cetrafs_grow_arg_t __user *arg)
 int cetrafs_grow_heal_pool(struct super_block *sb);
 u32 cetrafs_seg_crc(const cetrafs_seg_hdr_t *seg);
 u32 cetrafs_seg_crc_prefix(const void *img, unsigned int len);
-u64 cetrafs_layout_refresh_count(void);
-u64 cetrafs_layout_refresh_calls_count(void);
-u64 cetrafs_tree_lock_violations_count(void);
-u64 cetrafs_owned_derive_overlap_count(void);
+extern atomic64_t cetrafs_layout_refreshes;
+extern atomic64_t cetrafs_layout_refresh_calls;
+extern atomic64_t cetrafs_tree_lock_violations;
+extern atomic64_t cetrafs_owned_derive_overlaps;
 void cetrafs_sb_owned_bgs_check(struct super_block *sb, u32 *stray, u32 *missing);
-u64 cetrafs_layout_refresh_refused_count(void);
+extern atomic64_t cetrafs_layout_refresh_refused;
 /* Recompute a BG's cached free count from its bitmap and correct it.
  * *out_delta is (truth - cached), for the caller to fix
  * the owning ZG's aggregate with. Only meaningful at a moment when this
@@ -1642,7 +1642,7 @@ u64 cetrafs_layout_refresh_refused_count(void);
 int cetrafs_bg_reconcile_free_count(struct super_block *sb, u32 bg_id, s64 *out_delta, bool keep_epoch);
 int cetrafs_bg_reconcile_free_count_uncached(struct super_block *sb, u32 bg_id, u32 zg_id, s64 *out_delta,
                                              bool keep_epoch);
-u64 cetrafs_reconcile_epoch_kept_count(void);
+extern atomic64_t cetrafs_reconcile_epoch_kept;
 void cetrafs_bg_prefetch_bitmap(struct super_block *sb, u32 bg_id);
 /* Apply one accrued BG free-count delta as an epoch-guarded CAS. 0 means
  * consumed (applied, or loudly dropped as stale); negative only for real
@@ -1670,20 +1670,20 @@ struct mutex *cetrafs_sb_pf_drain_mutex(struct super_block *sb);
 unsigned long cetrafs_sb_bg_sweep_last(struct super_block *sb);
 void cetrafs_sb_set_bg_sweep_last(struct super_block *sb, unsigned long when);
 void cetrafs_bg_desc_refresh_foreign(struct super_block *sb, u32 bg_id);
-u64 cetrafs_bg_desc_kept_count(void);
-u64 cetrafs_bg_desc_refreshed_count(void);
-u64 cetrafs_bg_pick_cursor_count(void);
-u64 cetrafs_bg_pick_scan_count(void);
-u64 cetrafs_map_call_count(void);
-u64 cetrafs_map_block_count(void);
-u64 cetrafs_dio_fallback_count(void);
-u64 cetrafs_dio_convert_count(void);
-u64 cetrafs_dio_overwrite_count(void);
+extern atomic64_t cetrafs_bg_desc_kept;
+extern atomic64_t cetrafs_bg_desc_refreshed;
+extern atomic64_t cetrafs_bg_pick_cursor;
+extern atomic64_t cetrafs_bg_pick_scan;
+extern atomic64_t cetrafs_map_calls;
+extern atomic64_t cetrafs_map_blocks;
+extern atomic64_t cetrafs_dio_fallbacks;
+extern atomic64_t cetrafs_dio_converts;
+extern atomic64_t cetrafs_dio_overwrites;
 int cetrafs_xattr_caps_size(struct inode *inode);
 int cetrafs_bg_owner_zg_for_lba(struct super_block *sb, u64 lba, u32 *out_zg_id);
 int cetrafs_bg_invalidate_cache(struct super_block *sb, u32 bg_id);
 int cetrafs_bg_recount_after_enospc(struct super_block *sb, u32 bg_id, s64 *out_delta);
-u64 cetrafs_bmap_flush_visit_count(void);
+extern atomic64_t cetrafs_bmap_flush_visits;
 extern bool cetrafs_bg_invalidate_fail_ignored; /* test-only */
 extern bool cetrafs_alloc_shadow_enabled;
 void cetrafs_shadow_set(struct super_block *sb, u64 lba, u64 count, const char *who);
@@ -1727,7 +1727,7 @@ int cetrafs_node_self_fence_check(struct super_block *sb, u32 my_node_id, bool *
 /* fs.c: is_fenced, and the own row read fresh first at a boundary (B-18). */
 bool cetrafs_sb_fence_witnessed(struct super_block *sb);
 extern bool cetrafs_sync_regate_off; /* fs.c, TEST ONLY (B-30) */
-u64 cetrafs_sb_fence_witness_reads(void); /* fs.c: count, for the suites */
+extern atomic64_t cetrafs_fence_witness_reads; /* fs.c: count, for the suites */
 bool cetrafs_sb_fence_witnessed_f8(struct super_block *sb);
 void cetrafs_node_log_fencer(struct super_block *sb, u32 my_node_id);
 int cetrafs_node_get_entry(struct super_block *sb, u32 idx, cetrafs_node_entry_t *out);
@@ -1761,7 +1761,7 @@ int cetrafs_zg_queue_foreign_frees(struct super_block *sb,
  * allocation path, where a write is waiting. */
 int cetrafs_zg_drain_pending_frees(struct super_block *sb, bool may_wait);
 int cetrafs_zg_drain_for_space(struct super_block *sb);
-u64 cetrafs_alloc_drain_wait_count(void);
+extern atomic64_t cetrafs_alloc_drain_waits;
 int cetrafs_pf_drain_holding_now(void);
 /* Read-only walk of a ZG's pending-free queue: the scrub must not treat
  * a block with a free already queued against it as a leak. */
@@ -1784,7 +1784,7 @@ struct cetrafs_frees_snap {
 };
 int cetrafs_frees_begin(struct super_block *sb, bool *foreign);
 void cetrafs_frees_end(struct super_block *sb, bool foreign);
-u64 cetrafs_frees_announced_count(void);
+extern atomic64_t cetrafs_frees_announced;
 /* alloc.c / file.c: whether the blocks a freeing operation drops all lie
  * in Block Groups this node owns -- if so, no peer's scrub judges them,
  * and the operation need not announce itself in its registry row. */
@@ -1863,18 +1863,18 @@ bool cetrafs_lock_held_for_write_locally(struct inode *inode);
 int cetrafs_lock_write_gate(struct inode *inode); /* -ETXTBSY while this node's lock is suspended */
 bool cetrafs_lock_read_cache_trusted(struct inode *inode);
 bool cetrafs_lock_alloc_tree_trusted(struct inode *inode, const cetrafs_inode_t *fresh);
-u64 cetrafs_tree_cold_mark_count(void);
+extern atomic64_t cetrafs_tree_cold_marks;
 void cetrafs_inode_mark_tree_cold(struct inode *inode);
 void cetrafs_lock_tree_superseded(struct inode *inode); /* lock.c: held-back set dropped as stale (BC-31) */
 bool cetrafs_lock_identity_cache_trusted(struct inode *inode);
 /* lock.c: default-mount lock suspension counters (procfs `info`). */
-u64 cetrafs_lock_suspend_count(void);
-u64 cetrafs_lock_resume_count(void);
-u64 cetrafs_open_peer_settled_count(void);
-u64 cetrafs_alloc_trust_cold_count(void);
-u64 cetrafs_peer_zeroed_count(void);
-u64 cetrafs_punch_early_refusal_count(void);
-u64 cetrafs_open_peer_waits_count(void);
+extern atomic64_t cetrafs_lock_suspends;
+extern atomic64_t cetrafs_lock_resumes;
+extern atomic64_t cetrafs_open_peer_settled;
+extern atomic64_t cetrafs_alloc_trust_cold;
+extern atomic64_t cetrafs_peer_zeroed;
+extern atomic64_t cetrafs_punch_early_refusals;
+extern atomic64_t cetrafs_open_peer_waits;
 /* file.c: the close-equivalent durability boundary for a file staying open. */
 int cetrafs_file_make_durable(struct file *file, bool locked);
 /* file.c: buffered-write blocks not yet marked written (enum cetrafs_gb_mode). */
@@ -1899,7 +1899,7 @@ void cetrafs_pending_drop_all(struct inode *inode);
 int cetrafs_tree_resv_fill(struct inode *inode);
 int cetrafs_tree_alloc_block(struct inode *inode, u32 *bg, u64 *lba);
 int cetrafs_tree_block_anywhere(struct super_block *sb, u32 *bg, u64 *lba);
-u64 cetrafs_tree_alloc_count(void);
+extern atomic64_t cetrafs_tree_allocs;
 void cetrafs_tree_resv_release(struct inode *inode);
 void cetrafs_tree_resv_drop(struct inode *inode);
 void cetrafs_tree_mark_convert_append(struct inode *inode, bool on);
@@ -1979,34 +1979,34 @@ bool cetrafs_inode_file_seq_current(struct inode *inode, const cetrafs_inode_t *
 void cetrafs_refresh_cache_counters(u64 *drops, u64 *kept); /* inode.c */
 u64 cetrafs_inode_local_file_seq_at(struct inode *inode);
 u64 cetrafs_file_cache_drop_count(void);
-u64 cetrafs_verdict_fill_count(void);
-u64 cetrafs_read_stamp_fill_count(void); /* lock.c: reader file_seq checks read from the device */
-u64 cetrafs_verdict_fill_fence_count(void); /* lock.c: fences a fill issued inline (test control) */
-u64 cetrafs_reader_reclaim_deferred_count(void); /* lock.c */
-u64 cetrafs_journal_write_count(void);
+extern atomic64_t cetrafs_verdict_fills;
+extern atomic64_t cetrafs_read_stamp_fills; /* lock.c: reader file_seq checks read from the device */
+extern atomic64_t cetrafs_verdict_fill_fences; /* lock.c: fences a fill issued inline (test control) */
+extern atomic64_t cetrafs_reader_reclaims_deferred; /* lock.c */
+extern atomic64_t cetrafs_journal_writes;
 u64 cetrafs_journal_held_slots(struct super_block *sb); /* journal.c: slots held by kept entries */
-u64 cetrafs_bg_geom_read_count(void);
-u64 cetrafs_pf_drain_count(void);
-u64 cetrafs_pf_whole_sweep_count(void); /* zonegroup.c, BM-3 */
-u64 cetrafs_giveback_block_count(void);
-u64 cetrafs_convert_leaf_full_count(void);
-u64 cetrafs_leaf_split_count(void);
-u64 cetrafs_convert_spill_count(void);
-u64 cetrafs_convert_widened_count(void);
-u64 cetrafs_convert_healed_count(void);
-u64 cetrafs_sparse_unit_count(void);
-u64 cetrafs_dio_hole_run_count(void);
-u64 cetrafs_dio_hole_run_block_count(void);
-u64 cetrafs_convert_unit_busy_count(void);
-u64 cetrafs_tree_any_leaf_count(void);
-u64 cetrafs_tree_move_rerun_count(void);
-u64 cetrafs_zero_inplace_block_count(void);
-u64 cetrafs_tree_block_count(void);
-u64 cetrafs_tree_read_count(void);
+extern atomic64_t cetrafs_bg_geom_reads;
+extern atomic64_t cetrafs_pf_drains;
+extern atomic64_t cetrafs_pf_whole_sweeps; /* zonegroup.c, BM-3 */
+extern atomic64_t cetrafs_giveback_blocks;
+extern atomic64_t cetrafs_convert_leaf_full;
+extern atomic64_t cetrafs_leaf_splits;
+extern atomic64_t cetrafs_convert_spills;
+extern atomic64_t cetrafs_convert_widened;
+extern atomic64_t cetrafs_convert_healed;
+extern atomic64_t cetrafs_sparse_units;
+extern atomic64_t cetrafs_dio_hole_runs;
+extern atomic64_t cetrafs_dio_hole_run_blocks;
+extern atomic64_t cetrafs_convert_unit_busy;
+extern atomic64_t cetrafs_tree_any_leaf_inserts;
+extern atomic64_t cetrafs_tree_move_reruns;
+extern atomic64_t cetrafs_zero_inplace_blocks;
+extern atomic64_t cetrafs_tree_blocks;
+extern atomic64_t cetrafs_tree_reads;
 u64 cetrafs_tree_read_fresh_count(void);
-u64 cetrafs_file_cache_reconcile_count(void);
+extern atomic64_t cetrafs_file_cache_reconciles;
 u64 cetrafs_foreign_free_leak_count(void);
-u64 cetrafs_free_bmap_lookup_count(void);
+extern atomic64_t cetrafs_free_bmap_lookups;
 /* Stage a record update for the namespace lock's release to publish --
  * see lock.c. Only for an inode in the lock set, and only for the
  * operation's last update to that record. */
@@ -2123,22 +2123,22 @@ void cetrafs_heartbeat_maint_now(struct cetrafs_heartbeat *hb);
 struct cetrafs_scrub; /* opaque; owned entirely by scrub.c */
 int cetrafs_scrub_start(struct super_block *sb, struct cetrafs_scrub **out_s);
 void cetrafs_scrub_stop(struct cetrafs_scrub *s);
-u64 cetrafs_scrub_set_bytes_peak_count(void);
-u64 cetrafs_scrub_bmap_damaged_count(void); /* scrub.c: groups skipped for a damaged bitmap block */
-u64 cetrafs_scrub_cand_deferred_count(void); /* scrub.c: groups that kept no candidates for the candidate budget */
-u64 cetrafs_scrub_unknown_record_count(void);
-u64 cetrafs_scrub_shadow_foreign_count(void);
-u64 cetrafs_half_born_settled_count(void);
-u64 cetrafs_scrub_free_call_count(void);
-u64 cetrafs_scrub_inode_ra_count(void);
-u64 cetrafs_scrub_reclaimed_count(void);
-u64 cetrafs_scrub_inflight_skip_count(void);
-u64 cetrafs_scrub_dead_journal_skip_count(void);
-u64 cetrafs_scrub_dead_journal_kept_count(void);
-u64 cetrafs_scrub_orphans_count(void);
-u64 cetrafs_scrub_cycle_count(void);
-u64 cetrafs_scrub_last_start_unix(void);
-u64 cetrafs_scrub_last_duration_ms(void);
+extern atomic64_t cetrafs_scrub_set_bytes_peak;
+extern atomic64_t cetrafs_scrub_bmap_damaged; /* scrub.c: groups skipped for a damaged bitmap block */
+extern atomic64_t cetrafs_scrub_cand_deferred; /* scrub.c: groups that kept no candidates for the candidate budget */
+extern atomic64_t cetrafs_scrub_unknown_records;
+extern atomic64_t cetrafs_scrub_shadow_foreign;
+extern atomic64_t cetrafs_half_born_settled;
+extern atomic64_t cetrafs_scrub_free_calls;
+extern atomic64_t cetrafs_scrub_inode_ra;
+extern atomic64_t cetrafs_scrub_reclaimed;
+extern atomic64_t cetrafs_scrub_inflight_skips;
+extern atomic64_t cetrafs_scrub_dead_journal_skips;
+extern atomic64_t cetrafs_scrub_dead_journal_kept;
+extern atomic64_t cetrafs_scrub_orphans;
+extern atomic64_t cetrafs_scrub_cycles;
+extern atomic64_t cetrafs_scrub_last_start;
+extern atomic64_t cetrafs_scrub_last_ms;
 /* raw-record extent walk (file.c) + BG data/bitmap geometry (alloc.c), both
  * consumed by the scrub. */
 int cetrafs_raw_inode_holds_meta_block(struct super_block *sb, const cetrafs_inode_t *raw, u64 lba, bool *held);
@@ -2179,13 +2179,13 @@ int cetrafs_journal_write_block(struct super_block *sb, struct cetrafs_journal_o
 unsigned int cetrafs_journal_batch_capacity(struct super_block *sb);
 int cetrafs_journal_drain_retiring(struct super_block *sb);
 void cetrafs_journal_drain_aged(struct super_block *sb, unsigned long age);
-u64 cetrafs_journal_aged_drain_count(void);
-u64 cetrafs_journal_batch_nomem_count(void); /* journal.c: tree batches short of memory, nothing sent */
+extern atomic64_t cetrafs_journal_aged_drains;
+extern atomic64_t cetrafs_journal_batch_nomems; /* journal.c: tree batches short of memory, nothing sent */
 int cetrafs_journal_settle_range(struct super_block *sb, u64 first, u64 count);
-u64 cetrafs_release_journal_drain_count(void);
-u64 cetrafs_convert_source_flush_count(void);
-u64 cetrafs_deferred_batch_count(void);
-u64 cetrafs_deferred_batch_flush_count(void);
+extern atomic64_t cetrafs_release_journal_drains;
+extern atomic64_t cetrafs_convert_source_flushes;
+extern atomic64_t cetrafs_batch_count;
+extern atomic64_t cetrafs_batch_flush_count;
 int cetrafs_journal_write_deferred(struct super_block *sb, struct buffer_head **bhs,
                                    const struct cetrafs_journal_owner *owners, const u32 *disk_crc, unsigned int n,
                                    bool *written, u32 *wcrc);
@@ -2212,7 +2212,6 @@ extern const unsigned long cetrafs_bmap_all_set[CETRAFS_BLOCK_SIZE / sizeof(long
     for ((off) = cetrafs_bmap_next((buf), CETRAFS_BMAP_BUF_BITS, 0, true);                                             \
          (off) < CETRAFS_BMAP_BUF_BITS && ((i) = cetrafs_bmap_bit(0, (off))) < (nbits);                                 \
          (off) = cetrafs_bmap_next((buf), CETRAFS_BMAP_BUF_BITS, (off) + 1, true))
-u64 cetrafs_bmap_crc_bad_count(void);
 extern atomic64_t cetrafs_bmap_crc_bad; /* alloc.c; ioutil.c's bitmap reader counts into it */
 bool cetrafs_bmap_block_empty(const void *block);
 
@@ -2302,21 +2301,21 @@ BUFFER_FNS(CetraUnread, cetra_unread)
 bool cetrafs_bh_refuse_unread(struct super_block *sb, struct buffer_head *bh);
 u64 cetrafs_bmap_refusal_count(void);
 u64 cetrafs_held_refusal_count(void);
-u64 cetrafs_space_wait_count(void);
+extern atomic64_t cetrafs_space_waits;
 unsigned int cetrafs_space_wait_secs_get(void);
 bool cetrafs_space_wait_over(unsigned long since);
-u64 cetrafs_close_space_wait_count(void);
+extern atomic64_t cetrafs_close_space_waits;
 void cetrafs_bh_end_update_held(struct super_block *sb, struct buffer_head *bh, bool changed);
-u64 cetrafs_held_store_retry_count(void);
+extern atomic64_t cetrafs_held_store_retries;
 int cetrafs_held_flush(struct super_block *sb);
 bool cetrafs_alloc_flush_failing(void); /* alloc.c: TEST ONLY alloc_flush_fail */
 int cetrafs_held_flush_nowait(struct super_block *sb);
 unsigned long cetrafs_held_drop_all(struct super_block *sb);
 struct xarray *cetrafs_sb_held(struct super_block *sb);
-u64 cetrafs_held_unlisted_count(void); /* ioutil.c, F-27 */
-u64 cetrafs_keep_lock_deferred_count(void); /* ioutil.c */
-u64 cetrafs_dio_nospc_probe_count(void); /* file.c, BM-15 */
-u64 cetrafs_dio_nospc_found_count(void); /* file.c, BM-15 */
+extern atomic64_t cetrafs_held_unlisted; /* ioutil.c, F-27 */
+extern atomic64_t cetrafs_keep_lock_deferred; /* ioutil.c */
+extern atomic64_t cetrafs_dio_nospc_probes; /* file.c, BM-15 */
+extern atomic64_t cetrafs_dio_nospc_found; /* file.c, BM-15 */
 void cetrafs_held_unlist(struct super_block *sb, struct buffer_head *bh);
 unsigned long cetrafs_held_listed(struct super_block *sb);
 /* A held-back tree block edited since its tail was last stamped: the
@@ -2326,7 +2325,7 @@ unsigned long cetrafs_held_listed(struct super_block *sb);
 BUFFER_FNS(CetraTailStale, cetra_tail_stale)
 TAS_BUFFER_FNS(CetraTailStale, cetra_tail_stale)
 void cetrafs_blk_tail_settle(struct buffer_head *bh);
-u64 cetrafs_tail_lazy_count(void);
+extern atomic64_t cetrafs_tail_lazy;
 static inline bool cetrafs_bh_pending(const struct buffer_head *bh)
 {
     return buffer_dirty(bh) || buffer_cetra_deferred(bh) || buffer_cetra_held(bh);
@@ -2342,7 +2341,7 @@ int cetrafs_submit_deferred_target(struct super_block *sb, struct buffer_head *b
 int cetrafs_wait_deferred_target(struct super_block *sb, struct buffer_head *bh, struct cetrafs_dtarget_io *io);
 bool cetrafs_tree_refusal_survivable(struct super_block *sb, sector_t block, int status);
 u64 cetrafs_tree_refusal_count(void);
-u64 cetrafs_alloc_damaged_skip_count(void); /* zonegroup.c, BM-6 */
+extern atomic64_t cetrafs_alloc_damaged_skips; /* zonegroup.c, BM-6 */
 int cetrafs_wait_meta_write(struct super_block *sb, struct buffer_head *bh);
 void cetrafs_bh_end_update_deferred(struct buffer_head *bh);
 void cetrafs_bh_deferred_unlist(struct super_block *sb, struct buffer_head *bh, bool drop);
@@ -2365,22 +2364,22 @@ struct list_head *cetrafs_inode_deferred(struct inode *inode);
 bool cetrafs_deferred_inode_pending(struct inode *inode); /* leafdefer.c */
 extern bool cetrafs_deferred_flush_no_inode; /* leafdefer.c, TEST ONLY */
 time64_t *cetrafs_inode_label_seen_at(struct inode *inode);
-u64 cetrafs_label_invalidation_count(void);
-u64 cetrafs_refresh_ns_reread_count(void);
+extern atomic64_t cetrafs_label_invalidations;
+extern atomic64_t cetrafs_refresh_ns_rereads;
 struct list_head *cetrafs_sb_deferred_orphans(struct super_block *sb);
 void cetrafs_deferred_capped(struct inode *inode);
 int cetrafs_deferred_room(struct inode *inode);
-u64 cetrafs_deferred_room_refusal_count(void);
-u64 cetrafs_deferred_cap_flush_count(void);
+extern atomic64_t cetrafs_deferred_room_refusals;
+extern atomic64_t cetrafs_deferred_cap_flushes;
 /* Held-back tree blocks' update path (P9): CRCs computed by the update
  * and stamp paths, re-holds of an already-held block, and the list steps
  * the eager control walks. leafdefer.c / ioutil.c. */
-u64 cetrafs_update_crc_count(void);
+extern atomic64_t cetrafs_update_crcs;
 bool cetrafs_deferred_eager(void);
-u64 cetrafs_deferred_hold_count(void);
-u64 cetrafs_deferred_list_step_count(void);
+extern atomic64_t cetrafs_deferred_holds;
+extern atomic64_t cetrafs_deferred_list_steps;
 int cetrafs_deferred_flush_inode(struct inode *inode, bool mapping_locked);
-u64 cetrafs_deferred_stale_set_count(void); /* leafdefer.c: sets dropped as superseded (BC-31) */
+extern atomic64_t cetrafs_deferred_stale_sets; /* leafdefer.c: sets dropped as superseded (BC-31) */
 int cetrafs_deferred_flush_orphans_of(struct super_block *sb, struct inode *inode);
 int cetrafs_deferred_flush_all(struct super_block *sb);
 unsigned long cetrafs_deferred_drop_all(struct super_block *sb);

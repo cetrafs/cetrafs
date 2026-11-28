@@ -224,12 +224,7 @@ static void cetrafs_tw_read(struct cetrafs_tw *w, const sector_t *lbas, u32 n, i
 /* --- the walk ------------------------------------------------------------- */
 
 /* Tree blocks a walk met a second time and did not walk again (procfs). */
-static atomic64_t cetrafs_tree_shared_skips = ATOMIC64_INIT(0);
-
-u64 cetrafs_tree_shared_skip_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_tree_shared_skips);
-}
+atomic64_t cetrafs_tree_shared_skips = ATOMIC64_INIT(0);
 
 /* TEST ONLY, the scrub walk's knobs (tests/kernel/scrub_walk_torn.sh): a
  * pause between a leaf's read and the walk's buffer lock -- the window an

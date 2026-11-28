@@ -185,12 +185,7 @@ MODULE_PARM_DESC(scrub_ignore_shadow,
 static bool cetrafs_scrub_shadow_any_identity;
 cetrafs_test_param(scrub_shadow_any_identity, cetrafs_scrub_shadow_any_identity, bool, 0644);
 MODULE_PARM_DESC(scrub_shadow_any_identity, "TEST ONLY: the scrub overlays an in-core shadow onto a record of another generation");
-static atomic64_t cetrafs_scrub_shadow_foreign = ATOMIC64_INIT(0);
-
-u64 cetrafs_scrub_shadow_foreign_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_shadow_foreign);
-}
+atomic64_t cetrafs_scrub_shadow_foreign = ATOMIC64_INIT(0);
 
 /* TEST ONLY: hold the scrub between its verdict (pass 2) and its frees,
  * so a test can release a run inside that window. */
@@ -250,53 +245,22 @@ MODULE_PARM_DESC(scrub_cand_budget_kb, "TEST ONLY: the scrub's candidate-run bud
 static bool cetrafs_scrub_cand_bitmap;
 cetrafs_test_param(scrub_cand_bitmap, cetrafs_scrub_cand_bitmap, bool, 0644);
 MODULE_PARM_DESC(scrub_cand_bitmap, "TEST ONLY: the scrub holds a candidate bitmap per group with a candidate, all cycle");
-static atomic64_t cetrafs_scrub_cand_deferred = ATOMIC64_INIT(0);
-u64 cetrafs_scrub_cand_deferred_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_cand_deferred);
-}
+atomic64_t cetrafs_scrub_cand_deferred = ATOMIC64_INIT(0);
 /* TEST ONLY: the old shape -- every set for every group for the whole
  * cycle, one free per block, every inode block read ahead -- the control
  * of tests/kernel/scrub_shape.sh. */
 static bool cetrafs_scrub_old_shape;
 cetrafs_test_param(scrub_old_shape, cetrafs_scrub_old_shape, bool, 0644);
 MODULE_PARM_DESC(scrub_old_shape, "TEST ONLY: the scrub holds every set, frees per block and reads every inode ahead");
-static atomic64_t cetrafs_scrub_set_bytes_peak = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_scrub_free_calls = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_scrub_inode_ra = ATOMIC64_INIT(0);
-static atomic64_t cetrafs_scrub_unknown_records = ATOMIC64_INIT(0);
-u64 cetrafs_scrub_unknown_record_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_unknown_records);
-}
-u64 cetrafs_scrub_set_bytes_peak_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_set_bytes_peak);
-}
-u64 cetrafs_scrub_free_call_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_free_calls);
-}
-u64 cetrafs_scrub_inode_ra_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_inode_ra);
-}
-
-static atomic64_t cetrafs_scrub_reclaimed = ATOMIC64_INIT(0);
-u64 cetrafs_scrub_reclaimed_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_reclaimed);
-}
-
+atomic64_t cetrafs_scrub_set_bytes_peak = ATOMIC64_INIT(0);
+atomic64_t cetrafs_scrub_free_calls = ATOMIC64_INIT(0);
+atomic64_t cetrafs_scrub_inode_ra = ATOMIC64_INIT(0);
+atomic64_t cetrafs_scrub_unknown_records = ATOMIC64_INIT(0);
+atomic64_t cetrafs_scrub_reclaimed = ATOMIC64_INIT(0);
 /* Orphan INODES reclaimed (allocated, nlink=0, in use by nobody) -- the
  * companion to the block counter above, and what a test polls to know the
  * orphan phase has acted. */
-static atomic64_t cetrafs_scrub_orphans = ATOMIC64_INIT(0);
-u64 cetrafs_scrub_orphans_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_orphans);
-}
-
+atomic64_t cetrafs_scrub_orphans = ATOMIC64_INIT(0);
 /*
  * Completed cycles: incremented only once a cycle has run BOTH passes
  * and the free loop, i.e. once it has had every opportunity to reclaim.
@@ -304,54 +268,25 @@ u64 cetrafs_scrub_orphans_count(void)
  * test suite it is what keeps "nothing was reclaimed" from being
  * vacuously true because no cycle ever ran.
  */
-static atomic64_t cetrafs_scrub_cycles = ATOMIC64_INIT(0);
-u64 cetrafs_scrub_cycle_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_cycles);
-}
-
+atomic64_t cetrafs_scrub_cycles = ATOMIC64_INIT(0);
 /* Cycles that stopped before freeing anything because some node had
  * frees in flight (cetrafs_frees_quiet()). A cycle that reclaims
  * nothing for this reason is not one that looked and found nothing --
  * the suites need to tell the two apart. */
-static atomic64_t cetrafs_scrub_inflight_skips = ATOMIC64_INIT(0);
-u64 cetrafs_scrub_inflight_skip_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_inflight_skips);
-}
-
+atomic64_t cetrafs_scrub_inflight_skips = ATOMIC64_INIT(0);
 /* Cycles skipped because a stale node's dirty journal could not be read
  * (or, under scrub_dead_journal_whole, was dirty at all). */
-static atomic64_t cetrafs_scrub_dead_journal_skips = ATOMIC64_INIT(0);
-u64 cetrafs_scrub_dead_journal_skip_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_dead_journal_skips);
-}
-
+atomic64_t cetrafs_scrub_dead_journal_skips = ATOMIC64_INIT(0);
 /* Verdicts that ran keeping the blocks a stale node's dirty journal
  * names (cetrafs_journal_dead_refs()). */
-static atomic64_t cetrafs_scrub_dead_journal_kept = ATOMIC64_INIT(0);
-u64 cetrafs_scrub_dead_journal_kept_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_dead_journal_kept);
-}
-
+atomic64_t cetrafs_scrub_dead_journal_kept = ATOMIC64_INIT(0);
 /* When the last cycle STARTED (unix seconds, 0 = never since module
  * load) and how long it took. "Did the scrub run during that window,
  * and could a cycle have straddled it?" kept coming up in post-mortems
  * with only dmesg to answer it -- procfs 'info' now answers directly.
  * A cycle in progress shows its start time with the previous duration. */
-static atomic64_t cetrafs_scrub_last_start; /* unix secs */
-static atomic64_t cetrafs_scrub_last_ms;    /* duration of the last completed cycle */
-u64 cetrafs_scrub_last_start_unix(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_last_start);
-}
-u64 cetrafs_scrub_last_duration_ms(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_last_ms);
-}
-
+atomic64_t cetrafs_scrub_last_start; /* unix secs */
+atomic64_t cetrafs_scrub_last_ms;    /* duration of the last completed cycle */
 struct cetrafs_scrub {
     struct super_block *sb;
     struct delayed_work work;
@@ -641,12 +576,7 @@ static int scrub_build_refset(struct cetrafs_scrub *s, struct scrub_ctx *ctx, bo
     return 0;
 }
 
-static atomic64_t cetrafs_scrub_bmap_damaged = ATOMIC64_INIT(0);
-
-u64 cetrafs_scrub_bmap_damaged_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_scrub_bmap_damaged);
-}
+atomic64_t cetrafs_scrub_bmap_damaged = ATOMIC64_INIT(0);
 
 /* TEST ONLY: a damaged bitmap block aborts the whole cycle, as before --
  * the control of tests/kernel/scrub_skips_damaged_bitmap.sh. */

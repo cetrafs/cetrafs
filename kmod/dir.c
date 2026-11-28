@@ -3281,12 +3281,7 @@ int cetrafs_ns_publish_nlink(struct super_block *sb, u64 ino, u64 generation, co
     return ret;
 }
 
-static atomic64_t cetrafs_ns_recounts = ATOMIC64_INIT(0);
-u64 cetrafs_ns_recounts_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_ns_recounts);
-}
-
+atomic64_t cetrafs_ns_recounts = ATOMIC64_INIT(0);
 /* TEST ONLY: the next N recounts fail as if out of memory, whoever calls
  * them (tests/kernel/ns_recount_fail_retry.sh). */
 static unsigned int cetrafs_nslock_recount_fail;
