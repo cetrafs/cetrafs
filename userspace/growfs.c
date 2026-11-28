@@ -1374,8 +1374,11 @@ int main(int argc, char **argv)
      * before this point leaves the old filesystem intact -- the new BGs
      * and tables are unreferenced bytes past the end. On a second or
      * later grow it does not quite: the old tail's link below is
-     * written first, and the chain then describes more Block Groups
-     * than the old superblock counts, which mount and fsck refuse.
+     * written first, and the chain then names one segment past what the
+     * old superblock counts. Mount and fsck accept exactly that state as
+     * a pending link -- the segment intact, continuing the numbering, at
+     * the end of the chain and past the published end -- and use the
+     * old count (cetrafs_layout_pending_link(), fsck's chain walk).
      * Nothing is lost and nothing is shared; re-running growfs finishes
      * the grow (the tail walk replaces that link).
      *
