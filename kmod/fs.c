@@ -9639,6 +9639,8 @@ u32 cetrafs_sb_zg_flight_gen(struct super_block *sb, u32 zg_id)
  * This node's view of Zone Group zg_id's free aggregate, given the count
  * 'rec' its record said after cetrafs_sb_zg_flight_gen() returned 'gen'.
  * As cetrafs_sb_bg_free_settle(); see cetrafs_sb_info.zg_flight_gen.
+ * Not shared with it: the BG flight's value is fixed at begin, while this
+ * one is known only once the CAS mutator has the image (zg_flight_known).
  */
 bool cetrafs_sb_zg_free_settle(struct super_block *sb, u32 zg_id, u32 gen, s64 rec, s64 *out)
 {
