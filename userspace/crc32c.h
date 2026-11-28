@@ -54,7 +54,7 @@ static inline uint32_t crc32c_update(uint32_t crc, const void *buf, size_t len)
     return crc ^ 0xFFFFFFFFU;
 }
 
-static uint32_t crc32c_struct(const void *s, size_t len, size_t csum_off, size_t csum_len)
+static inline uint32_t crc32c_struct(const void *s, size_t len, size_t csum_off, size_t csum_len)
 {
     /* Copy into a tmp buffer with the checksum field zeroed. A fixed
      * stack buffer, not malloc: every on-disk structure is at most one

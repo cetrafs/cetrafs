@@ -523,7 +523,7 @@ static int cetrafs_nslock_try(struct inode *inode, u32 my_node_id, bool *took_ov
             return ret;
 
         pr_warn("nslock: ino=%llu breaking a namespace lock held by stale node %u\n", (unsigned long long) inode->i_ino,
-                raw.ns_lock_owner);
+                cetrafs_le32(raw.ns_lock_owner));
         ctx.steal = true;
         ctx.steal_from = cetrafs_le32(raw.ns_lock_owner);
         ctx.steal_incarnation = cetrafs_le32(raw.ns_lock_incarnation);

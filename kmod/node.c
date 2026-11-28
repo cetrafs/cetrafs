@@ -1848,7 +1848,7 @@ int cetrafs_node_mark_offline(struct super_block *sb, u32 my_node_id)
         return ret;
 
     if (cetrafs_le32(ne.state) != CETRAFS_NODE_STATE_REGISTERED) {
-        pr_err("node mark-offline: row %u is not REGISTERED (state=%u)\n", my_node_id, ne.state);
+        pr_err("node mark-offline: row %u is not REGISTERED (state=%u)\n", my_node_id, cetrafs_le32(ne.state));
         return -EINVAL;
     }
 
