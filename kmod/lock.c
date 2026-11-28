@@ -2851,7 +2851,8 @@ static int cetrafs_lock_cas_mutate(void *image, unsigned int len, void *priv)
  * the CAS so it need not read the same block again -- see
  * cetrafs_cas_region_seeded(). NULL is always safe (and simply costs the
  * read). */
-static int cetrafs_lock_cas(struct inode *inode, struct cetrafs_lock_cas_ctx *ctx, const cetrafs_inode_t *seed)
+static int cetrafs_lock_cas(struct super_block *sb, u64 ino, struct cetrafs_lock_cas_ctx *ctx,
+                            const cetrafs_inode_t *seed)
 {
     /* Callers edit their copy to describe the decision they made (the
      * stale-lock reclaim clears the lock so the open sees it free)
@@ -2862,9 +2863,9 @@ static int cetrafs_lock_cas(struct inode *inode, struct cetrafs_lock_cas_ctx *ct
      * any other seed regardless. */
     if (seed && cetrafs_inode_crc_ns(seed) != (u32) cetrafs_le64(seed->ns_checksum))
         seed = NULL;
-    ctx->my_incarnation = cetrafs_sb_incarnation(inode->i_sb);
-    return cetrafs_cas_record_seeded(inode->i_sb, cetrafs_inode_lba(inode->i_sb, inode->i_ino), seed,
-                                     seed ? CETRAFS_INODE_NS_BYTES : 0, cetrafs_lock_cas_mutate, ctx);
+    ctx->my_incarnation = cetrafs_sb_incarnation(sb);
+    return cetrafs_cas_record_seeded(sb, cetrafs_inode_lba(sb, ino), seed, seed ? CETRAFS_INODE_NS_BYTES : 0,
+                                     cetrafs_lock_cas_mutate, ctx);
 }
 
 /* How long an open waits for a background relocation of the file to
@@ -2904,7 +2905,7 @@ static int cetrafs_lock_wait_yield(struct inode *inode, const cetrafs_inode_t *r
 
     if (!wait_ms)
         return -ETXTBSY;
-    ret = cetrafs_lock_cas(inode, &ctx, raw);
+    ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &ctx, raw);
     if (ret)
         return ret == -ESTALE || ret == -EINTR ? ret : -ETXTBSY;
     if (ctx.moved)
@@ -2937,7 +2938,7 @@ static int cetrafs_lock_wait_yield(struct inode *inode, const cetrafs_inode_t *r
         if (m == CETRAFS_LOCK_RELOCATING) {
             struct cetrafs_lock_cas_ctx again = ctx;
 
-            if (cetrafs_lock_cas(inode, &again, NULL) == 0 && !again.moved)
+            if (cetrafs_lock_cas(inode->i_sb, inode->i_ino, &again, NULL) == 0 && !again.moved)
                 atomic64_inc(&cetrafs_lock_yield_asks);
         }
         if (time_after(jiffies, deadline)) {
@@ -3020,7 +3021,7 @@ static void cetrafs_lock_presence_withdraw(struct inode *inode)
             .reader_op = CETRAFS_READER_CLEAR,
         };
 
-        ret = cetrafs_lock_cas(inode, &rctx, &raw);
+        ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &rctx, &raw);
     }
     if (ret < 0 && ret != -ESTALE) {
         pr_warn_ratelimited("ino=%llu could not withdraw this node from the opener set: %d -- retrying from the "
@@ -3750,7 +3751,7 @@ reread:
 
         if (reclaim_from_stale)
             cetrafs_node_test_stall_before_swap();
-        ret = cetrafs_lock_cas(inode, &ctx, &raw);
+        ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &ctx, &raw);
         if (ret) {
             if (ret == -ETXTBSY)
                 pr_warn("lock: ino=%llu lost the race claiming the write lock\n", (unsigned long long) inode->i_ino);
@@ -3785,7 +3786,7 @@ reread:
             .generation = cetrafs_le64(raw.generation),
             .promote = true,
         };
-        int pret = cetrafs_lock_cas(inode, &pctx, &raw);
+        int pret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &pctx, &raw);
 
         if (pret)
             pr_warn_ratelimited("lock: ino=%llu could not mark the move pin as a writer's lock (%d)\n",
@@ -3810,7 +3811,7 @@ reread:
         int cret;
 
         cetrafs_node_test_stall_before_swap(); /* the same staging point as the claim's */
-        cret = cetrafs_lock_cas(inode, &cctx, &raw);
+        cret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &cctx, &raw);
 
         if (cret < 0)
             pr_warn_ratelimited("lock: ino=%llu could not clear stale foreign lock from node %u: %d\n",
@@ -3935,7 +3936,7 @@ reread:
 
         if (READ_ONCE(cetrafs_open_presence_stall_ms))
             msleep(cetrafs_test_take(cetrafs_open_presence_stall_ms)); /* test-only, one-shot; see the parameter */
-        rret = cetrafs_lock_fail_reader_publish ? -EIO : cetrafs_lock_cas(inode, &rctx, &raw);
+        rret = cetrafs_lock_fail_reader_publish ? -EIO : cetrafs_lock_cas(inode->i_sb, inode->i_ino, &rctx, &raw);
         /* A background move pinned the file between the check above and
          * this swap. The check asks such a pin back and waits
          * (cetrafs_lock_wait_yield()); refusing it here instead was
@@ -3952,7 +3953,7 @@ reread:
                 break;
             }
             rctx.refused_by_mover = false;
-            rret = cetrafs_lock_cas(inode, &rctx, NULL);
+            rret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &rctx, NULL);
         }
 
         if (rret < 0) {
@@ -4325,7 +4326,7 @@ static int cetrafs_lock_publish_and_clear(struct inode *inode, cetrafs_inode_t *
             int dret;
 
             dctx.my_node_id = me;
-            dret = cetrafs_lock_cas(inode, &dctx, raw);
+            dret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &dctx, raw);
             if (dret)
                 pr_warn_ratelimited("lock release: ino=%llu could not mark the defrag pin relocating (%d) -- "
                                     "peers wait for the pass\n",
@@ -4359,7 +4360,7 @@ static int cetrafs_lock_publish_and_clear(struct inode *inode, cetrafs_inode_t *
                 cetrafs_lock_clear_fail_once = false; /* test-only */
                 ret = -EIO;
             } else {
-                ret = cetrafs_lock_cas(inode, &ctx, raw);
+                ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &ctx, raw);
             }
             if (ret == -ESTALE)
                 return 0; /* the number was reused: our lock went with the old file */
@@ -4827,7 +4828,7 @@ static int cetrafs_lock_clear_raw(struct super_block *sb, u64 ino, u64 generatio
 
     if (ret)
         return ret;
-    ret = cetrafs_cas_record_seeded(sb, cetrafs_inode_lba(sb, ino), NULL, 0, cetrafs_lock_cas_mutate, &ctx);
+    ret = cetrafs_lock_cas(sb, ino, &ctx, NULL);
     return ret < 0 ? ret : 0;
 }
 
@@ -6016,7 +6017,7 @@ static int cetrafs_lock_clear_on_disk(struct inode *inode)
         ret = cetrafs_read_raw_inode(sb, inode->i_ino, &raw);
     if (!ret) {
         ctx.generation = cetrafs_inode_get_generation(inode);
-        ret = cetrafs_lock_cas(inode, &ctx, &raw);
+        ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &ctx, &raw);
     }
     if (ret < 0)
         pr_err("lock clear: ino=%llu failed: %d\n", (unsigned long long) inode->i_ino, ret);
@@ -6080,7 +6081,7 @@ static int cetrafs_lock_presence_get(struct inode *inode)
             .reader_op = CETRAFS_READER_SET,
         };
 
-        ret = cetrafs_lock_cas(inode, &rctx, &raw);
+        ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &rctx, &raw);
         if (ret > 0)
             ret = 0; /* bit already set -- nothing to do, not a failure */
     }
@@ -6122,7 +6123,7 @@ static int cetrafs_lock_suspend_mark(struct inode *inode, bool set)
             .reader_op = set ? CETRAFS_SUSPEND_SET : CETRAFS_SUSPEND_CLEAR,
         };
 
-        ret = cetrafs_lock_cas(inode, &rctx, &raw);
+        ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &rctx, &raw);
         if (ret > 0)
             ret = 0; /* already so */
     }
@@ -6148,7 +6149,7 @@ static int cetrafs_lock_writer_mark(struct inode *inode, bool set)
             .reader_op = set ? CETRAFS_WRITER_SET : CETRAFS_WRITER_CLEAR,
         };
 
-        ret = cetrafs_lock_cas(inode, &rctx, &raw);
+        ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &rctx, &raw);
         if (ret > 0)
             ret = 0; /* already so */
     }
@@ -6201,8 +6202,7 @@ void cetrafs_lock_retry_presence(struct super_block *sb)
                 cetrafs_sb_presence_defer(sb, pend[i].ino, pend[i].generation);
                 continue;
             }
-            ret = cetrafs_cas_record_seeded(sb, cetrafs_inode_lba(sb, pend[i].ino), NULL, 0, cetrafs_lock_cas_mutate,
-                                            &rctx);
+            ret = cetrafs_lock_cas(sb, pend[i].ino, &rctx, NULL);
             if (ret < 0 && ret != -ESTALE)
                 cetrafs_sb_presence_defer(sb, pend[i].ino, pend[i].generation);
             continue;
@@ -7269,7 +7269,7 @@ static int cetrafs_lock_resume(struct inode *inode)
                 goto out;
             }
         }
-        ret = cetrafs_lock_cas(inode, &ctx, &raw);
+        ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &ctx, &raw);
         if (ret < 0)
             goto out; /* -ETXTBSY: lost the race to a peer */
         ret = 0;
@@ -7419,7 +7419,7 @@ static void cetrafs_lock_give_back(struct inode *inode, int (*give)(struct inode
 
 static int cetrafs_give_back_cas(struct inode *inode, void *arg)
 {
-    return cetrafs_lock_cas(inode, arg, NULL);
+    return cetrafs_lock_cas(inode->i_sb, inode->i_ino, arg, NULL);
 }
 
 /* TEST ONLY: flock claims without first asking whether a peer has the
@@ -7515,7 +7515,7 @@ static int cetrafs_lock_explicit_acquire(struct inode *inode, struct file *file)
             .claim = true,
         };
 
-        ret = cetrafs_lock_cas(inode, &ctx, &raw);
+        ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &ctx, &raw);
         if (ret == -ETXTBSY) {
             /*
              * Held. If its holder is DEAD, nothing will ever release it:
@@ -7540,7 +7540,7 @@ static int cetrafs_lock_explicit_acquire(struct inode *inode, struct file *file)
                 ret = ci->explicit_lock_file == file ? 0 : -EBUSY;
                 goto out;
             }
-            ret = cetrafs_lock_cas(inode, &ctx, &raw);
+            ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &ctx, &raw);
         }
         if (ret)
             goto out;
@@ -7991,7 +7991,7 @@ int cetrafs_lock_defrag_begin(struct inode *inode)
             .relocating = true,
         };
 
-        ret = cetrafs_lock_cas(inode, &ctx, &raw);
+        ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &ctx, &raw);
         if (ret) {
             ret = (ret == -ETXTBSY) ? -EBUSY : ret;
             goto out;
