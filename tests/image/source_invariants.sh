@@ -3640,6 +3640,46 @@ LE_N="$(printf '%s\n' "$LE_PLANT" | grep -c 'planted.c:[0-9]*: ' || true)"
     fail "C11: control -- planted tree gave $LE_N finding(s), want 4 (not the converted line): $(echo "$LE_PLANT" | tr '\n' ' ')"
 rm -rf "$LE_P"
 
+# N-269 (audit 2026-11-22): an on-disk __le value handed to a printf-style
+# format unconverted -- right on a little-endian host, byte-swapped on a
+# big-endian one, and a variadic argument gives sparse nothing to check.
+# tests/image/le_printf_scan.py resolves each argument after a format
+# literal (casts stripped, each arm of a conditional) against its
+# declaration and include/cetrafs.h. userspace/ must come back clean; a
+# planted file with six raw shapes and one converted line must give
+# exactly the six.
+log "checking no __le value reaches a userspace printf format unconverted (N-269)"
+LEP_SCAN="$ROOT/tests/image/le_printf_scan.py"
+LEP_REAL="$(python3 "$LEP_SCAN" "$ROOT" userspace 2>&1 || true)"
+[ -z "$LEP_REAL" ] && pass "N-269: every __le value a userspace format prints is converted" ||
+    fail "N-269: raw __le printed: $(echo "$LEP_REAL" | head -3 | tr '\n' ' ')"
+LEP_P="$(ct_tmp lep-plant)"
+rm -f "$LEP_P"
+mkdir -p "$LEP_P/include" "$LEP_P/userspace"
+cp "$ROOT/include/cetrafs.h" "$LEP_P/include/cetrafs.h"
+cat >"$LEP_P/userspace/planted.c" <<'PLANT'
+static void planted(const cetrafs_superblock_t *sb, cetrafs_inode_t *raw, cetrafs_dirent_t *de, int e)
+{
+    cetrafs_block_group_t bg;
+    __le32 v = 0;
+    uint32_t host = 1;
+
+    printf("%u\n", sb->magic);
+    fprintf(stderr, "%llu %u\n", (unsigned long long) bg.free_gen, raw->eh.eh_depth);
+    snprintf(buf, sizeof(buf), "%llu", (unsigned long long) de[e].inode);
+    die_dev("%u", v);
+    printf("%u %s\n", e ? sb->magic : 0, e ? "a:b" : "c");
+    printf("%u %u %llu %u\n", cetrafs_le32(sb->magic), host, (unsigned long long) cetrafs_le64(bg.free_gen),
+           cetrafs_le16(raw->eh.eh_depth));
+}
+PLANT
+LEP_PLANT="$(python3 "$LEP_SCAN" "$LEP_P" userspace 2>&1 || true)"
+LEP_N="$(printf '%s\n' "$LEP_PLANT" | grep -c 'planted.c:[0-9]*: ' || true)"
+[ "$LEP_N" = 6 ] && ! grep -qE 'planted.c:1[23]:' <<<"$LEP_PLANT" &&
+    pass "N-269: control -- the six planted raw arguments are found, the converted line is not" ||
+    fail "N-269: control -- planted tree gave $LEP_N finding(s), want 6: $(echo "$LEP_PLANT" | tr '\n' ' ')"
+rm -rf "$LEP_P"
+
 # journal_info: current->journal_info is shared with every filesystem on
 # the host, and jbd2 takes a non-NULL value for its own transaction
 # handle. A cetrafs scope parked there is dereferenced as an ext4 handle

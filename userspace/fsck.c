@@ -4320,6 +4320,20 @@ int main(int argc, char **argv)
                     cetrafs_le32(sb.inode_first_count), cetrafs_le32(sb.inodes_count));
             return 1;
         }
+        /* Every inode takes a table block of its own, so the
+         * volume cannot hold more inodes than it has blocks. About twenty
+         * per-inode arrays are sized by this count before the segment
+         * chain that has to account for it is walked -- and the chain
+         * checks each segment against the volume, not against the others
+         * -- so a crafted count up to 2^32 had fsck allocate hundreds of
+         * gigabytes and die out of memory instead of naming the fault
+         * (audit 2026-11-22 N-269). */
+        if (cetrafs_le32(sb.inodes_count) > total_blocks) {
+            fprintf(stderr, "ERR: inodes_count %u, but the volume holds %" PRIu64 " blocks and every inode takes "
+                            "one -- not a layout any build writes; it will not mount\n",
+                    cetrafs_le32(sb.inodes_count), total_blocks);
+            return 1;
+        }
         if (!inodes || inodes >= UINT32_MAX || inodes > cetrafs_le64(sb.inode_table_blocks)) {
             fprintf(stderr, "ERR: the first %" PRIu64 " inodes do not fit their table (%" PRIu64
                             " blocks, one record each) -- it will not mount\n",
@@ -4970,7 +4984,7 @@ int main(int argc, char **argv)
         cetrafs_bg_header_t bh;
         memcpy(&bh, hblk, sizeof(bh));
         if (cetrafs_le32(bh.bg_id) != (uint32_t) b) {
-            fprintf(stderr, "ERR: BG%zu header id %u != %zu\n", (size_t) b, bh.bg_id, (size_t) b);
+            fprintf(stderr, "ERR: BG%zu header id %u != %zu\n", (size_t) b, cetrafs_le32(bh.bg_id), (size_t) b);
             return 1;
         }
         uint32_t bh_crc = crc32c_struct(&bh, sizeof(bh), offsetof(cetrafs_bg_header_t, checksum), sizeof(bh.checksum));
@@ -5748,7 +5762,7 @@ int main(int argc, char **argv)
 
         if (cetrafs_le32(tail->magic) != CETRAFS_DIRENT_TAIL_MAGIC || cetrafs_le32(tail->crc) != want) {
             fprintf(stderr, "ERR: root dirent block tail checksum invalid (magic=0x%08X crc=0x%08X want 0x%08X)\n",
-                    tail->magic, tail->crc, want);
+                    cetrafs_le32(tail->magic), cetrafs_le32(tail->crc), want);
             early_problems++;
             /*
              * Root gets the same rebuild as any other directory, and
@@ -6062,7 +6076,8 @@ int main(int argc, char **argv)
                                  "cannot be distinguished from leaked ones");
                 }
                 if (cetrafs_le16(in.eh.eh_magic) != 0) {
-                    fprintf(stderr, "%s: inode %" PRIu64 " has a bad extent header magic 0x%X\n", FSCK_SEV, ino, in.eh.eh_magic);
+                    fprintf(stderr, "%s: inode %" PRIu64 " has a bad extent header magic 0x%X\n", FSCK_SEV, ino,
+                            cetrafs_le16(in.eh.eh_magic));
                     problems += !fsck_dead_walk;
                     repair_block(
                         "an inode's extent header is not valid, so the blocks it owns cannot be "
