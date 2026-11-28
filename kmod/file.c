@@ -7364,6 +7364,7 @@ relookup:
                  * directory has no preallocated extents to convert. */
                 if (!S_ISDIR(inode->i_mode) && !READ_ONCE(cetrafs_convert_loop_drop_progress)) {
                     cetrafs_inode_fd_stage(inode, &raw);
+                    inode->i_blocks = cetrafs_le64(raw.blocks);
                     mark_inode_dirty(inode);
                 }
                 if (unlikely(cetrafs_test_take(cetrafs_convert_loop_fail_once))) {
@@ -7404,6 +7405,10 @@ relookup:
                 return ret;
         } else {
             cetrafs_inode_fd_stage(inode, &raw);
+            /* A split that spilled grew the tree by a leaf (raw.blocks):
+             * the count the publish merges from is the in-core one, and
+             * leaving it behind published the record a leaf short. */
+            inode->i_blocks = cetrafs_le64(raw.blocks);
             mark_inode_dirty(inode);
             /* The new record -- a root the move may have grown -- is now
              * what a lookup reads: the move is over. */
