@@ -1976,22 +1976,6 @@ static int cetrafs_read_bg_geom(struct super_block *sb, u32 bg_id, struct cetraf
 }
 
 /*
- * Drop any cached copy of BG #bg_id's descriptor and bitmap blocks --
- * called by zonegroup.c right after a Zone Group is freshly claimed or
- * reclaimed, never on the routine "already ours,
- * re-attaching" path. A node's view of a BG it does *not* currently own
- * can go stale in an ordinary, non-edge-case way: procfs's "info" dump
- * reads every BG's descriptor regardless of ownership,
- * which alone is enough to populate this node's cache with another
- * node's BG the first time anyone cat's /proc/fs/cetrafs/<dev>/info. Once
- * this node actually claims that BG's owning ZG, it must see what the
- * previous owner really left (free_data_blocks, every bit of the data
- * bitmap), not whatever happened to be cached from that earlier read.
- * Lazy, like cetrafs_invalidate_block() itself -- no I/O here, just
- * forces the next real cetrafs_read_bg_geom()/cetrafs_bitmap_*() call on
- * this BG to go back to the device.
- */
-/*
  * Counters behind procfs's bg_desc_kept / bg_desc_refreshed -- the only
  * way from userspace to see that the whole-volume descriptor sweeps
  * below are leaving this node's OWN hot descriptors alone. Module-wide
@@ -2070,6 +2054,21 @@ cetrafs_test_param(bg_invalidate_fail_ignored, cetrafs_bg_invalidate_fail_ignore
 MODULE_PARM_DESC(bg_invalidate_fail_ignored, "TEST ONLY: a failed Block Group cache drop is ignored");
 
 /*
+ * Drop any cached copy of BG #bg_id's descriptor and bitmap blocks --
+ * called by zonegroup.c right after a Zone Group is freshly claimed or
+ * reclaimed, never on the routine "already ours,
+ * re-attaching" path. A node's view of a BG it does *not* currently own
+ * can go stale in an ordinary, non-edge-case way: procfs's "info" dump
+ * reads every BG's descriptor regardless of ownership,
+ * which alone is enough to populate this node's cache with another
+ * node's BG the first time anyone cat's /proc/fs/cetrafs/<dev>/info. Once
+ * this node actually claims that BG's owning ZG, it must see what the
+ * previous owner really left (free_data_blocks, every bit of the data
+ * bitmap), not whatever happened to be cached from that earlier read.
+ * Lazy, like cetrafs_invalidate_block() itself -- no I/O here, just
+ * forces the next real cetrafs_read_bg_geom()/cetrafs_bitmap_*() call on
+ * this BG to go back to the device.
+ *
  * Returns nonzero when the bitmap blocks could NOT be dropped (their
  * place is in the descriptor, and it did not read): the cached bitmap
  * may then be an earlier look, which reads a peer's allocations as
@@ -2903,16 +2902,6 @@ int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferr
     return cetrafs_alloc_data_block(sb, bg_id, out_lba);
 }
 
-/*
- * Allocate 'count' CONTIGUOUS data blocks from BG #bg_id, or -ENOSPC if
- * no free run that long exists there. The defrag target allocator
- *: all-or-nothing by design -- a partial run would just
- * recreate the fragmentation being healed. Scans for the run under the
- * node-local alloc mutex and sets every bit before releasing it, so a
- * concurrent local allocation can't bite a hole in the middle of the
- * claimed run. Left dirty like every own-BG bitmap write (this node is
- * the BG's only writer; durability comes at the caller's own boundary).
- */
 /* TEST ONLY: a run claim looks the bitmap block up per bit, as before --
  * the control of tests/kernel/run_claim_bmap_lookups.sh. */
 static bool cetrafs_run_claim_per_bit;
@@ -3001,6 +2990,16 @@ u32 cetrafs_alloc_run_after(struct super_block *sb, u32 bg_id, u64 start_lba, u3
     return got;
 }
 
+/*
+ * Allocate 'count' CONTIGUOUS data blocks from BG #bg_id, or -ENOSPC if
+ * no free run that long exists there. The defrag target allocator
+ *: all-or-nothing by design -- a partial run would just
+ * recreate the fragmentation being healed. Scans for the run under the
+ * node-local alloc mutex and sets every bit before releasing it, so a
+ * concurrent local allocation can't bite a hole in the middle of the
+ * claimed run. Left dirty like every own-BG bitmap write (this node is
+ * the BG's only writer; durability comes at the caller's own boundary).
+ */
 int cetrafs_alloc_data_run(struct super_block *sb, u32 bg_id, u64 count, u64 *out_lba)
 {
     return cetrafs_alloc_data_run_resv(sb, bg_id, count, out_lba, NULL);
@@ -3534,22 +3533,6 @@ int cetrafs_data_block_is_allocated(struct super_block *sb, u64 lba, bool *out_s
 }
 
 /*
- * Make this node's allocation bits durable.
- *
- * Called at every durability boundary BEFORE the write that publishes a
- * reference to the newly allocated blocks -- the close-time record
- * stamp, fsync, sync_fs. Without it the reference reaches the device
- * while the allocation does not, and a node that dies in between leaves
- * blocks referenced by an inode but reading FREE to everyone, including
- * the allocator that hands them out next (see cetrafs_bg_chunk's
- * bmap_alloc_dirty for the full account).
- *
- * Costs one bitmap write per BG allocated from since the last boundary,
- * NOT one per block: the per-block synchronous bitmap write is exactly
- * the cost PERFORMANCE.md forbids, and this is why the allocator can go
- * on leaving its bits dirty in cache.
- */
-/*
  * Test-only: fail every bitmap-block sync at the durability boundary
  * with -EIO, without writing, as a device write error would. The block
  * stays dirty, which is the state a failed write must leave it in for a
@@ -3612,6 +3595,21 @@ MODULE_PARM_DESC(alloc_flush_unserialised, "TEST ONLY: concurrent bitmap flushes
 static int __cetrafs_alloc_flush_bitmaps(struct super_block *sb);
 
 /*
+ * Make this node's allocation bits durable.
+ *
+ * Called at every durability boundary BEFORE the write that publishes a
+ * reference to the newly allocated blocks -- the close-time record
+ * stamp, fsync, sync_fs. Without it the reference reaches the device
+ * while the allocation does not, and a node that dies in between leaves
+ * blocks referenced by an inode but reading FREE to everyone, including
+ * the allocator that hands them out next (see cetrafs_bg_chunk's
+ * bmap_alloc_dirty for the full account).
+ *
+ * Costs one bitmap write per BG allocated from since the last boundary,
+ * NOT one per block: the per-block synchronous bitmap write is exactly
+ * the cost PERFORMANCE.md forbids, and this is why the allocator can go
+ * on leaving its bits dirty in cache.
+ *
  * One flush at a time (audit 2026-11-14 A1). The flush takes each
  * group's mark BEFORE it writes the group's bitmap blocks, so a second
  * flusher arriving while the first one's write is out finds the mark
@@ -3859,13 +3857,6 @@ out:
     return ret;
 }
 
-/*
- * cetrafs_alloc_flush_bitmaps(), but nearly free when there is nothing to
- * flush -- for the extent-tree edit gate in file.c, which runs once per
- * mapped block (cetrafs_tree_append()). With speculative runs the bits
- * of a whole run are set at once, so the sync it does costs one bitmap
- * write per run, not per block.
- */
 /* Gate calls that found something to flush: the same workload must enter
  * as often with the dirty count as with the chunk walk it replaced
  * (tests/kernel/bmap_gate_cost.sh). */
@@ -3875,6 +3866,13 @@ u64 cetrafs_bmap_gate_entry_count(void)
     return (u64) atomic64_read(&cetrafs_bmap_gate_entries);
 }
 
+/*
+ * cetrafs_alloc_flush_bitmaps(), but nearly free when there is nothing to
+ * flush -- for the extent-tree edit gate in file.c, which runs once per
+ * mapped block (cetrafs_tree_append()). With speculative runs the bits
+ * of a whole run are set at once, so the sync it does costs one bitmap
+ * write per run, not per block.
+ */
 int cetrafs_alloc_flush_bitmaps_if_dirty(struct super_block *sb)
 {
     /* No mark is not enough: a flush in flight has taken marks whose
@@ -5309,18 +5307,6 @@ static int __cetrafs_reconcile_locked(struct super_block *sb, u32 bg_id, s64 *ou
     return 0;
 }
 
-/*
- * One descriptor read answering both questions the mount-time scan
- * asks: how much capacity this Block Group has, and which Zone Group
- * owns it.
- *
- * The owner is what makes per-Block-Group ownership possible
- * (docs/internal/BG-OWNERSHIP-DESIGN.md). Recording it once at mount is
- * what keeps the answer free afterwards: "do I own this Block Group"
- * becomes a bit test, with no device read on a path that runs tens of
- * thousands of times a second. Combined with the capacity read rather
- * than added beside it, so mount still makes exactly one pass.
- */
 /* TEST ONLY: a claim leaves free_gen alone, as before audit 2026-11-14
  * A8 -- the control of tests/kernel/bg_claim_free_gen.sh. */
 static bool cetrafs_bg_claim_keeps_free_gen;
@@ -5413,23 +5399,6 @@ static int cetrafs_bg_claim_mutate(void *image, unsigned int len, void *priv)
     return 0;
 }
 
-/*
- * Find a Block Group nobody owns and claim it into one of this node's
- * Zone Groups.
- *
- * Called only when every Block Group this node already owns is full,
- * so the scan over the Block Group table is paid once per exhaustion,
- * not per block -- the same budget rule that keeps
- * cetrafs_alloc_pick_bg()'s own scan rare (PERFORMANCE.md rule 1).
- *
- * The claim is ONE compare-and-swap on the Block Group's own record,
- * the same primitive used for a Zone Group claim, an inode, or a file
- * lock -- the record's live fields end at byte 68 and its checksum sits
- * at 52, so the whole thing is inside one 512-byte sector. Two nodes
- * reaching for the same free Block Group resolve to exactly one
- * winner; the loser gets -EAGAIN from the mutate and tries the next
- * one.
- */
 /*
  * TEST-ONLY. Claim with a blind write instead of a compare-and-swap.
  *
@@ -6495,6 +6464,23 @@ static int __cetrafs_bg_claim_one(struct super_block *sb, u32 zg_id, u32 b, bool
     return 0;
 }
 
+/*
+ * Find a Block Group nobody owns and claim it into one of this node's
+ * Zone Groups.
+ *
+ * Called only when every Block Group this node already owns is full,
+ * so the scan over the Block Group table is paid once per exhaustion,
+ * not per block -- the same budget rule that keeps
+ * cetrafs_alloc_pick_bg()'s own scan rare (PERFORMANCE.md rule 1).
+ *
+ * The claim is ONE compare-and-swap on the Block Group's own record,
+ * the same primitive used for a Zone Group claim, an inode, or a file
+ * lock -- the record's live fields end at byte 80 (offsetof pad) and its
+ * checksum sits at 48, so the whole thing is inside one 512-byte sector. Two nodes
+ * reaching for the same free Block Group resolve to exactly one
+ * winner; the loser gets -EAGAIN from the mutate and tries the next
+ * one.
+ */
 int cetrafs_bg_claim_free(struct super_block *sb, u32 zg_id, u32 *out_bg_id)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
