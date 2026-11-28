@@ -2408,9 +2408,10 @@ MODULE_PARM_DESC(bg_flush_stall_ms, "TEST ONLY: one BG free-count flush pauses b
  * compare-and-swap guarded by the ownership epoch the delta was accrued
  * under (fs.c tracks it per BG; the covering ZG's claim paths seed it).
  * Called from cetrafs_flush_dirty_free_counts(). Returns 0 whether the
- * delta applied or was (loudly) dropped as stale -- both consume it --
- * and a negative errno only for real I/O trouble, where the caller
- * re-accrues the delta rather than losing it.
+ * delta applied or was (loudly) dropped -- stale, or one the descriptor
+ * cannot take -- both consume it; and a negative errno only for real
+ * trouble (the descriptor unreadable, the swap failing), where this puts
+ * the delta back and marks it for the next flush rather than losing it.
  */
 int cetrafs_bg_apply_free_delta(struct super_block *sb, u32 bg_id)
 {
@@ -5475,26 +5476,6 @@ static int cetrafs_bg_release_mutate(void *image, unsigned int len, void *priv)
 }
 
 /*
- * Hand back every Block Group of zg_id that has gone completely empty,
- * keeping any that still holds data.
- *
- * This is the hoarding fix. cetrafs_zg_release_surplus() gives back a
- * Zone Group only when ALL of it is empty, so a node with two used
- * Block Groups out of a hundred gives back nothing and its peers see a
- * full volume. Same rule -- only what is provably empty -- one level
- * down.
- *
- * The node keeps the Zone Group and keeps allocating from it, so the
- * window this opens is its OWN allocator taking a block between the
- * emptiness check and the swap. That is same-node, and it is closed by
- * clearing the Block Group from owned_bgs BEFORE looking. The allocator
- * CHOOSES from owned_bgs outside alloc_mutex, so clearing the bit alone
- * did not stop an allocation that had already chosen this group; what
- * does is that every allocator re-tests the bit under alloc_mutex, the
- * mutex the drain clears it under (cetrafs_alloc_bg_gone()). If the
- * release then fails, the bit goes back.
- */
-/*
  * TEST-ONLY. Hand a Block Group back without confirming it is empty.
  *
  * The negative control for the one rule this whole path rests on. With
@@ -5609,13 +5590,6 @@ static bool cetrafs_bg_release_off;
 cetrafs_test_param(bg_release_off, cetrafs_bg_release_off, bool, 0644);
 MODULE_PARM_DESC(bg_release_off, "test-only: never hand back individual Block Groups");
 
-/*
- * Test-only: hold a release after the Block Group reads FREE (on the
- * device and in-core) and before it returns -- the window a claimant's
- * pool debit lands in (bg_release_pool_order.sh). bg_release_credit_late
- * restores the old order, counters moved only after that window, as the
- * suite's control.
- */
 /* TEST ONLY: the next Block Group release frees one already-free block
  * of the group after its bitmap is synced and before its CAS -- the
  * duplicate free audit 2026-11-14 A-3 is about, at the one moment it
@@ -5624,6 +5598,13 @@ static bool cetrafs_release_noop_free;
 cetrafs_test_param(release_noop_free, cetrafs_release_noop_free, bool, 0644);
 MODULE_PARM_DESC(release_noop_free, "TEST ONLY: the next Block Group release frees an already-free block before its CAS");
 
+/*
+ * Test-only: hold a release after the Block Group reads FREE (on the
+ * device and in-core) and before it returns -- the window a claimant's
+ * pool debit lands in (bg_release_pool_order.sh). bg_release_credit_late
+ * restores the old order, counters moved only after that window, as the
+ * suite's control.
+ */
 static unsigned int cetrafs_bg_release_stall_ms;
 cetrafs_test_param(bg_release_stall_ms, cetrafs_bg_release_stall_ms, uint, 0644);
 MODULE_PARM_DESC(bg_release_stall_ms, "test-only: stall a Block Group release after it reads FREE");
@@ -5959,6 +5940,28 @@ u64 cetrafs_release_visit_count(void)
     return (u64) atomic64_read(&cetrafs_release_visits);
 }
 
+/*
+ * Hand back every Block Group of zg_id that has gone completely empty,
+ * keeping any that still holds data.
+ *
+ * This is the hoarding fix. cetrafs_zg_release_surplus() gives back a
+ * Zone Group only when ALL of it is empty, so a node with two used
+ * Block Groups out of a hundred gives back nothing and its peers see a
+ * full volume. Same rule -- only what is provably empty -- one level
+ * down.
+ *
+ * The node keeps the Zone Group and keeps allocating from it, so the
+ * window this opens is its OWN allocator taking a block between the
+ * emptiness check and the swap. That is same-node, and it is closed by
+ * clearing the Block Group from owned_bgs BEFORE looking. The allocator
+ * CHOOSES from owned_bgs outside alloc_mutex, so clearing the bit alone
+ * did not stop an allocation that had already chosen this group; what
+ * does is that every allocator re-tests the bit under alloc_mutex, the
+ * mutex the drain clears it under (cetrafs_alloc_bg_gone()); and the
+ * drain's mark keeps every deriver of owned_bgs from setting it again
+ * meanwhile (cetrafs_sb_drain_bg()). If the release then fails, the bit
+ * goes back.
+ */
 int cetrafs_bg_release_empty(struct super_block *sb, u32 zg_id, bool keep_empty, u32 *out_released,
                              u32 *out_deferred, unsigned long *pass_started)
 {

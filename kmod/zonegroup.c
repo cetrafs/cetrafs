@@ -2426,8 +2426,10 @@ MODULE_PARM_DESC(zg_release_hold, "TEST ONLY: skip the surplus release pass");
  * surplus and because it sidesteps the question of "is releasing a ZG
  * with live data in it actually safe" entirely.
  *
- * Called from heartbeat.c's tick, right after cetrafs_zg_claim_
- * unowned() -- same cadence as the claim side. Unlike the claim side's
+ * Called from heartbeat.c's tick, after the claim pass
+ * (cetrafs_zg_claim_unowned()) and the pending-free drain, so a Zone
+ * Group those frees just emptied can go back on the same tick -- same
+ * cadence as the claim side. Unlike the claim side's
  * "at most one new ZG per call" (claiming speculatively was the actual
  * bug cetrafs_zg_claim_unowned()'s own design-correction fixed --
  * starving other nodes of scarce shared capacity), this may release

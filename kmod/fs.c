@@ -8292,30 +8292,22 @@ bool cetrafs_sb_zg_owned_cached(struct super_block *sb, u32 zg_id)
  * seeding cured in zonegroup.c's cetrafs_zg_try_claim_one().
  */
 /*
- * Record that a Block Group has changed owner, in core.
+ * Take a Block Group out of this node's allocator reach for a release
+ * (and cetrafs_sb_undrain_bg() puts it back).
  *
- * Called after a claim's compare-and-swap has STUCK, so the on-disk
- * record already says this -- and the in-core map must follow or the
- * allocator will not look at the Block Group it just won. Updating
- * owned_bgs is what makes it allocatable; nothing else consults it.
- */
-/*
- * Take a Block Group out of this node's allocator reach, and put it
- * back.
+ * The allocator picks from owned_bgs, so clearing the bit -- BEFORE the
+ * release checks the group is empty -- is what keeps this node from
+ * allocating into something it is halfway through giving away. Two
+ * things make the clear stick: the allocator chooses outside alloc_mutex
+ * and re-tests the bit under it (cetrafs_alloc_bg_gone()), the mutex the
+ * clear is made under; and the drained mark set with it keeps every
+ * deriver of owned_bgs from setting the bit again until an undrain, an
+ * owner change or the Zone Group's release ends the drain.
  *
- * The allocator picks exclusively from owned_bgs, so clearing the bit
- * is all it takes -- and doing it BEFORE checking the Block Group is
- * empty is what closes the only window the per-Block-Group release
- * opens: this node allocating into something it is halfway through
- * giving away. Under alloc_mutex, which is what serialises this node's
- * own bitmap read-modify-writes, so a concurrent allocation either
- * sees the bit or does not and never straddles it.
+ * Nothing persists: a node that dies while draining still owns the
+ * Block Group on disk, which is the safe direction.
  *
- * Nothing persists: a node that dies while draining simply still owns
- * the Block Group on disk, which is the safe direction.
- */
-/*
- * Take a Block Group out of the allocator's reach for a release. Refused
+ * Refused
  * (false) while a FITRIM claim lies inside it: the claim's give-back
  * finds a drained group "gone" and leaves its run allocated, so a
  * release that drained, looked, saw the claim and undrained leaked a
@@ -8397,9 +8389,10 @@ void cetrafs_sb_undrain_bg(struct super_block *sb, u32 bg_id)
     u32 i;
 
     /* A discard of unknown outcome may still land on it: it stays out of
-     * reach whoever asks, until a known-outcome discard clears the mark
-     * (cetrafs_bg_release_empty()). This is the one place a drained
-     * group comes back, so the one place to refuse. */
+     * reach whoever asks, until a discard of known outcome lets its
+     * release clear the mark (cetrafs_bg_release_one()). Every other
+     * setter of owned_bgs leaves a drained group out, so this is the one
+     * place a drained group comes back, and the one place to refuse. */
     if (cetrafs_sb_bg_discard_pending(sb, bg_id) && !READ_ONCE(cetrafs_discard_pending_ignore))
         return;
     c = cetrafs_bgc(sbi, bg_id, &i);
@@ -8426,6 +8419,15 @@ static bool cetrafs_bg_owner_unlocked;
 cetrafs_test_param(bg_owner_unlocked, cetrafs_bg_owner_unlocked, bool, 0644);
 MODULE_PARM_DESC(bg_owner_unlocked, "TEST ONLY: set a Block Group's owner without owned_lock");
 
+/*
+ * Record a Block Group's owner in core, after the descriptor already says
+ * so: a claim whose compare-and-swap landed, a release's swap to FREE, a
+ * Zone Group release, and the owner-map refresh. Its owned_bgs bit
+ * follows -- set only for a group of a Zone Group this node owns that is
+ * neither drained nor kept for an outstanding discard. owned_bgs is what
+ * the allocator picks from and re-tests, and what the release and the
+ * scrub take their targets from (cetrafs_sb_bg_is_ours()).
+ */
 void cetrafs_sb_set_bg_owner(struct super_block *sb, u32 bg_id, u32 zg_id)
 {
     struct cetrafs_sb_info *sbi = sb ? sb->s_fs_info : NULL;
@@ -9093,8 +9095,9 @@ int cetrafs_sb_bg_flush_lock(struct super_block *sb, u32 bg_id)
     return 0;
 }
 
-/* Give the flush right back without having begun (the descriptor could
- * not be read). */
+/* Give the flush right back. Called directly when no flight was begun
+ * (the descriptor could not be read), and by cetrafs_sb_bg_flight_begin()
+ * when there was nothing to take and cetrafs_sb_bg_flight_end(). */
 void cetrafs_sb_bg_flush_unlock(struct super_block *sb, u32 bg_id)
 {
     struct cetrafs_bg_chunk *c;
