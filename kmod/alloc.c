@@ -4458,33 +4458,6 @@ static bool cetrafs_pf_ignore_stamp;
 cetrafs_test_param(pf_ignore_stamp, cetrafs_pf_ignore_stamp, bool, 0644);
 MODULE_PARM_DESC(pf_ignore_stamp, "TEST ONLY: the pending-free drain does not check an entry's free_gen stamp");
 
-/*
- * Apply one pending-free queue entry to this node's OWN bitmaps -- the
- * drain-side half of the delegation above, called by zonegroup.c for a
- * ZG this node owns. Idempotent by construction: each block's bit is
- * tested first and only a genuinely-set bit is cleared and counted, so
- * a crash between applying and consuming the queue entry just means the
- * next drain re-applies it as a no-op instead of double-incrementing
- * the free counters. expect_zg guards against a corrupted/garbage queue
- * entry naming a block outside the queue's own ZG.
- */
-/*
- * stamp: the entry's free_gen. The entry is applied only while it equals
- * the group's, compared under alloc_mutex together with the bit clears:
- * the scrub raises free_gen (cetrafs_bg_bump_free_gen()) before it frees
- * anything here, and its frees take this same mutex after, so an apply
- * either runs wholly before the scrub's first free -- its blocks were
- * still the leak the copy names, and the scrub's own free then finds the
- * bit clear, or allocated again (its alloc_seq guard) -- or sees the new
- * value and drops the entry. Returns 1 for a dropped entry: its blocks
- * stay set, a leak the next scrub cycle reclaims.
- *
- * The cached descriptor is the authoritative one here: free_gen is
- * written only by this group's owner (and by fsck -r, with no node
- * mounted), and every way a group becomes ours swaps its descriptor
- * fresh -- the claim from the pool, the Zone Group claim's recount, the
- * mount's walk.
- */
 /* TEST ONLY: apply a pending free in one hold of alloc_mutex, as before
  * audit 2026-11-14 P1 -- the control of tests/kernel/pf_apply_lock_chunks.sh. */
 static bool cetrafs_pf_apply_one_hold;
@@ -4567,6 +4540,32 @@ static bool cetrafs_pf_apply_uncounted;
 cetrafs_test_param(pf_apply_uncounted, cetrafs_pf_apply_uncounted, bool, 0644);
 MODULE_PARM_DESC(pf_apply_uncounted, "TEST ONLY: pending-free applies count neither bad entries nor already-free bits");
 
+/*
+ * Apply one pending-free queue entry to this node's OWN bitmaps -- the
+ * drain-side half of the delegation above, called by zonegroup.c for a
+ * ZG this node owns. Idempotent by construction: each block's bit is
+ * tested first and only a genuinely-set bit is cleared and counted, so
+ * a crash between applying and consuming the queue entry just means the
+ * next drain re-applies it as a no-op instead of double-incrementing
+ * the free counters. expect_zg guards against a corrupted/garbage queue
+ * entry naming a block outside the queue's own ZG.
+ *
+ * stamp: the entry's free_gen. The entry is applied only while it equals
+ * the group's, compared under alloc_mutex together with the bit clears:
+ * the scrub raises free_gen (cetrafs_bg_bump_free_gen()) before it frees
+ * anything here, and its frees take this same mutex after, so an apply
+ * either runs wholly before the scrub's first free -- its blocks were
+ * still the leak the copy names, and the scrub's own free then finds the
+ * bit clear, or allocated again (its alloc_seq guard) -- or sees the new
+ * value and drops the entry. Returns 1 for a dropped entry: its blocks
+ * stay set, a leak the next scrub cycle reclaims.
+ *
+ * The cached descriptor is the authoritative one here: free_gen is
+ * written only by this group's owner (and by fsck -r, with no node
+ * mounted), and every way a group becomes ours swaps its descriptor
+ * fresh -- the claim from the pool, the Zone Group claim's recount, the
+ * mount's walk.
+ */
 int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 expect_zg, u64 stamp)
 {
     struct cetrafs_bg_geom bg;

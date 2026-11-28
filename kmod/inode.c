@@ -1718,15 +1718,6 @@ static void cetrafs_fd_publish_moved(struct super_block *sb, u64 ino, u64 lba, c
     kfree(peer);
 }
 
-/*
- * Publish a record's FILE-domain sector: size, blocks, atime/mtime,
- * flags and the extent root, from 'src' (whose ns half carries the
- * identity the echo is checked against). Last-writer-wins by design --
- * the file domain has one legitimate writer at a time (the opener, or a
- * presence-gated truncate/defrag) -- but it still goes through the CAS
- * so a reuse of the number can never be written over, and so the
- * namespace sector is physically untouched.
- */
 /* TEST ONLY: the cache flush after an fd-sector publish fails once, and
  * its control: the publish then reports success on the stopped mount, as
  * before audit 2026-11-15 BL-79 (tests/kernel/publish_flush_refused.sh). */
@@ -1790,6 +1781,15 @@ enum cetrafs_pub_verdict cetrafs_publish_verdict(struct super_block *sb, u64 ino
     return v;
 }
 
+/*
+ * Publish a record's FILE-domain sector: size, blocks, atime/mtime,
+ * flags and the extent root, from 'src' (whose ns half carries the
+ * identity the echo is checked against). Last-writer-wins by design --
+ * the file domain has one legitimate writer at a time (the opener, or a
+ * presence-gated truncate/defrag) -- but it still goes through the CAS
+ * so a reuse of the number can never be written over, and so the
+ * namespace sector is physically untouched.
+ */
 static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const cetrafs_inode_t *src,
                                        struct inode *self, const u64 *plan_seq, const cetrafs_inode_t *old,
                                        bool *landed, enum cetrafs_pub_verdict *verdict)

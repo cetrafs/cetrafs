@@ -161,9 +161,6 @@ static bool cetrafs_dirent_block_valid(const struct buffer_head *bh)
     return cetrafs_blk_struct_ok_magic(bh, CETRAFS_DIRENT_TAIL_MAGIC);
 }
 
-/* As cetrafs_dirent_bread(), saying why a NULL came back: -EUCLEAN when
- * every attempt read the block and found it damaged, -EIO when the
- * device failed a read. */
 /* TEST ONLY: a dirent block that stays torn under a peer's namespace
  * lock counts as damage, as before audit 2026-11-15 M-16
  * (tests/kernel/dirent_tear_under_peer_lock.sh). */
@@ -297,6 +294,9 @@ static bool cetrafs_dirent_run_is_data(struct super_block *sb, u64 lba, u64 n)
     return READ_ONCE(cetrafs_dirent_read_addr_unchecked) || cetrafs_lba_run_is_data(sb, lba, n);
 }
 
+/* As cetrafs_dirent_bread(), saying why a NULL came back: -EUCLEAN when
+ * every attempt read the block and found it damaged, -EIO when the
+ * device failed a read. */
 static struct buffer_head *__cetrafs_dirent_bread_why(struct super_block *sb, u64 ino, u64 generation, u64 lba,
                                                       int *why)
 {
@@ -4022,12 +4022,6 @@ static int cetrafs_dir_nondot_visit(void *priv, const cetrafs_dirent_t *de, loff
     return 1; /* stop: non-empty, no need to keep scanning */
 }
 
-/*
- * Remove an empty subdirectory: verify it holds nothing but '.'/'..', remove
- * its dirent from 'dir' (which also drops dir's nlink, via
- * cetrafs_dir_remove_entry()), then free its data block(s) and inode bit --
- * directories can't be hardlinked, so this is always a free, unlike unlink().
- */
 /* TEST ONLY: fail rmdir's next read of the victim's record, as a device
  * error would (tests/kernel/rmdir_read_error.sh). */
 static bool cetrafs_rmdir_victim_read_fail;
@@ -4042,6 +4036,12 @@ static int cetrafs_rmdir_read_victim(struct super_block *sb, u64 ino, cetrafs_in
     return cetrafs_read_raw_inode(sb, ino, raw);
 }
 
+/*
+ * Remove an empty subdirectory: verify it holds nothing but '.'/'..', remove
+ * its dirent from 'dir' (which also drops dir's nlink, via
+ * cetrafs_dir_remove_entry()), then free its data block(s) and inode bit --
+ * directories can't be hardlinked, so this is always a free, unlike unlink().
+ */
 static int cetrafs_rmdir_locked(struct inode *dir, struct dentry *dentry)
 {
     u32 read_nlink;

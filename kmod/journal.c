@@ -727,14 +727,6 @@ int cetrafs_journal_sweep_own_claims(struct super_block *sb, u32 my_node_id)
     return 0;
 }
 
-/*
- * Bind this mount's journal to its freshly-registered node id and replay
- * our own previous session's crash leftovers, if any. Called from
- * fill_super() immediately after cetrafs_node_register() succeeds --
- * before ZG claiming, before anything can possibly write. A failed own-
- * replay fails the mount: writing on top of unrecovered state is exactly
- * what the journal exists to prevent.
- */
 /* TEST ONLY: mounts made while set use at most this many of their area's
  * slots, so a suite can fill them; and a journaled write pauses between
  * its entry and its target write, holding its slot. */
@@ -806,6 +798,14 @@ static int cetrafs_journal_retire_leftovers(struct super_block *sb, u64 area_sta
     return 0;
 }
 
+/*
+ * Bind this mount's journal to its freshly-registered node id and replay
+ * our own previous session's crash leftovers, if any. Called from
+ * fill_super() immediately after cetrafs_node_register() succeeds --
+ * before ZG claiming, before anything can possibly write. A failed own-
+ * replay fails the mount: writing on top of unrecovered state is exactly
+ * what the journal exists to prevent.
+ */
 int cetrafs_journal_attach_node(struct super_block *sb, u32 node_id)
 {
     struct cetrafs_journal *j = cetrafs_sb_get_journal(sb);

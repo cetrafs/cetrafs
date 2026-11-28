@@ -1706,6 +1706,13 @@ static int cetrafs_layout_walk_inodes(struct super_block *sb, struct cetrafs_bg_
     return 0;
 }
 
+/* TEST ONLY: the layout walk reads each descriptor on its own, as before
+ * audit 2026-11-14 P4 -- the control of tests/kernel/mount_bg_readahead.sh. */
+static bool cetrafs_mount_bg_ra_off;
+cetrafs_test_param(mount_bg_ra_off, cetrafs_mount_bg_ra_off, bool, 0644);
+MODULE_PARM_DESC(mount_bg_ra_off, "TEST ONLY: the mount reads each Block Group descriptor on its own");
+#define CETRAFS_MOUNT_BG_RA 256
+
 /*
  * Walk the Block Group table chain of l->raw and fill in what the
  * layout needs: every descriptor address, the appended segments, and
@@ -1719,13 +1726,6 @@ static int cetrafs_layout_walk_inodes(struct super_block *sb, struct cetrafs_bg_
  * past every one of them. Reads are forced fresh on a refresh: the
  * blocks are a peer's, written moments ago.
  */
-/* TEST ONLY: the layout walk reads each descriptor on its own, as before
- * audit 2026-11-14 P4 -- the control of tests/kernel/mount_bg_readahead.sh. */
-static bool cetrafs_mount_bg_ra_off;
-cetrafs_test_param(mount_bg_ra_off, cetrafs_mount_bg_ra_off, bool, 0644);
-MODULE_PARM_DESC(mount_bg_ra_off, "TEST ONLY: the mount reads each Block Group descriptor on its own");
-#define CETRAFS_MOUNT_BG_RA 256
-
 static int cetrafs_layout_walk(struct super_block *sb, struct cetrafs_bg_layout *l,
                                const struct cetrafs_bg_layout *prev, struct cetrafs_grow_plan *gp)
 {

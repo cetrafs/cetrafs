@@ -2966,25 +2966,6 @@ const struct address_space_operations cetrafs_aops = {
 
 void cetrafs_tree_free_meta(struct inode *inode, const cetrafs_inode_t *raw);
 
-/*
- * Free the data extents of an ALREADY-FETCHED list, then the tree's
- * own meta blocks.
- *
- * Split from the fetch deliberately. Evict frees the inode NUMBER
- * first -- the bitmap CAS is what arbitrates between two evicts and
- * the scrub, so it has to come first -- and only then the blocks. If
- * the tree turned out to be unreadable at that point, the number was
- * already back in the pool and the blocks stayed allocated, referenced
- * by a record the next file to take the number would overwrite. A
- * permanent, untraceable leak.
- *
- * evict_inode says exactly this about a failed RECORD read, three
- * screens above where it frees: "the only evidence of which blocks
- * leaked disappears the moment some later file reuses the number." The
- * reasoning was right and covered one of the two ways the read can
- * fail. So the list is fetched BEFORE the arbitration now, and a fetch
- * that fails refuses the whole eviction rather than half of it.
- */
 /* TEST ONLY: the whole-map loops do not yield, as before audit
  * 2026-11-22 N-18 (tests/kernel/map_loops_yield.sh). */
 static bool cetrafs_map_yield_off;
@@ -3005,6 +2986,25 @@ u64 cetrafs_map_yield_count(void)
     return (u64) atomic64_read(&cetrafs_map_yields);
 }
 
+/*
+ * Free the data extents of an ALREADY-FETCHED list, then the tree's
+ * own meta blocks.
+ *
+ * Split from the fetch deliberately. Evict frees the inode NUMBER
+ * first -- the bitmap CAS is what arbitrates between two evicts and
+ * the scrub, so it has to come first -- and only then the blocks. If
+ * the tree turned out to be unreadable at that point, the number was
+ * already back in the pool and the blocks stayed allocated, referenced
+ * by a record the next file to take the number would overwrite. A
+ * permanent, untraceable leak.
+ *
+ * evict_inode says exactly this about a failed RECORD read, three
+ * screens above where it frees: "the only evidence of which blocks
+ * leaked disappears the moment some later file reuses the number." The
+ * reasoning was right and covered one of the two ways the read can
+ * fail. So the list is fetched BEFORE the arbitration now, and a fetch
+ * that fails refuses the whole eviction rather than half of it.
+ */
 void cetrafs_free_fetched_extents(struct inode *dir, const cetrafs_inode_t *raw, struct cetrafs_inode_extents *ex)
 {
     struct super_block *sb = dir->i_sb;
@@ -10498,26 +10498,6 @@ int cetrafs_flush_tree_blocks(struct inode *inode, const cetrafs_inode_t *raw, b
     return cetrafs_deferred_flush_inode(inode, mapping_locked);
 }
 
-/*
- * fsync()/fdatasync().
- *
- * Data pages first (file_write_and_wait_range), then the extent-tree
- * blocks that FIND that data, then the inode record -- in that order.
- *
- * Once a file spills past four inline extents its map lives in external
- * leaf (and, deeper, interior) blocks, raw metadata outside the
- * inode's page-cache mapping, and a contiguous append only extends the
- * last extent's length in place without syncing it. So a flush that
- * skipped them could return with the data durable but the map that finds
- * it short -- data present on the device but unreachable and referenced
- * by nothing: a silent truncation plus leaked blocks after a crash. For
- * a datastore of VM images that is the guest's flush barrier being a lie.
- *
- * Order matters: the tree goes down BEFORE the record. A crash between
- * them then leaves a file whose size is short of its extents, which
- * reads correctly; the other order leaves a size that claims data the
- * extents cannot map.
- */
 /* TEST ONLY: fsync_meta's final cache flush is skipped -- the negative
  * control of tests/crash/fsync_volatile.sh. Only that flush, not the
  * ones inside the metadata publishes, so the crash test must show what the
@@ -10671,6 +10651,26 @@ static int cetrafs_fsync_meta(struct inode *inode, int ret, bool locked, bool da
     return ret;
 }
 
+/*
+ * fsync()/fdatasync().
+ *
+ * Data pages first (file_write_and_wait_range), then the extent-tree
+ * blocks that FIND that data, then the inode record -- in that order.
+ *
+ * Once a file spills past four inline extents its map lives in external
+ * leaf (and, deeper, interior) blocks, raw metadata outside the
+ * inode's page-cache mapping, and a contiguous append only extends the
+ * last extent's length in place without syncing it. So a flush that
+ * skipped them could return with the data durable but the map that finds
+ * it short -- data present on the device but unreachable and referenced
+ * by nothing: a silent truncation plus leaked blocks after a crash. For
+ * a datastore of VM images that is the guest's flush barrier being a lie.
+ *
+ * Order matters: the tree goes down BEFORE the record. A crash between
+ * them then leaves a file whose size is short of its extents, which
+ * reads correctly; the other order leaves a size that claims data the
+ * extents cannot map.
+ */
 static int __cetrafs_fsync(struct file *file, loff_t start, loff_t end, bool locked, bool datasync)
 {
     int ret = file_write_and_wait_range(file, start, end);

@@ -6428,25 +6428,6 @@ static int cetrafs_own_claims_mutate(void *image, unsigned int len, void *priv)
     return 0;
 }
 
-/*
- * A mount that re-attached a row its previous incarnation left without
- * unmounting (a crash, a power cut, a fence) must give back every claim
- * that incarnation stamped with the row: file locks, presence and
- * suspended-writer bits, namespace locks. Peers reclaim a DEAD node's
- * claims lazily, when they meet them, by finding its row stale; a node
- * that comes back inside the stale window makes the row beat again and
- * every claim not yet met reads as live -- held by a node with no memory
- * of it. HA starting the VM elsewhere then got ETXTBSY until this node
- * happened to open and close that file.
- *
- * Runs once at mount, after this node's own journal replay (which
- * repairs what the namespace locks protected) and before anything here
- * can open a file, so every such claim is stale by construction. One
- * record read per allocated inode; paid only after an unclean departure.
- * A record the device will not return fails the mount: running on with
- * a claim nobody can account for is the state this exists to prevent. A
- * damaged one is counted and skipped, as everywhere else.
- */
 /* TEST ONLY: the mount sweep gives back a namespace lock without the
  * recount -- the control of tests/kernel/ns_count_reconcile.sh. */
 static bool cetrafs_lock_sweep_recount_off;
@@ -6553,6 +6534,25 @@ static unsigned int cetrafs_sweep_read_stall_ms;
 cetrafs_test_param(sweep_read_stall_ms, cetrafs_sweep_read_stall_ms, uint, 0644);
 MODULE_PARM_DESC(sweep_read_stall_ms, "TEST ONLY: the mount's claim sweep sleeps this many ms per allocated record");
 
+/*
+ * A mount that re-attached a row its previous incarnation left without
+ * unmounting (a crash, a power cut, a fence) must give back every claim
+ * that incarnation stamped with the row: file locks, presence and
+ * suspended-writer bits, namespace locks. Peers reclaim a DEAD node's
+ * claims lazily, when they meet them, by finding its row stale; a node
+ * that comes back inside the stale window makes the row beat again and
+ * every claim not yet met reads as live -- held by a node with no memory
+ * of it. HA starting the VM elsewhere then got ETXTBSY until this node
+ * happened to open and close that file.
+ *
+ * Runs once at mount, after this node's own journal replay (which
+ * repairs what the namespace locks protected) and before anything here
+ * can open a file, so every such claim is stale by construction. One
+ * record read per allocated inode; paid only after an unclean departure.
+ * A record the device will not return fails the mount: running on with
+ * a claim nobody can account for is the state this exists to prevent. A
+ * damaged one is counted and skipped, as everywhere else.
+ */
 int cetrafs_lock_sweep_own_claims(struct super_block *sb, u32 my_node_id)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);

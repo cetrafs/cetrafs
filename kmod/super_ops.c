@@ -458,37 +458,6 @@ static int cetrafs_statfs(struct dentry *dentry, struct kstatfs *stat)
     return 0;
 }
 
-/*
- * Freeing a deleted inode's blocks and bitmap bit the moment nlink hits
- * 0 is wrong whenever anything still holds the in-core VFS inode -- an
- * open fd on this node being the common case, and POSIX unlink-while-
- * open is meant to keep working until the last close. It also lets
- * cetrafs_alloc_inode() hand the same number to a new, differently
- * typed file while the old object is still in icache: cetrafs_iget()'s
- * cache-hit path refreshes stat fields but never i_op/i_fop/a_ops, so
- * the reused object keeps the old type's operations. Hold an fd on a
- * directory, rmdir it, then create a symlink landing on that number and
- * page_symlink() calls a NULL write_begin().
- *
- * So the free is deferred to eviction, as ext2 and friends do it. The
- * nlink-hits-0 sites in dir.c persist nlink=0 and let the VFS's default
- * drop_inode call this once the last reference goes -- immediately in
- * the common case, deferred when something still has it open. A number
- * can no longer be reused while a VFS object for it is alive, and the
- * same-node half of unlink-while-open works: a local reader keeps its
- * data until it closes.
- *
- * This also frees a lazily-allocated xattr block, which nothing freed on
- * final deletion before -- only xattr.c's "last xattr removed" path did
- * -- so deleting a file with user.* xattrs leaked its block.
- *
- * NOT a full fix for unlink-while-open in a CLUSTER: it defers only
- * until this node's last local reference. A read-only open takes no
- * cross-node lock, so a peer can unlink a file this node has open for
- * read and free the blocks under it. Solving that needs silly-rename or
- * cross-node open counting; neither exists here, and it is documented
- * as a limitation rather than left looking more fixed than it is.
- */
 /* TEST ONLY: evict inode N as if this node had seen it die. Nothing on a
  * read-only mount drops a count to 0 today (unlink and writeback are the
  * only paths, and neither runs there), so this stands in for the next
@@ -569,6 +538,37 @@ static int cetrafs_evict_reread_claimed(struct inode *inode, cetrafs_inode_t *ra
     return 0;
 }
 
+/*
+ * Freeing a deleted inode's blocks and bitmap bit the moment nlink hits
+ * 0 is wrong whenever anything still holds the in-core VFS inode -- an
+ * open fd on this node being the common case, and POSIX unlink-while-
+ * open is meant to keep working until the last close. It also lets
+ * cetrafs_alloc_inode() hand the same number to a new, differently
+ * typed file while the old object is still in icache: cetrafs_iget()'s
+ * cache-hit path refreshes stat fields but never i_op/i_fop/a_ops, so
+ * the reused object keeps the old type's operations. Hold an fd on a
+ * directory, rmdir it, then create a symlink landing on that number and
+ * page_symlink() calls a NULL write_begin().
+ *
+ * So the free is deferred to eviction, as ext2 and friends do it. The
+ * nlink-hits-0 sites in dir.c persist nlink=0 and let the VFS's default
+ * drop_inode call this once the last reference goes -- immediately in
+ * the common case, deferred when something still has it open. A number
+ * can no longer be reused while a VFS object for it is alive, and the
+ * same-node half of unlink-while-open works: a local reader keeps its
+ * data until it closes.
+ *
+ * This also frees a lazily-allocated xattr block, which nothing freed on
+ * final deletion before -- only xattr.c's "last xattr removed" path did
+ * -- so deleting a file with user.* xattrs leaked its block.
+ *
+ * NOT a full fix for unlink-while-open in a CLUSTER: it defers only
+ * until this node's last local reference. A read-only open takes no
+ * cross-node lock, so a peer can unlink a file this node has open for
+ * read and free the blocks under it. Solving that needs silly-rename or
+ * cross-node open counting; neither exists here, and it is documented
+ * as a limitation rather than left looking more fixed than it is.
+ */
 static void cetrafs_evict_inode(struct inode *inode)
 {
     struct super_block *sb = inode->i_sb;
