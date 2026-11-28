@@ -794,11 +794,18 @@ void cetrafs_inode_set_reservation(struct inode *inode, u64 next, u32 count, u32
      * it (so the scrub leaves those bits to us), then re-point the span
      * at the new run.
      *
-     * That leaves the NEW run unpublished for the duration of the frees.
-     * It is not reachable: the scrub only frees blocks that were ALREADY
-     * bitmap-set at its first pass, and every block of a run the
-     * allocator just handed out was FREE at that pass -- so none of them
-     * can be a candidate in the cycle now running. */
+     * That leaves the NEW run unpublished from its claim
+     * (cetrafs_alloc_run_after(), which sets the bits and lets go of
+     * alloc_mutex) to the publish below. A scrub cycle whose first pass
+     * starts in that window does see the run set and unreferenced. What
+     * keeps it is what keeps the block being written: the only caller,
+     * cetrafs_get_block(), installs the run BEFORE it commits that
+     * block's own extent (cetrafs_tree_append()), so the run is exposed
+     * only while the written block is -- both are covered by the scrub's
+     * two-pass gap and nothing else (scrub.c, point 2), and a caller that
+     * installed a run after a commit, or held it longer, would need the
+     * span published under alloc_mutex as the defrag run is
+     * (cetrafs_alloc_data_run_resv(); audit 2026-11-22 N-97). */
     if (old_n)
         cetrafs_free_data_extent(sb, old_lba, old_n);
 
