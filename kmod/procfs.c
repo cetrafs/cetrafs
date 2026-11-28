@@ -218,8 +218,8 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
      * CETRAFS_BG_SWEEP_MIN_SECS, not on every read of this file.
      *
      * Each refresh invalidates a descriptor, so the next read of it is
-     * a 4 KiB device read plus a CRC. This node owns a single Zone
-     * Group of sixteen, so a sweep drops ~1900 of 2047 descriptors --
+     * a 4 KiB device read plus a CRC. On a node owning one Zone Group
+     * of sixteen, a sweep drops ~1900 of 2047 descriptors --
      * and anything polling this file (the Proxmox storage plugin, a
      * monitoring loop, me with a diagnostic one-liner) made the whole
      * volume's descriptors cold over and over. Measured on the
