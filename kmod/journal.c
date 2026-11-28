@@ -1406,8 +1406,8 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
          * exact state the ordering existed to prevent. With the
          * checksum doing the proving, the two blocks -- adjacent LBAs,
          * so the block layer will usually merge them -- can go out
-         * together, turning two device round trips into one. On the
-         * real LUN a synchronous write is ~38 ms, and this happens on
+         * together, turning two device round trips into one. On a
+         * shared LUN a synchronous write is ~38 ms, and this happens on
          * every create, mkdir and unlink.
          *
          * Both are claimed without reading: every byte of each is
@@ -2690,13 +2690,14 @@ int cetrafs_journal_write_new_block(struct super_block *sb, struct buffer_head *
      * above): the block is unreferenced at crash time, because the
      * caller had not yet installed its LBA into any parent, so a torn
      * image in it harms nobody and the scrub reclaims it. The entry
-     * could never be applied -- and writing one cost three device cache
-     * flushes and two synchronous writes per block.
+     * could never be applied -- and writing one costs what any journaled
+     * write does, two device cache flushes per block
+     * (cetrafs_journal_write_block_flags()).
      *
      * On a preallocated VM image that was the dominant cost of the
      * entire filesystem: every 4 KiB guest write converts a block out
      * of an uninit extent, which appends to the tree, which writes new
-     * leaf blocks. Measured on the deployment SAN at 1891 of 1907 cache
+     * leaf blocks. Measured on a shared LUN at 1891 of 1907 cache
      * flushes for twenty 4 KiB writes -- 95 flushes per write, every
      * one of them for an entry replay would have thrown away.
      *
@@ -3146,11 +3147,10 @@ static enum cetrafs_journal_verdict cetrafs_journal_judge(const struct cetrafs_j
 /*
  * Replay node #node_id's journal area: if its flag says DIRTY, scan its
  * slots for valid entries (header magic + header CRC + payload CRC all
- * verified -- the payload check matters, since a torn payload write with
- * an already-committed header must not be applied as if whole... though
- * the header is only ever synced AFTER the payload, so in practice a
- * valid header implies a durable payload; the check is belt and
- * suspenders), sort by txn_id, apply each (copy payload over
+ * verified -- the payload check is what proves the payload: header and
+ * payload are issued together (cetrafs_journal_write_block_flags()), so
+ * a header can be on the device over a torn payload, and that entry must
+ * not be applied as if whole), sort by txn_id, apply each (copy payload over
  * target_lba), consume them, and park the flag at CLEAN.
  *
  * Replay serializes on the per-area replay claim (CAS), not a mutex:
@@ -4093,9 +4093,9 @@ static int ___cetrafs_journal_replay_node(struct super_block *sb, u32 node_id, b
             int werr;
 
             /* Through the update protocol, not a bare mark_buffer_dirty:
-             * it takes the buffer lock and asserts uptodate, so a
-             * concurrent reader cannot observe this block half-replaced.
-             * Every other writer in the tree goes through it. */
+             * it takes the buffer lock (re-reading a buffer it finds
+             * cleared, cetrafs_bh_begin_update()), so a concurrent
+             * reader cannot observe this block half-replaced. */
             cetrafs_bh_begin_update(tbh);
             memcpy(tbh->b_data, pbh->b_data, CETRAFS_BLOCK_SIZE);
             cetrafs_bh_end_update(sb, tbh);
