@@ -4917,10 +4917,12 @@ int cetrafs_lock_release(struct inode *inode, struct file *file)
  * again, and if this node still has no writer, no flock holder, no
  * suspension and no defrag pin on it -- under lock_mutex, which every
  * one of those takes -- run the same publish-then-clear the close
- * would have. An inode whose publish failed stays dirty, and a dirty
- * inode is never evicted, so iget finds the very object that holds
- * the unpublished state; one that published and was evicted since is
- * read back fresh and has nothing left but the clear.
+ * would have. An inode whose publish failed stays dirty, and the inode
+ * cache's reclaim skips a dirty inode (only unmount's evict_inodes()
+ * takes it, after cetrafs_kill_sb() has run the queued releases one
+ * last time), so iget finds the very object that holds the unpublished
+ * state; one that published and was evicted since is read back fresh
+ * and has nothing left but the clear.
  *
  * A local holder appearing meanwhile ends the entry: its own last
  * close does this work. A file deleted or its number reused ends it
