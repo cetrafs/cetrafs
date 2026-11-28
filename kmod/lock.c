@@ -5850,40 +5850,6 @@ bool cetrafs_lock_held_for_write_locally(struct inode *inode)
     return !cetrafs_tree_is_cold(CETRAFS_I(inode));
 }
 
-/*
- * May a READ trust this node's cached record and extent tree?
- *
- * Not the write lock's question. cetrafs_lock_held_for_write_locally()
- * asks whether anybody else can be changing the file, because a writer
- * that maps through a stale tree allocates over a peer's extents and
- * publishes the result. A reader publishes nothing: the worst a stale
- * map can do is send it to blocks the file USED to have there. That is
- * harmless exactly when those blocks cannot have been given to anybody
- * else, and they cannot: this node's read-open is published in
- * read_open_nodes, and every path that frees a file's blocks refuses
- * while a live peer is in it -- unlink, rename-replace and evict
- * (dir.c, super_ops.c), truncate and punch (cetrafs_setattr(),
- * cetrafs_fallocate()), and defrag (cetrafs_lock_defrag_begin()). What
- * is left to a peer is writing blocks the file already has and adding
- * new ones, so a stale map reads old contents or zeroes -- what a read
- * racing a write on another host gets anyway, page cache included.
- *
- * Asking the write lock's question here instead put a forced-fresh
- * record read in front of every 4 KiB a reader mapped, holes included:
- * a read-only open read at ~10 MB/s on an iSCSI LUN against ~100 MB/s
- * read-write, and a VM's qcow2 backing file is opened read-only.
- *
- * Staleness stays bounded by a CHANGE STAMP (rule 10), not by time
- * alone: once a second, and at the first read after every open, the
- * record is read fresh and a peer's file_seq marks the tree cold, which
- * sends every read fresh until the reconcile has dropped the old tree
- * and the clean pages built from it.
- *
- * Only for a node with no local writer: while this node has the file
- * open for write the answer is the write lock's, unchanged, which is
- * what makes it safe to call from paths that can write (see
- * cetrafs_get_block_read()).
- */
 static bool cetrafs_read_trust_off;
 cetrafs_test_param(read_trust_off, cetrafs_read_trust_off, bool, 0644);
 MODULE_PARM_DESC(read_trust_off, "TEST ONLY: readers re-read the record per block (the pre-fix behaviour)");
@@ -5960,25 +5926,6 @@ static bool cetrafs_inode_read_stamp_check(struct inode *inode)
     return ok;
 }
 
-/*
- * May an ALLOCATING mapping in the migration window -- a peer in the
- * file, nofilelock -- trust this node's cached extent tree, given the
- * record 'fresh' it has just read from the device in this very call?
- *
- * The writer's own question (cetrafs_lock_held_for_write_locally())
- * answers no for the whole window, and every write into a hole re-read
- * the record and then every tree block on the way to it from the device
- * (audit 2026-11-15 B-12). Presence is the wrong gate here (rule 10);
- * the change stamp is the right one: every publish of a tree change
- * stamps file_seq, so a fresh record whose stamp is no peer's newer one
- * says the tree this node holds is the tree on the device. A foreign
- * stamp marks the tree cold (cetrafs_inode_note_stamp()), and cold sends
- * the walk to the device until the reconcile. The record stays fresh
- * per call -- the check sits next to the decision it feeds (rule 15) --
- * only the tree blocks under it are taken from the cache. A peer writing
- * the file at the same moment is two writers, which nofilelock leaves to
- * the layer above, fresh tree or not.
- */
 static bool cetrafs_alloc_trust_off;
 cetrafs_test_param(alloc_trust_off, cetrafs_alloc_trust_off, bool, 0644);
 MODULE_PARM_DESC(alloc_trust_off, "TEST ONLY: an allocating mapping in the migration window re-reads the tree");
@@ -5998,6 +5945,25 @@ u64 cetrafs_alloc_trust_cold_count(void)
     return (u64) atomic64_read(&cetrafs_alloc_trust_cold);
 }
 
+/*
+ * May an ALLOCATING mapping in the migration window -- a peer in the
+ * file, nofilelock -- trust this node's cached extent tree, given the
+ * record 'fresh' it has just read from the device in this very call?
+ *
+ * The writer's own question (cetrafs_lock_held_for_write_locally())
+ * answers no for the whole window, and every write into a hole re-read
+ * the record and then every tree block on the way to it from the device
+ * (audit 2026-11-15 B-12). Presence is the wrong gate here (rule 10);
+ * the change stamp is the right one: every publish of a tree change
+ * stamps file_seq, so a fresh record whose stamp is no peer's newer one
+ * says the tree this node holds is the tree on the device. A foreign
+ * stamp marks the tree cold (cetrafs_inode_note_stamp()), and cold sends
+ * the walk to the device until the reconcile. The record stays fresh
+ * per call -- the check sits next to the decision it feeds (rule 15) --
+ * only the tree blocks under it are taken from the cache. A peer writing
+ * the file at the same moment is two writers, which nofilelock leaves to
+ * the layer above, fresh tree or not.
+ */
 bool cetrafs_lock_alloc_tree_trusted(struct inode *inode, const cetrafs_inode_t *fresh)
 {
     struct cetrafs_inode_info *ci = CETRAFS_I(inode);
@@ -6017,6 +5983,39 @@ bool cetrafs_lock_alloc_tree_trusted(struct inode *inode, const cetrafs_inode_t 
     return true;
 }
 
+/*
+ * May a READ trust this node's cached record and extent tree?
+ *
+ * Not the write lock's question. cetrafs_lock_held_for_write_locally()
+ * asks whether anybody else can be changing the file, because a writer
+ * that maps through a stale tree allocates over a peer's extents and
+ * publishes the result. A reader publishes nothing: the worst a stale
+ * map can do is send it to blocks the file USED to have there. That is
+ * harmless exactly when those blocks cannot have been given to anybody
+ * else, and they cannot: this node's read-open is published in
+ * read_open_nodes, and every path that frees a file's blocks refuses
+ * while a live peer is in it -- unlink, rename-replace and evict
+ * (dir.c, super_ops.c), truncate and punch (cetrafs_setattr(),
+ * cetrafs_fallocate()), and defrag (cetrafs_lock_defrag_begin()). What
+ * is left to a peer is writing blocks the file already has and adding
+ * new ones, so a stale map reads old contents or zeroes -- what a read
+ * racing a write on another host gets anyway, page cache included.
+ *
+ * Asking the write lock's question here instead put a forced-fresh
+ * record read in front of every 4 KiB a reader mapped, holes included:
+ * a read-only open read at ~10 MB/s on an iSCSI LUN against ~100 MB/s
+ * read-write, and a VM's qcow2 backing file is opened read-only.
+ *
+ * Staleness stays bounded by a CHANGE STAMP (rule 10), not by time
+ * alone: once a second, and at the first read after every open, the
+ * record is read fresh and a peer's file_seq marks the tree cold, which
+ * sends every read fresh until the reconcile has dropped the old tree
+ * and the clean pages built from it.
+ *
+ * Where the write lock already answers yes
+ * (cetrafs_lock_held_for_write_locally()) that answer stands. Past it, a
+ * local writer does not change the reader's answer: see the body.
+ */
 bool cetrafs_lock_read_cache_trusted(struct inode *inode)
 {
     struct cetrafs_inode_info *ci = CETRAFS_I(inode);
@@ -7968,22 +7967,6 @@ int cetrafs_flock(struct file *file, int cmd, struct file_lock *fl)
     }
 }
 
-/*
- * Pin this node's on-disk exclusive lock for the incremental defrag
- * mover (defrag.c). Two cases:
- *  - local writers exist: the lock is already ours (lock.c's own
- *    invariant) -- just pin, so the last-writer close defers its
- *    release to cetrafs_lock_defrag_end();
- *  - no local writers: claim it, exactly like a write-open would (PR
- *    mutex + verify-readback; only if fully unlocked -- a stale foreign
- *    lock is deliberately left for a real open's reclaim path, an
- *    optimization pass has no business exercising it). Local READ
- *    openers don't block this: the mover is concurrency-safe (the page
- *    cache is logical), and cross-node readers were never allowed on a
- *    locked file anyway.
- * A write-open that arrives while pinned proceeds normally (owner is
- * this node); its close then simply hands release duty back here.
- */
 static bool cetrafs_defrag_ignore_readers;
 cetrafs_test_param(defrag_ignore_readers, cetrafs_defrag_ignore_readers, bool, 0644);
 MODULE_PARM_DESC(defrag_ignore_readers, "TEST ONLY: defrag a file a peer has open for read");
@@ -8041,6 +8024,22 @@ bool cetrafs_defrag_nofilelock_refused(void)
     return !READ_ONCE(cetrafs_defrag_nofilelock);
 }
 
+/*
+ * Pin this node's on-disk exclusive lock for the incremental defrag
+ * mover (defrag.c). Two cases:
+ *  - a local writer holds the lock (file lock on): it is already ours,
+ *    so just pin it, and the last writer's close leaves the release to
+ *    cetrafs_lock_defrag_end();
+ *  - otherwise (always under nofilelock): claim it as a write-open does,
+ *    one compare-and-swap that lands only on an unlocked record, as
+ *    RELOCATING so a peer that wants the file can ask for it back. A
+ *    lock anybody holds, a stale node's included, is -EBUSY: reclaiming
+ *    a stale holder is left to a real open.
+ * Either way a peer with the file open for read refuses the pin
+ * (cetrafs_defrag_check_sole()); local readers do not. A write-open
+ * that arrives while pinned proceeds (the owner is this node), and its
+ * close hands the release back here.
+ */
 int cetrafs_lock_defrag_begin(struct inode *inode)
 {
     struct cetrafs_inode_info *ci = CETRAFS_I(inode);
@@ -8123,8 +8122,8 @@ int cetrafs_lock_defrag_begin(struct inode *inode)
     }
 
     /* Idle file: claim the lock the same way a write-open does -- one
-     * atomic compare-and-swap that only lands on a still-unlocked record
-     *. A real open winning the race just makes this fail
+     * atomic compare-and-swap that only lands on a still-unlocked
+     * record. A real open winning the race just makes this fail
      * -ETXTBSY, which is reported as -EBUSY: "not idle, skip". */
     cetrafs_invalidate_raw_inode(sb, inode->i_ino);
     ret = cetrafs_read_raw_inode(sb, inode->i_ino, &raw);

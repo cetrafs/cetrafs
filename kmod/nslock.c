@@ -1128,8 +1128,8 @@ MODULE_PARM_DESC(nslock_restart_off, "TEST ONLY: wait for a peer's namespace loc
 /* Keyed by the task AND its start time: a task killed while it waited
  * leaves its entry behind, and a new task can be given the same
  * task_struct -- with the address alone it would inherit an expired
- * deadline and be refused EBUSY on its first wait. */
-/*
+ * deadline and be refused EBUSY on its first wait.
+ *
  * And by the SYSTEM CALL it is the wait of: its number and arguments,
  * which a restart re-executes unchanged. A restarted call that failed
  * before it got back here -- its path gone, a permission changed --
@@ -1439,9 +1439,10 @@ static int cetrafs_nswait_queue(void)
  * every task queued on the directory waited with them, as did every
  * peer wanting any lock of the set. Instead the operation, having
  * changed nothing, releases everything and returns -ERESTARTNOINTR with
- * a task_work that does the work with no lock of the operation held --
- * the recount under that one inode's namespace lock alone -- and the
- * system call restarts, as for a peer's lock (cetrafs_nswait_queue()).
+ * the work queued for the task's return to user space
+ * (cetrafs_restart_queue()), where it runs with no lock of the operation
+ * held -- the recount under that one inode's namespace lock alone -- and
+ * the system call restarts, as for a peer's lock (cetrafs_nswait_queue()).
  *
  * Once per call: a restart marks the call (task, start time, syscall
  * and arguments, as the deadlines are keyed), and a call that comes

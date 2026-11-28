@@ -1326,21 +1326,6 @@ int cetrafs_deferred_flush_orphans_of(struct super_block *sb, struct inode *inod
  * and a block edited after its write stays listed (the settle) -- then
  * each inode in core, under its own lock.
  */
-/*
- * A listed set whose inode ilookup() does not give back. An eviction is
- * not that: ilookup() waits for an inode being freed, and the eviction
- * moves its set to the orphans before it ends. What is left is an
- * object UNHASHED while alive -- a peer deleted the file and reused the
- * number, and the refresh dropped the stale object from the hash
- * (inode.c, rule 2) while an fd still holds it: ilookup() then finds
- * nothing, or the new file under the same number with an empty list.
- * The walk skipped it, met the same entry on every round until its
- * bound ran out, and the sync returned success with that set -- and
- * every set after it -- still held (audit 2026-11-15 BL-23). Now the
- * sync fails: the set is the live object's to write, at its close or
- * once evicted, when it becomes an orphan. A short re-check first
- * covers an eviction that began just after the lookup.
- */
 static bool cetrafs_flush_all_skip_unhashed;
 cetrafs_test_param(flush_all_skip_unhashed, cetrafs_flush_all_skip_unhashed, bool, 0644);
 MODULE_PARM_DESC(flush_all_skip_unhashed, "TEST ONLY: sync skips a set whose inode is unhashed, as before audit BL-23");
@@ -1360,6 +1345,21 @@ static unsigned long long cetrafs_flush_all_unhash_ino;
 cetrafs_test_param(flush_all_unhash_ino, cetrafs_flush_all_unhash_ino, ullong, 0644);
 MODULE_PARM_DESC(flush_all_unhash_ino, "TEST ONLY: the next sync first unhashes this inode number");
 
+/*
+ * A listed set whose inode ilookup() does not give back. An eviction is
+ * not that: ilookup() waits for an inode being freed, and the eviction
+ * moves its set to the orphans before it ends. What is left is an
+ * object UNHASHED while alive -- a peer deleted the file and reused the
+ * number, and the refresh dropped the stale object from the hash
+ * (inode.c, rule 2) while an fd still holds it: ilookup() then finds
+ * nothing, or the new file under the same number with an empty list.
+ * The walk skipped it, met the same entry on every round until its
+ * bound ran out, and the sync returned success with that set -- and
+ * every set after it -- still held (audit 2026-11-15 BL-23). Now the
+ * sync fails: the set is the live object's to write, at its close or
+ * once evicted, when it becomes an orphan. A short re-check first
+ * covers an eviction that began just after the lookup.
+ */
 static int cetrafs_deferred_unreachable(struct xarray *xa, unsigned long idx, u64 ino, u64 generation)
 {
     unsigned long until = jiffies + msecs_to_jiffies(CETRAFS_FLUSH_ALL_UNHASHED_WAIT_MS);

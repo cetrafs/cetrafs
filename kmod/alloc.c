@@ -4011,17 +4011,19 @@ int cetrafs_free_data_extent_batched(struct super_block *sb, u64 lba, u32 count,
     return __cetrafs_free_data_extent(sb, lba, count, NULL, NULL, NULL, fb);
 }
 
+static bool cetrafs_scrub_free_owner_unchecked;
+cetrafs_test_param(scrub_free_owner_unchecked, cetrafs_scrub_free_owner_unchecked, bool, 0644);
+MODULE_PARM_DESC(scrub_free_owner_unchecked, "TEST ONLY: the scrub's free queues to a foreign owner and does not re-ask the owner under the mutex, as before audit BC-17");
+
 /*
  * The scrub's free: identical, except the reservation list is rechecked
  * UNDER alloc_mutex before any bit is cleared. The scrub's own check at
  * decision time is only a fast path -- between it and this free, a
  * defrag can allocate-and-publish a destination run over these very
- * bits (both sides of that now happen under this same mutex), and
- * freeing them then is the referenced-but-FREE corruption the full-gate
- * run produced. Owner paths keep the plain variant: the reservation
+ * bits (both sides of that happen under this same mutex), and
+ * freeing them then leaves blocks referenced and marked FREE. Owner paths keep the plain variant: the reservation
  * DROP deliberately frees blocks its own span still covers.
- */
-/*
+ *
  * alloc_seq (NULL = unchecked): the Block Group's allocation count from
  * before the scrub's evidence, rechecked under alloc_mutex with each bit
  * (cetrafs_sb_bg_alloc_seq()). The scrub's own check runs outside the
@@ -4031,8 +4033,7 @@ int cetrafs_free_data_extent_batched(struct super_block *sb, u64 lba, u32 count,
  * frees it, and the allocator may give it to a new file at once. Tested
  * here, with the bit, nothing can move between the verdict's last word
  * and the clear.
- */
-/*
+ *
  * And the group must still be the one the scrub judged. Its check runs
  * before this call and a CAS (the free_gen bump) before it, outside the
  * mutex: a group that left this node in between used to turn the free
@@ -4042,10 +4043,6 @@ int cetrafs_free_data_extent_batched(struct super_block *sb, u64 lba, u32 count,
  * never queues, and the owner is re-asked under alloc_mutex with the
  * first bit.
  */
-static bool cetrafs_scrub_free_owner_unchecked;
-cetrafs_test_param(scrub_free_owner_unchecked, cetrafs_scrub_free_owner_unchecked, bool, 0644);
-MODULE_PARM_DESC(scrub_free_owner_unchecked, "TEST ONLY: the scrub's free queues to a foreign owner and does not re-ask the owner under the mutex, as before audit BC-17");
-
 int cetrafs_free_data_extent_unless_reserved(struct super_block *sb, u64 lba, u32 count, u64 resv_seq,
                                              const u64 *alloc_seq, u64 *out_freed)
 {
@@ -6948,19 +6945,20 @@ out:
     }
 }
 
+static bool cetrafs_trim_hold_sync_off;
+cetrafs_test_param(trim_hold_sync_off, cetrafs_trim_hold_sync_off, bool, 0644);
+MODULE_PARM_DESC(trim_hold_sync_off, "TEST ONLY: a trim claim's hold is not made durable before its discard");
+
 /*
  * A claimed run's bits, on the device, before its discard is sent. The
  * claim sets them in the cache only; a discard that then hangs in a
  * multipath queue past this node's lease leaves the run reading FREE to
  * the peer that takes the Zone Group over, which allocates it -- and the
  * queued UNMAP lands on that data, fsck clean (audit 2026-11-15 B-21,
- * B-37). One synchronous bitmap write per run, against an UNMAP that
- * costs as much. Nonzero: not durable, so nothing may be discarded.
+ * B-37). One synchronous write per bitmap block the run spans (one,
+ * unless the run crosses a bitmap block), against an UNMAP that costs as
+ * much. Nonzero: not durable, so nothing may be discarded.
  */
-static bool cetrafs_trim_hold_sync_off;
-cetrafs_test_param(trim_hold_sync_off, cetrafs_trim_hold_sync_off, bool, 0644);
-MODULE_PARM_DESC(trim_hold_sync_off, "TEST ONLY: a trim claim's hold is not made durable before its discard");
-
 int cetrafs_trim_hold_durable(struct super_block *sb, const struct cetrafs_trim_run *run)
 {
     struct cetrafs_bg_geom bg;

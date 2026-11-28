@@ -1268,14 +1268,6 @@ static void cetrafs_journal_stamp_header(struct cetrafs_journal *j, struct buffe
     hdr->header_checksum = cetrafs_cpu_to_le32(cetrafs_journal_header_crc(hbh->b_data));
 }
 
-/*
- * A directory-entry or xattr block (its tail magic): the namespace and
- * xattr operations that write one undo themselves when the write fails,
- * so a DEFINITE refusal of it -- a thin pool out of space -- fails that
- * operation with ENOSPC instead of stopping the mount (audit 2026-11-14
- * A-4, the part the user chose). Records, extent-tree blocks and bitmaps
- * still stop: their changes span several blocks.
- */
 static bool cetrafs_journal_nospc_stops;
 cetrafs_test_param(journal_nospc_stops, cetrafs_journal_nospc_stops, bool, 0644);
 MODULE_PARM_DESC(journal_nospc_stops, "TEST ONLY: a refused dirent/xattr write stops the mount, as before A-4");
@@ -1294,11 +1286,20 @@ static bool cetrafs_journal_op_refusable_by_content;
 cetrafs_test_param(journal_op_refusable_by_content, cetrafs_journal_op_refusable_by_content, bool, 0644);
 MODULE_PARM_DESC(journal_op_refusable_by_content, "TEST ONLY: a refused block is an operation's if its content passes a dirent/xattr check");
 
-/* The block's own tail says what it is. Its content does not: the
+/*
+ * A directory-entry or xattr block (its tail magic): the namespace and
+ * xattr operations that write one undo themselves when the write fails,
+ * so a DEFINITE refusal of it -- a thin pool out of space -- fails that
+ * operation with ENOSPC instead of stopping the mount (A-4). Records,
+ * extent-tree blocks and bitmaps still stop: their changes span several
+ * blocks.
+ *
+ * The block's own tail says what it is. Its content does not: the
  * structure checks dispatch on the magic they are GIVEN, and the dirent
  * one only bounds name_len every 266 bytes, which an extent leaf
  * passes -- so a refused leaf write was taken for an operation's ENOSPC
- * and the mount ran on past half a tree edit (N-52). */
+ * and the mount ran on past half a tree edit (N-52).
+ */
 static bool cetrafs_journal_op_refusable(struct buffer_head *bh)
 {
     const cetrafs_blk_tail_t *tail = (const cetrafs_blk_tail_t *) (bh->b_data + CETRAFS_BLK_TAIL_OFF);
@@ -1961,6 +1962,17 @@ int cetrafs_journal_drain_retiring(struct super_block *sb)
     return ret;
 }
 
+static bool cetrafs_journal_aged_drain_off;
+cetrafs_test_param(journal_aged_drain_off, cetrafs_journal_aged_drain_off, bool, 0644);
+MODULE_PARM_DESC(journal_aged_drain_off, "TEST ONLY: the heartbeat leaves a completed batch's entries live");
+
+static atomic64_t cetrafs_journal_aged_drains = ATOMIC64_INIT(0);
+
+u64 cetrafs_journal_aged_drain_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_journal_aged_drains);
+}
+
 /*
  * The heartbeat's bound on how long a completed batch's entries stay
  * live. They were spent only by the next batch, a sync(wait) or the
@@ -1973,17 +1985,6 @@ int cetrafs_journal_drain_retiring(struct super_block *sb)
  * at a sync -- flush, then zero. Never behind a batch in progress
  * (trylock: it spends them itself), and once per tick at most.
  */
-static bool cetrafs_journal_aged_drain_off;
-cetrafs_test_param(journal_aged_drain_off, cetrafs_journal_aged_drain_off, bool, 0644);
-MODULE_PARM_DESC(journal_aged_drain_off, "TEST ONLY: the heartbeat leaves a completed batch's entries live");
-
-static atomic64_t cetrafs_journal_aged_drains = ATOMIC64_INIT(0);
-
-u64 cetrafs_journal_aged_drain_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_journal_aged_drains);
-}
-
 void cetrafs_journal_drain_aged(struct super_block *sb, unsigned long age)
 {
     struct cetrafs_journal *j = cetrafs_sb_get_journal(sb);

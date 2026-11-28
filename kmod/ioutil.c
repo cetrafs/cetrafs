@@ -817,15 +817,6 @@ cetrafs_test_param(sync_writeback_eio, cetrafs_sync_writeback_eio, uint, 0644);
 MODULE_PARM_DESC(sync_writeback_eio,
                  "TEST ONLY: the next N synchronous metadata writes find the buffer written and failed by writeback");
 
-/*
- * Write a locked buffer whose dirty bit the caller cleared, wait, unlock,
- * and return the block layer's OWN status as an errno. submit_bh()'s
- * completion is told only "uptodate or not", so a definite "space
- * allocation failed" from a thin LUN (BLK_STS_NOSPC: sd's DATA PROTECT
- * 27/07, dm-thin out of space) read exactly like a medium error, and the
- * mount stopped for it (audit 2026-11-14 A-4). On failure the buffer
- * ends as end_buffer_write_sync() leaves it: BH_Write_EIO, not uptodate.
- */
 static unsigned int cetrafs_meta_write_nospc;
 cetrafs_test_param(meta_write_nospc, cetrafs_meta_write_nospc, uint, 0644);
 MODULE_PARM_DESC(meta_write_nospc, "TEST ONLY: the next N synchronous metadata writes return BLK_STS_NOSPC unsent");
@@ -901,6 +892,15 @@ u64 cetrafs_space_wait_count(void)
 
 static int cetrafs_write_locked_bh_once(struct buffer_head *bh);
 
+/*
+ * Write a locked buffer whose dirty bit the caller cleared, wait, unlock,
+ * and return the block layer's OWN status as an errno. submit_bh()'s
+ * completion is told only "uptodate or not", so a definite "space
+ * allocation failed" from a thin LUN (BLK_STS_NOSPC: sd's DATA PROTECT
+ * 27/07, dm-thin out of space) read exactly like a medium error, and the
+ * mount stopped for it (audit 2026-11-14 A-4). On failure the buffer
+ * ends as end_buffer_write_sync() leaves it: BH_Write_EIO, not uptodate.
+ */
 static int cetrafs_write_locked_bh(struct super_block *sb, struct buffer_head *bh, bool wait_space)
 {
     unsigned int ms = 10;
@@ -1346,20 +1346,6 @@ bool cetrafs_refusal_definite(int err)
     return err == -ENOSPC || err == -EREMOTEIO;
 }
 
-/*
- * A data-allocation bitmap block the device refused DEFINITELY (A-4): the
- * mount runs on and the block stays held for the next boundary to retry.
- * Only this node writes the bitmap of a group it owns; nothing names the
- * bits since its last landed write -- every publish of an extent flushes
- * them first and stops on the error; and every hand-back of the group
- * (cetrafs_bg_release_bitmap_ready(), unmount) writes them first and
- * gives nothing up when that fails. So the wait is the thin pool's, not
- * a peer's. Any other HELD block is kept the same way (A-4, below): held
- * blocks are written at the next boundary, which has no deadline, so a
- * kept one is the state before the flush ran. A refused block that was
- * DIRTY rather than held is not kept: re-dirtied, writeback could put it
- * on the device after this node's lease, so that one still stops.
- */
 static bool cetrafs_bmap_refusal_stops;
 cetrafs_test_param(bmap_refusal_stops, cetrafs_bmap_refusal_stops, bool, 0644);
 MODULE_PARM_DESC(bmap_refusal_stops, "TEST ONLY: a bitmap write refused for space stops the mount, as before");
@@ -1384,6 +1370,20 @@ u64 cetrafs_held_refusal_count(void)
     return (u64) atomic64_read(&cetrafs_held_refusals);
 }
 
+/*
+ * A data-allocation bitmap block the device refused DEFINITELY (A-4): the
+ * mount runs on and the block stays held for the next boundary to retry.
+ * Only this node writes the bitmap of a group it owns; nothing names the
+ * bits since its last landed write -- every publish of an extent flushes
+ * them first and stops on the error; and every hand-back of the group
+ * (cetrafs_bg_release_bitmap_ready(), unmount) writes them first and
+ * gives nothing up when that fails. So the wait is the thin pool's, not
+ * a peer's. Any other HELD block is kept the same way (A-4, below): held
+ * blocks are written at the next boundary, which has no deadline, so a
+ * kept one is the state before the flush ran. A refused block that was
+ * DIRTY rather than held is not kept: re-dirtied, writeback could put it
+ * on the device after this node's lease, so that one still stops.
+ */
 static bool cetrafs_keep_refusal_survivable(struct super_block *sb, struct buffer_head *bh, int status, bool reheld)
 {
     if (!cetrafs_refusal_definite(status))
@@ -2128,13 +2128,6 @@ void cetrafs_bh_deferred_settle(struct super_block *sb, struct buffer_head *bh, 
     unlock_buffer(bh);
 }
 
-/*
- * A held-back tree block refused DEFINITELY (A-4): nothing landed, its
- * journal entry -- durable, holding this image -- stays live for replay,
- * the block stays held back for the next boundary, and the boundary
- * fails with ENOSPC. That is the state a crash right before the target
- * write leaves, which replay and every peer already handle.
- */
 static bool cetrafs_tree_refusal_stops;
 cetrafs_test_param(tree_refusal_stops, cetrafs_tree_refusal_stops, bool, 0644);
 MODULE_PARM_DESC(tree_refusal_stops, "TEST ONLY: a tree-block write refused for space stops the mount, as before");
@@ -2152,8 +2145,15 @@ u64 cetrafs_tree_refusal_count(void)
     return (u64) atomic64_read(&cetrafs_tree_refusals);
 }
 
-/* A tree batch's refusal, survivable as above unless the test knob says
- * otherwise: counted and said once per call. */
+/*
+ * A held-back tree block refused DEFINITELY (A-4): nothing landed, its
+ * journal entry -- durable, holding this image -- stays live for replay,
+ * the block stays held back for the next boundary, and the boundary
+ * fails with ENOSPC. That is the state a crash right before the target
+ * write leaves, which replay and every peer already handle. Survivable
+ * unless tree_refusal_stops says otherwise: counted and said once per
+ * call.
+ */
 bool cetrafs_tree_refusal_survivable(struct super_block *sb, sector_t block, int status)
 {
     if (!cetrafs_refusal_definite(status) || READ_ONCE(cetrafs_tree_refusal_stops))

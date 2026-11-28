@@ -4707,30 +4707,6 @@ fail:
     return ret;
 }
 
-/*
- * Remove [start, end) from a tree of depth 2 or more by copying only what changes
- * (audit 2026-11-15 A-11, G-2). cetrafs_tree_build() writes every leaf
- * and interior of the file for a punch or a truncate, so one guest
- * discard on a fragmented image cost hundreds of synchronous writes with
- * the file's every I/O waiting. Here a leaf the range does not touch is
- * kept as it is, by reference; a touched leaf is written as a NEW block
- * holding its edited array (or dropped when nothing is left in it); an
- * interior naming a new or dropped leaf is written new too; the root
- * names the result. Copy-on-write, exactly as the rebuild: the old tree
- * is intact on the device until the caller publishes, and its blocks the
- * new one no longer names go only after (cetrafs_tree_free_meta_except()).
- *
- * What it reuses must be ON THE DEVICE before a record naming it is
- * (rule 8): this inode's held-back tree blocks are written first, in the
- * boundary's own journal batch.
- *
- * 0: raw's root names the new tree, *out_meta its leaf + interior count.
- * -EAGAIN: not a case for a patch (depth under 2, small enough that a
- * rebuild is one block, a split in a full leaf, nothing left); the caller
- * rebuilds, nothing was allocated. Other: failed, nothing allocated
- * survives, raw untouched. want_n / want_data are the caller's flattened
- * answer; a patch that disagrees is refused (-EAGAIN, and a WARN).
- */
 static bool cetrafs_tree_patch_off;
 cetrafs_test_param(tree_patch_off, cetrafs_tree_patch_off, bool, 0644);
 MODULE_PARM_DESC(tree_patch_off, "TEST ONLY: punch, truncate and fallocate rebuild the whole extent tree, as before G-2");
@@ -4915,6 +4891,30 @@ static int cetrafs_patch_next(struct cetrafs_tree_patch_ws *ws, int l)
     return 0;
 }
 
+/*
+ * Remove [start, end) from a tree of depth 2 or more by copying only what changes
+ * (audit 2026-11-15 A-11, G-2). cetrafs_tree_build() writes every leaf
+ * and interior of the file for a punch or a truncate, so one guest
+ * discard on a fragmented image cost hundreds of synchronous writes with
+ * the file's every I/O waiting. Here a leaf the range does not touch is
+ * kept as it is, by reference; a touched leaf is written as a NEW block
+ * holding its edited array (or dropped when nothing is left in it); an
+ * interior naming a new or dropped leaf is written new too; the root
+ * names the result. Copy-on-write, exactly as the rebuild: the old tree
+ * is intact on the device until the caller publishes, and its blocks the
+ * new one no longer names go only after (cetrafs_tree_free_meta_except()).
+ *
+ * What it reuses must be ON THE DEVICE before a record naming it is
+ * (rule 8): this inode's held-back tree blocks are written first, in the
+ * boundary's own journal batch.
+ *
+ * 0: raw's root names the new tree, *out_meta its leaf + interior count.
+ * -EAGAIN: not a case for a patch (depth under 2, small enough that a
+ * rebuild is one block, a split in a full leaf, nothing left); the caller
+ * rebuilds, nothing was allocated. Other: failed, nothing allocated
+ * survives, raw untouched. want_n / want_data are the caller's flattened
+ * answer; a patch that disagrees is refused (-EAGAIN, and a WARN).
+ */
 int cetrafs_tree_patch(struct inode *inode, cetrafs_inode_t *raw, u64 start, u64 end, const cetrafs_extent_t *add,
                        u32 add_n, u32 want_n, u64 want_data, u64 *out_meta)
 {
@@ -6946,21 +6946,6 @@ static void cetrafs_convert_widen(struct inode *inode, cetrafs_inode_t *raw, u64
     atomic64_inc(&cetrafs_convert_widened);
 }
 
-/*
- * A first write into a SPARSE file's hole allocates the aligned unit
- * around it (convert_unit_blocks, 64 KiB by default) as one preallocated
- * extent, its block in place inside it; the write's convert then marks
- * the whole unit written (cetrafs_convert_widen()). Per block, scattered
- * first writes -- a database, a guest filesystem on a thin image -- made
- * one extent each, and a thin image reached the tree's 258,064-extent
- * ceiling after about 1 GiB of scatter (audit 2026-11-15 A-1, G-1).
- *
- * Only where the whole unit is a hole inside i_size AND the block before the write is
- * one: a write right after mapped data is a sequential fill, which merges
- * into the extent before it and must not pay a zeroing for blocks it is
- * about to write anyway. Block 0 likewise. The check is one range walk,
- * on the allocation path only -- once per unit, not per mapped block.
- */
 static bool cetrafs_sparse_unit_off;
 cetrafs_test_param(sparse_unit_off, cetrafs_sparse_unit_off, bool, 0644);
 MODULE_PARM_DESC(sparse_unit_off, "TEST ONLY: a first write into a sparse hole allocates its block alone");
@@ -6995,8 +6980,24 @@ u64 cetrafs_sparse_unit_count(void)
     return (u64) atomic64_read(&cetrafs_sparse_units);
 }
 
-/* 0 with the unit start and LBA set when [start, start + unit) was
- * allocated as one run; anything else: allocate the block alone. */
+/*
+ * A first write into a SPARSE file's hole allocates the aligned unit
+ * around it (convert_unit_blocks, 64 KiB by default) as one preallocated
+ * extent, its block in place inside it; the write's convert then marks
+ * the whole unit written (cetrafs_convert_widen()). Per block, scattered
+ * first writes -- a database, a guest filesystem on a thin image -- made
+ * one extent each (A-1, G-1).
+ *
+ * Only where the whole unit is a hole inside i_size AND the block before
+ * the write is one: a write right after mapped data is a sequential fill,
+ * which merges into the extent before it and must not pay a zeroing for
+ * blocks it is about to write anyway. Block 0 likewise. The check is one
+ * range walk, on the allocation path only -- once per unit, not per
+ * mapped block.
+ *
+ * 0 with the unit start and LBA set when [start, start + unit) was
+ * allocated as one run; anything else: allocate the block alone.
+ */
 static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t *raw, sector_t iblock,
                                      enum cetrafs_gb_mode mode, u32 *out_unit, u64 *ws, u64 *ulba)
 {
