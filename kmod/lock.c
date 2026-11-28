@@ -504,7 +504,10 @@ struct cetrafs_inode_info {
      * publish, and land the OLD tree over the new one -- the rebuild
      * then frees the old tree's blocks while the device still
      * references them, and the next allocation cross-links two files.
-     * Ordering: inode_lock -> fd_pub_mutex; the mutex is a leaf. */
+     * Ordering: inode_lock -> fd_pub_mutex -> what the publish itself
+     * takes: bmap_flush_mutex (the bitmap flush ahead of the swap,
+     * cetrafs_alloc_flush_bitmaps()), then the swap's buffer lock and,
+     * without CAW, the node's CAS mutex. Not a leaf. */
     u64 fd_seq;
     struct mutex fd_pub_mutex;
 
