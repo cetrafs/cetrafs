@@ -8261,7 +8261,7 @@ static int cetrafs_foreign_reader_from_raw_mode(struct super_block *sb,
                 return 0;
             }
             cetrafs_node_test_stall_before_swap();
-            ret = cetrafs_cas_record(sb, cetrafs_inode_lba(sb, ino), cetrafs_lock_cas_mutate, &rctx);
+            ret = cetrafs_lock_cas(sb, ino, &rctx, NULL);
             if (ret < 0)
                 pr_warn_ratelimited("ino=%llu could not clear stale node %u's reader bit\n", (unsigned long long) ino,
                                     n);
@@ -8494,7 +8494,7 @@ int cetrafs_lock_clear_dead_claims(struct super_block *sb, u64 ino, u32 my_node_
         if (owner == my_node_id)
             return -EBUSY;
         /* Judged stale, fenced and replayed by the check above. */
-        ret = cetrafs_cas_record(sb, cetrafs_inode_lba(sb, ino), cetrafs_lock_cas_mutate, &ctx);
+        ret = cetrafs_lock_cas(sb, ino, &ctx, NULL);
         if (ret < 0)
             return ret;
         if (ret == 0 && ctx.moved)
