@@ -749,6 +749,71 @@ blocks. `tests/image/source_invariants.sh` refuses a bare `xchg()` of a
 knob. The measurement above covers the two hottest plain-load knobs, not
 the bare `xchg()` the rule now forbids.
 
+## 24. Background and boundary paths that keep their cost
+
+These paths were reviewed for a cheaper shape. Each keeps its present
+cost, for the reason given. The cost is written down here so that a
+later change does not mistake it for an oversight.
+
+**A deferred tree batch reads each held-back block before it writes**
+(`cetrafs_deferred_set_current()`). One 4 KiB device read per block of
+the set, one after another, at every boundary. The set is capped at half
+the journal's slots (`cetrafs_deferred_capped()`): 127 blocks at the
+default 2 MiB journal, most boundaries hold a handful. The reads are the
+check that the device still holds the image the block was held back
+against, so they must be fresh and must complete before the write they
+guard. Batching them needs asynchronous bios and a completion count on
+the path that decides whether a block may be written over.
+Cost: n read round trips per boundary, after the batch's cache flushes.
+**Guarded by:** `tests/kernel/late_flush_stale.sh`,
+`tests/kernel/deferred_settle_race.sh`.
+
+**A scrub pass re-reads the bitmap of each group with candidates**
+(`scrub_free_confirmed()`). Pass 1 reads every bit of every owned group.
+Groups with no candidate are dropped before the gap, so pass 2 touches
+only groups that have one. For those, pass 2 re-reads the bitmap and
+tests each block after the gap. That re-read is the check that the
+verdict still holds at the moment of the free (CLAUDE.md rule 15), so
+it stays. Cost: one bitmap read and a bit loop over the group's data
+blocks (262,144 for a 1 GiB group) per candidate-bearing group per cycle,
+in the background. **Guarded by:** `tests/kernel/scrub_vs_evict_free.sh`,
+`tests/kernel/scrub_skips_damaged_bitmap.sh`.
+
+**A defrag step re-reads and sorts the extent map** (`cetrafs_defrag_read_extents()`
+under `inode_lock`). The re-read is what makes a step correct after a
+concurrent change: the map is compared with the snapshot the pass began
+from, and the moved prefix is walked again, so a rewrite or a punch
+between steps is seen. Keeping a sorted list across steps would be the
+cached read rules 1 and 15 forbid. What was removed is the free loop's
+rescan of the whole map for every block (now one walk per step). The
+remaining per-step cost is a fresh flatten of the map plus an O(n log n)
+sort of it. **Guarded by:** `tests/kernel/defrag_fresh_leaf.sh`,
+`tests/kernel/defrag_prefix_moved.sh`.
+
+**A directory walk re-checks its record when any directory's install
+lands** (`cetrafs_dirent_loads_moved()`). The install counter is global,
+so an install into one directory makes every walk in the system re-read
+its own record once per block it copies, until it reads that the count
+is still. Measured: `ls -l` of 2,000 files, 11.75 s with nothing else
+running and 14.2 s with four directories being created into (+21%). A
+per-directory stamp would move the freshness gate itself (rules 2 and
+10), and the journal's replayed redos carry no directory to stamp, so
+it is not a small change. Cost stays. **Guarded by:**
+`tests/kernel/dir_walk_block_reused.sh`.
+
+**A hand-back discard is one command over a Block Group's data region**
+(`cetrafs_discard_issue()`). The region is the group's whole data area:
+1 GiB by default, and up to 0xFFFFFFFF blocks (16 TiB) with `mkfs -b`.
+It runs on the heartbeat's maintenance work item, not on the renewal
+timer, so a long UNMAP does not stop the lease renewal. What it delays
+is the next maintenance pass, and an unmount waits for a discard in
+flight. The 1-second hand-back budget is checked between groups, not
+inside one. Splitting the command would not change the lease or the
+unknown-outcome rule for the group (a group is released only after its
+whole range is known discarded). The cost is device time on a
+background path, and a loop device has none to measure.
+**Guarded by:** `tests/kernel/handback_budget_first.sh`.
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two
