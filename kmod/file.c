@@ -2980,20 +2980,14 @@ u64 cetrafs_map_yield_count(void)
  * Free the data extents of an ALREADY-FETCHED list, then the tree's
  * own meta blocks.
  *
- * Split from the fetch deliberately. Evict frees the inode NUMBER
- * first -- the bitmap CAS is what arbitrates between two evicts and
- * the scrub, so it has to come first -- and only then the blocks. If
- * the tree turned out to be unreadable at that point, the number was
- * already back in the pool and the blocks stayed allocated, referenced
- * by a record the next file to take the number would overwrite. A
- * permanent, untraceable leak.
- *
- * evict_inode says exactly this about a failed RECORD read, three
- * screens above where it frees: "the only evidence of which blocks
- * leaked disappears the moment some later file reuses the number." The
- * reasoning was right and covered one of the two ways the read can
- * fail. So the list is fetched BEFORE the arbitration now, and a fetch
- * that fails refuses the whole eviction rather than half of it.
+ * Split from the fetch deliberately. Evict's arbitration between two
+ * evicts and the scrub is the record claim (cetrafs_free_inode_begin()),
+ * and the frees follow it: the blocks first, then the number. A tree
+ * found unreadable only after the claim would leave the blocks
+ * allocated under a record the next file to take the number
+ * overwrites -- a permanent, untraceable leak. So the list is fetched
+ * BEFORE the claim, and a fetch that fails refuses the whole eviction
+ * rather than half of it.
  */
 void cetrafs_free_fetched_extents(struct inode *dir, const cetrafs_inode_t *raw, struct cetrafs_inode_extents *ex)
 {
@@ -7067,15 +7061,18 @@ static int __cetrafs_get_block(struct inode *inode,
      *
      * A regular file is normally NOT exposed: this node holds its
      * cross-node write lock (default lock), or is the sole opener
-     * (nofilelock), so no peer can be changing its record -- which is why
-     * this read stays cached on the growing-file hot path. The exception
+     * (nofilelock, where only the access rule of docs/internal/BASICS.md
+     * keeps a peer from writing it), so no peer is changing its record --
+     * which is why this read stays cached on the growing-file hot path. The exception
      * is a cross-node handoff: a peer rewriting this file's record (its
      * depth, leaf pointer, inline extents) while we map through a stale
      * cached copy sends the guest's I/O to the wrong physical blocks
      * (silent corruption). cetrafs_lock_held_for_write_locally() answers
      * "is the cache trustworthy": true while we hold the lock (default) or
-     * are the sole opener (nofilelock), false the moment a peer also opens
-     * the file -- the live-migration window -- in which case read fresh,
+     * are the sole opener (nofilelock), false once a peer also has the file
+     * open -- the live-migration window; the presence verdict is re-read at
+     * most once a second (cetrafs_inode_foreign_opener_cached()) -- in
+     * which case read fresh,
      * exactly as a directory always does. The extent tree itself is gated
      * identically in cetrafs_read_tree_bh(). This is the read half of what
      * makes nofilelock both safe across a handoff and fast when alone.
