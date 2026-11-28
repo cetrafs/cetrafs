@@ -1471,13 +1471,13 @@ int cetrafs_inode_advance_change_stamp(struct super_block *sb, u64 ino, u64 gene
 {
     struct cetrafs_fd_touch_ctx ctx = {
         .sb = sb, .ino = ino, .generation = generation, .as_node = as_node, .expect = expect};
+    u64 lba = cetrafs_inode_lba(sb, ino);
 
     if (stamped)
         *stamped = 0;
 
     if (READ_ONCE(cetrafs_replay_stamp_as_self))
         (void) cetrafs_sb_get_node_id(sb, &ctx.as_node);
-    u64 lba = cetrafs_inode_lba(sb, ino);
 
     if (!lba)
         return -EINVAL;
@@ -2068,15 +2068,16 @@ MODULE_PARM_DESC(new_record_nospc, "TEST ONLY: the next N new inode records are 
 static int __cetrafs_write_raw_inode(struct super_block *sb, u64 ino, const cetrafs_inode_t *in,
                                      bool refusable)
 {
+    const u64 rec = cetrafs_inode_lba(sb, ino);
+    cetrafs_inode_t stamped = *in;
+    struct buffer_head *bh;
+    bool serialise;
+    int ret = 0;
+
     if (S_ISDIR(cetrafs_le32(in->mode)))
         ctrace("DRECW ino=%llu size=%llu eh=%u depth=%u from=%pS\n", (unsigned long long) ino,
                (unsigned long long) cetrafs_le64(in->size), (unsigned int) cetrafs_le16(in->eh.eh_entries),
                (unsigned int) cetrafs_le16(in->eh.eh_depth), __builtin_return_address(0));
-
-    const u64 rec = cetrafs_inode_lba(sb, ino);
-    cetrafs_inode_t stamped = *in;
-    struct buffer_head *bh;
-    int ret = 0;
 
     /*
      * A SYNCHRONOUS record write publishes this inode's extents to every
@@ -2086,8 +2087,8 @@ static int __cetrafs_write_raw_inode(struct super_block *sb, u64 ino, const cetr
      * hands them out again and two files share them.
      *
      * The choke point is here rather than at each caller because every
-     * publisher passes through it: dir.c alone has eleven sync=true
-     * writes (create, mkdir, link, rename, ...), each able to publish a
+     * publisher passes through it: dir.c's record writes (create, mkdir,
+     * link, rename, ...) are each able to publish a
      * dirent block allocated moments earlier. A rule every caller must
      * remember is one some caller will forget -- and the directory's own
      * block was among the six this bug corrupted.
@@ -2130,7 +2131,7 @@ static int __cetrafs_write_raw_inode(struct super_block *sb, u64 ino, const cetr
      * MISCOMPARE and retry against the new image -- which is the whole
      * point of having it, and serialising there would throw it away.
      */
-    bool serialise = !cetrafs_sb_caw_available(sb);
+    serialise = !cetrafs_sb_caw_available(sb);
 
     if (serialise)
         cetrafs_sb_cas_lock(sb);

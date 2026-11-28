@@ -887,6 +887,7 @@ static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const
     if (S_ISREG(inode->i_mode) && !READ_ONCE(cetrafs_xattr_swap_unguarded)) {
         void *img;
         u64 lba = 0;
+        bool no_copy_block = false;
 
         bh = cetrafs_blk_tail_bread(sb, inode->i_ino, cetrafs_inode_get_generation(inode), cetrafs_le64(raw.xattr_block), CETRAFS_XATTR_TAIL_MAGIC, "xattr");
         if (!bh)
@@ -900,7 +901,6 @@ static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const
         brelse(bh);
         if (!img)
             return -ENOMEM;
-        bool no_copy_block = false;
 
         ret = cetrafs_xattr_edit(img, name, value, size, flags, &any_left);
         if (!ret)
@@ -1046,11 +1046,11 @@ ssize_t cetrafs_listxattr(struct dentry *dentry, char *list, size_t size)
     const cetrafs_xattr_entry_t *arr;
     size_t total = 0;
     unsigned int i;
+    void *blk;
+    int ret;
 
     if (cetrafs_sb_is_fenced(inode->i_sb))
         return -EIO;
-    void *blk;
-    int ret;
 
     ret = cetrafs_xattr_read_block(inode, &blk); /* same rules as xattr_get above */
     if (ret)
