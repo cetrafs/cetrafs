@@ -444,6 +444,19 @@ static int cetrafs_deferred_collect(struct xarray *xa, struct list_head *head, s
     return 0;
 }
 
+/* Drop what cetrafs_deferred_collect() handed out: the references, then the arrays. */
+static void cetrafs_deferred_collect_put(struct buffer_head **bhs, u32 *crcs, struct cetrafs_journal_owner *owners,
+                                         unsigned int n)
+{
+    unsigned int i;
+
+    for (i = 0; i < n; i++)
+        brelse(bhs[i]);
+    kvfree(bhs);
+    kvfree(crcs);
+    kvfree(owners);
+}
+
 /*
  * Keep an inode's held-back set small enough to be ONE journal batch,
  * which is what makes a boundary atomic (cetrafs_journal_write_deferred()):
@@ -1140,7 +1153,7 @@ int cetrafs_deferred_flush_inode(struct inode *inode, bool mapping_locked)
     struct xarray *xa = cetrafs_sb_deferred(sb);
     struct buffer_head **bhs;
     struct cetrafs_journal_owner *owners;
-    unsigned int n, i;
+    unsigned int n;
     u32 *crcs;
     int ret;
 
@@ -1161,11 +1174,7 @@ int cetrafs_deferred_flush_inode(struct inode *inode, bool mapping_locked)
         cetrafs_lock_tree_superseded(inode);
     if (!mapping_locked)
         filemap_invalidate_unlock_shared(inode->i_mapping);
-    for (i = 0; i < n; i++)
-        brelse(bhs[i]);
-    kvfree(bhs);
-    kvfree(crcs);
-    kvfree(owners);
+    cetrafs_deferred_collect_put(bhs, crcs, owners, n);
     return ret;
 }
 
@@ -1228,18 +1237,14 @@ static int cetrafs_deferred_flush_list(struct super_block *sb, struct inode *in_
 {
     struct buffer_head **bhs;
     struct cetrafs_journal_owner *owners;
-    unsigned int n, i;
+    unsigned int n;
     u32 *crcs;
     int r;
 
     r = cetrafs_deferred_collect(cetrafs_sb_deferred(sb), head, &bhs, &crcs, &owners, &n);
     if (!r && n)
         r = cetrafs_deferred_write_by_inode(sb, in_core, bhs, crcs, owners, n, no_inode);
-    for (i = 0; i < n; i++)
-        brelse(bhs[i]);
-    kvfree(bhs);
-    kvfree(crcs);
-    kvfree(owners);
+    cetrafs_deferred_collect_put(bhs, crcs, owners, n);
     return r;
 }
 
