@@ -728,6 +728,21 @@ each page's allocation moves the key, so the hole is never reused
 under which a remembered hole hides writes, and `ext_cache_skip_drop=1`
 alone, under which the key by itself keeps them visible).
 
+## 23. Test-only knobs stay in the release module
+
+About 700 `cetrafs_test_param()` knobs are compiled into every build,
+including some read on the per-block path. They stay: the module the
+suites prove is the module that ships, and a build with them compiled
+out would be a different, untested module. Each is a `READ_ONCE()` of a
+module-local variable behind `unlikely()`, and the per-block ones were
+measured on an FC LUN at well under a nanosecond per block (0.13 and
+0.3 ns per block for the two hottest, over 32 GiB of buffered writes),
+against a budget of about 0.5 us.
+
+**Rule:** a new knob on the per-block path is a plain
+`READ_ONCE(var)` test, never a function call, a lock or a shared
+cache line written per block.
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two
