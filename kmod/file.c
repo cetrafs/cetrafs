@@ -6635,9 +6635,17 @@ static int cetrafs_tree_append_inner(struct inode *inode,
  * (directories have no mmap and no preallocation, so invalidate_lock
  * guards nothing there). The lockdep asserts in the tree sit behind
  * S_ISREG gates and state the regular-file half; no test kernel has
- * lockdep, so this counts what they would catch (tree_lock_violations in
- * info; tests/kernel/tree_writer_lock.sh). tree_lock_check_dir_inval is
- * the control: it expects invalidate_lock of a directory too.
+ * lockdep, so this is the stand-in (tree_lock_violations in info;
+ * tests/kernel/tree_writer_lock.sh). It is weaker than lockdep:
+ * rwsem_is_locked() asks whether ANY task holds the lock, not this one
+ * (a module cannot ask "do I hold it" -- the owner word's flag bits are
+ * private to the rwsem code, and a shared holder has no owner), so an
+ * append missing its lock while another task holds it -- a fault or a
+ * truncate on the same file, a lookup holding a directory's i_rwsem
+ * shared -- counts as clean. It finds a missing lock only where one
+ * actor works an inode at a time, which is how its suite runs it.
+ * tree_lock_check_dir_inval is the control: it expects invalidate_lock
+ * of a directory too.
  */
 static bool cetrafs_tree_lock_check;
 cetrafs_test_param(tree_lock_check, cetrafs_tree_lock_check, bool, 0644);

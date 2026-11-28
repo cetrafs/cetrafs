@@ -16,7 +16,8 @@
 
 /*
  * Test-only: widen the gap between evict's verdict (fresh record, same
- * generation, nlink still zero) and the bitmap CAS that acts on it.
+ * generation, nlink still zero) and the claim on the record that acts on
+ * it (cetrafs_free_inode_begin()); the stall sits before that claim.
  * Production keeps that gap as narrow as it can; the point of the guard
  * is that "narrow" is not "closed", which is only demonstrable if
  * something can be driven into it.
