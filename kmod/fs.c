@@ -206,7 +206,7 @@ struct cetrafs_bg_chunk {
      * BGs whose DATA BITMAP carries allocation bits this node has not
      * made durable yet.
      *
-     * An allocation sets its bit with sync=false (one synchronous
+     * An allocation sets its bit in cache only (one synchronous
      * bitmap write per block is the per-block cost PERFORMANCE.md
      * forbids), so the bit lives in the buffer cache until writeback.
      * That is fine while the extent referencing the block is equally

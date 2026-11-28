@@ -6546,7 +6546,7 @@ static int cetrafs_tree_append_inner(struct inode *inode,
      * journaled at once. Either way it can reach the device before the
      * allocation bitmap bit for the block it names: the block device's
      * own flusher writes dirty buffers in whatever order it likes, and
-     * the bit was set with sync=false. A crash then leaves a tree naming
+     * the bit was set in cache, not written through. A crash then leaves a tree naming
      * a block every node reads as FREE (rule 8;
      * tests/kernel/leaf_before_bitmap.sh, 3 of 3 rounds before this).
      * So no tree block is edited while any allocation bit is still only

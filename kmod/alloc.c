@@ -328,21 +328,16 @@ static int cetrafs_bitmap_find_run(struct super_block *sb, u64 bmap_lba, u64 nbl
 }
 
 /*
- * 'sync': write the changed bitmap block through to the device before
- * returning. No caller passes true today. These helpers serve the per-BG
- * DATA bitmaps, which only the owning node ever touches, so no peer's
- * read ordering depends on the write's durability (see
- * cetrafs_alloc_data_block()'s caller passing sync=false); a durability
- * boundary flushes them in one batch (cetrafs_alloc_flush_bitmaps()).
- * The global inode bitmap, the one a peer races for, does not come
- * through here: it is claimed by compare-and-write (below). This used
- * to sync every change, which cost a synchronous device round trip per
- * allocated block for bookkeeping no other node could race against.
+ * The bit helpers below change the cached bitmap block and leave it
+ * dirty; they never write it through. They serve the per-BG DATA
+ * bitmaps, which only the owning node changes, and a durability boundary
+ * flushes them in one batch (cetrafs_alloc_flush_bitmaps()). The global
+ * inode bitmap, the one a peer races for, does not come through here: it
+ * is claimed by compare-and-write.
  */
 struct cetrafs_alloc_bit_ctx {
     struct super_block *sb;
     u64 nbits;
-    bool sync;
     long idx;
 };
 
@@ -357,12 +352,8 @@ static int cetrafs_alloc_bit_blk(u64 blk, struct buffer_head *bh, u64 off, u64 n
     idx = off < CETRAFS_BMAP_BUF_BITS ? cetrafs_bmap_bit(blk, off) : c->nbits;
     if (idx >= c->nbits)
         return 0;
-    /* Buffer lock across the modification -- see
-     * cetrafs_bitmap_free_bit(). Note sync_dirty_buffer() takes the lock
-     * itself, so it must come after the update, never inside it. */
+    /* Buffer lock across the modification -- see cetrafs_bitmap_free_bit(). */
     cetrafs_bmap_change(c->sb, bh, off, true);
-    if (c->sync) /* no caller passes true today */
-        (void) cetrafs_sync_buffer(c->sb, bh);
     c->idx = (long) idx;
     return CETRAFS_BW_STOP;
 }
@@ -371,14 +362,13 @@ static int cetrafs_alloc_bit_blk(u64 blk, struct buffer_head *bh, u64 off, u64 n
  * Scan a dense, byte-wise LSB-first bitmap (the same convention mkfs.c
  * writes) spanning 'nblocks' consecutive blocks starting at absolute LBA
  * 'bmap_lba', for the first clear bit among the first 'nbits' bits. On
- * success, sets that bit in the cached bitmap block (written back later
- * unless 'sync').
+ * success, sets that bit in the cached bitmap block (written back later).
  * Returns the bit index (>= 0), or a negative errno (-ENOSPC if none free,
  * -EIO on a read failure).
  */
-static long cetrafs_bitmap_alloc_bit(struct super_block *sb, u64 bmap_lba, u64 nblocks, u64 nbits, bool sync)
+static long cetrafs_bitmap_alloc_bit(struct super_block *sb, u64 bmap_lba, u64 nblocks, u64 nbits)
 {
-    struct cetrafs_alloc_bit_ctx c = {.sb = sb, .nbits = nbits, .sync = sync, .idx = -ENOSPC};
+    struct cetrafs_alloc_bit_ctx c = {.sb = sb, .nbits = nbits, .idx = -ENOSPC};
     int err = cetrafs_bmap_walk(sb, bmap_lba, nblocks, nbits, 0, CETRAFS_BW_SCAN, cetrafs_alloc_bit_blk, &c);
 
     return err < 0 ? err : c.idx;
@@ -405,22 +395,20 @@ static int cetrafs_bitmap_try_alloc_exact(struct super_block *sb,
                                           u64 bmap_lba,
                                           u64 nblocks,
                                           u64 nbits,
-                                          u64 bit,
-                                          bool sync);
+                                          u64 bit);
 static int cetrafs_bitmap_test_bit(struct super_block *sb, u64 bmap_lba, u64 nblocks, u64 bit, bool *out_set);
 
 static long cetrafs_bitmap_alloc_run_start(struct super_block *sb,
                                            u64 bmap_lba,
                                            u64 nblocks,
                                            u64 nbits,
-                                           u64 run_min,
-                                           bool sync)
+                                           u64 run_min)
 {
     u64 start, len;
     int err;
 
     if (run_min <= 1)
-        return cetrafs_bitmap_alloc_bit(sb, bmap_lba, nblocks, nbits, sync);
+        return cetrafs_bitmap_alloc_bit(sb, bmap_lba, nblocks, nbits);
     err = cetrafs_bitmap_find_run(sb, bmap_lba, nblocks, nbits, 0, run_min, &start, &len);
     /* Allocate the run's FIRST bit via the exact-claim helper (it
      * re-reads the bit's own block; the run's head can't have been taken
@@ -429,13 +417,12 @@ static long cetrafs_bitmap_alloc_run_start(struct super_block *sb,
      * collapsing everything to -ENOSPC once made a device read error
      * read as "no space left" with gigabytes free. */
     if (!err)
-        err = cetrafs_bitmap_try_alloc_exact(sb, bmap_lba, nblocks, nbits, start, sync);
+        err = cetrafs_bitmap_try_alloc_exact(sb, bmap_lba, nblocks, nbits, start);
     return err ? err : (long) start;
 }
 
-/* Clear bit 'bit' in the same kind of bitmap described above. Same
- * 'sync' reasoning as cetrafs_bitmap_alloc_bit() above. */
-static int cetrafs_bitmap_free_bit(struct super_block *sb, u64 bmap_lba, u64 nblocks, u64 bit, bool sync)
+/* Clear bit 'bit' in the same kind of bitmap described above. */
+static int cetrafs_bitmap_free_bit(struct super_block *sb, u64 bmap_lba, u64 nblocks, u64 bit)
 {
     const u64 blk = cetrafs_bmap_blk(bit), off = cetrafs_bmap_off(bit);
     struct buffer_head *bh;
@@ -455,8 +442,6 @@ static int cetrafs_bitmap_free_bit(struct super_block *sb, u64 bmap_lba, u64 nbl
      * half of the hazard that cost 12 of 292 directory entries. The
      * sector's checksum is restamped inside the same bracket. */
     cetrafs_bmap_change(sb, bh, off, false);
-    if (sync) /* no caller passes true today */
-        (void) cetrafs_sync_buffer(sb, bh);
     brelse(bh);
 
     return 0;
@@ -475,8 +460,7 @@ static int cetrafs_bitmap_try_alloc_exact(struct super_block *sb,
                                           u64 bmap_lba,
                                           u64 nblocks,
                                           u64 nbits,
-                                          u64 bit,
-                                          bool sync)
+                                          u64 bit)
 {
     const u64 blk = cetrafs_bmap_blk(bit), off = cetrafs_bmap_off(bit);
     struct buffer_head *bh;
@@ -494,8 +478,6 @@ static int cetrafs_bitmap_try_alloc_exact(struct super_block *sb,
         return -ENOSPC; /* already taken -- caller falls back to first-fit */
     }
     cetrafs_bmap_change(sb, bh, off, true);
-    if (sync) /* no caller passes true today */
-        (void) cetrafs_sync_buffer(sb, bh);
     brelse(bh);
 
     return 0;
@@ -2780,7 +2762,7 @@ int cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 *out_lba)
         for (t = 0; t < ARRAY_SIZE(run_targets) && bit == -ENOSPC; t++)
             bit = cetrafs_bitmap_alloc_run_start(sb, bg.start_block + bg.off_data_bmap,
                                                  bg.off_data_region - bg.off_data_bmap, bg.data_block_count,
-                                                 run_targets[t], /*sync=*/false);
+                                                 run_targets[t]);
     }
     if (bit >= 0) {
         cetrafs_bg_adjust_free_blocks(sb, bg_id, -1);
@@ -2892,8 +2874,7 @@ int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferr
                 return -EAGAIN;
             }
             ret = cetrafs_bitmap_try_alloc_exact(sb, bg.start_block + bg.off_data_bmap,
-                                                 bg.off_data_region - bg.off_data_bmap, bg.data_block_count, bit,
-                                                 /*sync=*/false);
+                                                 bg.off_data_region - bg.off_data_bmap, bg.data_block_count, bit);
             if (ret == 0) {
                 cetrafs_bg_adjust_free_blocks(sb, bg_id, -1);
                 cetrafs_sb_note_bmap_alloc(sb, bg_id);
@@ -2924,7 +2905,7 @@ int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferr
  * recreate the fragmentation being healed. Scans for the run under the
  * node-local alloc mutex and sets every bit before releasing it, so a
  * concurrent local allocation can't bite a hole in the middle of the
- * claimed run. sync=false like every own-BG bitmap write (this node is
+ * claimed run. Left dirty like every own-BG bitmap write (this node is
  * the BG's only writer; durability comes at the caller's own boundary).
  */
 /*
@@ -2981,8 +2962,7 @@ u32 cetrafs_alloc_run_after(struct super_block *sb, u32 bg_id, u64 start_lba, u3
     if (READ_ONCE(cetrafs_run_claim_per_bit)) { /* test-only: the old per-bit claims */
         while (got < max && first_bit + got < bg.data_block_count) {
             atomic64_inc(&cetrafs_run_claim_bmap_lookups);
-            if (cetrafs_bitmap_try_alloc_exact(sb, bmap_lba, bmap_blocks, bg.data_block_count, first_bit + got,
-                                               /*sync=*/false))
+            if (cetrafs_bitmap_try_alloc_exact(sb, bmap_lba, bmap_blocks, bg.data_block_count, first_bit + got))
                 break;
             got++;
         }
@@ -3107,8 +3087,7 @@ int cetrafs_alloc_data_run_resv(struct super_block *sb, u32 bg_id, u64 count, u6
             if (b == 1 && READ_ONCE(cetrafs_run_alloc_fail_once) && xchg(&cetrafs_run_alloc_fail_once, false))
                 ret = -EIO; /* test-only; see the parameter */
             else if (atomic64_inc_return(&cetrafs_defrag_run_bmap_lookups))
-                ret = cetrafs_bitmap_try_alloc_exact(sb, bmap_lba, bmap_blocks, bg.data_block_count, run_start + b,
-                                                     /*sync=*/false);
+                ret = cetrafs_bitmap_try_alloc_exact(sb, bmap_lba, bmap_blocks, bg.data_block_count, run_start + b);
             if (ret) {
                 int err = ret;
 
@@ -3134,7 +3113,7 @@ int cetrafs_alloc_data_run_resv(struct super_block *sb, u32 bg_id, u64 count, u6
 
                     if (!(b & 4095))
                         cond_resched();
-                    rc = cetrafs_bitmap_free_bit(sb, bmap_lba, bmap_blocks, run_start + b, false);
+                    rc = cetrafs_bitmap_free_bit(sb, bmap_lba, bmap_blocks, run_start + b);
 
                     if (rc)
                         pr_err_ratelimited("defrag run alloc: could not give back bit %llu of BG %u (%d) -- left "
@@ -3585,7 +3564,7 @@ int cetrafs_data_block_is_allocated(struct super_block *sb, u64 lba, bool *out_s
  * Costs one bitmap write per BG allocated from since the last boundary,
  * NOT one per block: the per-block synchronous bitmap write is exactly
  * the cost PERFORMANCE.md forbids, and this is why the allocator can go
- * on using sync=false.
+ * on leaving its bits dirty in cache.
  */
 /*
  * Test-only: fail every bitmap-block sync at the durability boundary
@@ -4420,7 +4399,7 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
                 continue;
             }
             ret = cetrafs_bitmap_free_bit(sb, bg.start_block + bg.off_data_bmap,
-                                          bg.off_data_region - bg.off_data_bmap, bit + b, /*sync=*/false);
+                                          bg.off_data_region - bg.off_data_bmap, bit + b);
             if (ret)
                 break;
             atomic64_inc(&cetrafs_free_bmap_lookups);
@@ -4764,7 +4743,7 @@ int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 e
                 continue; /* already free: re-applied entry, or double-queued -- skip the count too */
             }
             ret = cetrafs_bitmap_free_bit(sb, bg.start_block + bg.off_data_bmap,
-                                          bg.off_data_region - bg.off_data_bmap, bit + b, /*sync=*/false);
+                                          bg.off_data_region - bg.off_data_bmap, bit + b);
             if (ret)
                 break;
             atomic64_inc(&cetrafs_pf_apply_bmap_lookups);
@@ -5566,7 +5545,7 @@ MODULE_PARM_DESC(bg_release_skip_bitmap_scan, "test-only: hand back a Block Grou
  * count one too high released live data to whoever claimed next.
  *
  * And the bitmap must be ON THE DEVICE before the release CAS: frees
- * clear bits with sync=false, so this node's cached block can be dirty,
+ * clear bits in cache only, so this node's cached block can be dirty,
  * and the claimer reads the device. Worse than a stale read, our later
  * writeback would put our image back over the claimer's allocations.
  * Synced here, the blocks are clean and can be dropped after the CAS

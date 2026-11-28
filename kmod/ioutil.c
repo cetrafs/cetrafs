@@ -2501,7 +2501,7 @@ void cetrafs_invalidate_block(struct super_block *sb, sector_t block)
  *
  * Fenced means a peer has declared this node dead and taken its Zone
  * Groups, locks and journal; from then on every image this node had
- * dirtied -- allocation bitmaps set with sync=false, tree blocks waiting
+ * dirtied -- allocation bitmaps set in cache, tree blocks waiting
  * for a boundary -- is a write aimed at blocks somebody else now owns.
  * The entry points refuse new writes and writepages refuses file data,
  * but what was already dirty in the block device's cache went out with
