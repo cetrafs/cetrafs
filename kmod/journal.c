@@ -1461,7 +1461,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
      * durable before this may legally reach the device -- which is why the
      * buffer was held locked until here. But the wait_on_buffer() above
      * only means the journal WRITE completed, and on a volatile write
-     * cache (the deployment LUN reports write-back) completed is not
+     * cache (shared LUNs commonly report write-back) completed is not
      * durable: a reordering cache could land this in-place write and lose
      * the journal entry across a crash, leaving a torn target with nothing
      * to redo it. Flush the cache so the entry is genuinely on the platter

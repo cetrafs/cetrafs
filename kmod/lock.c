@@ -4376,7 +4376,7 @@ static int cetrafs_lock_publish_and_clear(struct inode *inode, cetrafs_inode_t *
         /* Suspended (lock_mode is NONE by our own doing) or a
          * nofilelock mount (this open never claimed it): nothing to
          * clear. But a publish that failed is still this close's
-         * unfinished work -- nofilelock is the datastore mode, and the
+         * unfinished work -- nofilelock is the VM-datastore mode, and the
          * last writer's close before a migration is where it lands.
          * Returned, so the caller queues it for the heartbeat
          * (cetrafs_lock_retry_deferred()) like any other (audit

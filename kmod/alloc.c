@@ -1798,9 +1798,8 @@ static u32 cetrafs_bg_crc_verify(const void *raw)
 }
 
 /* Calls to cetrafs_read_bg_geom(). The lookup that answers "which Block
- * Group holds this LBA" used to scan the whole table -- 2047 of these
- * per call on the deployment LUN, 1.3-2.7 ms measured. O(1) arithmetic
- * replaced it; this counter is how a test can tell the difference. */
+ * Group holds this LBA" is O(1) arithmetic, not a scan of the table;
+ * this counter is how a test can tell the difference. */
 static atomic64_t cetrafs_bg_geom_reads = ATOMIC64_INIT(0);
 
 u64 cetrafs_bg_geom_read_count(void)
@@ -1808,12 +1807,6 @@ u64 cetrafs_bg_geom_read_count(void)
     return (u64) atomic64_read(&cetrafs_bg_geom_reads);
 }
 
-/* CLAUDE.md cross-node review rules): the kernel used to
- * trust BG descriptors without ever verifying their checksum -- and a
- * cross-node reader (a peer's statfs, a foreign free resolving
- * owner_zg) can observe the owning node's in-flight counter write torn.
- * Verify + retry with a forced-fresh re-read, same shape as every other
- * checksummed-record reader; only a persistent mismatch is -EUCLEAN. */
 /* TEST ONLY: accept any in-bounds layout, as before audit 2026-11-15
  * BL-33 (tests/kernel/bg_layout_exact.sh). */
 static bool cetrafs_bg_layout_any;
@@ -1826,8 +1819,7 @@ MODULE_PARM_DESC(bg_layout_any, "TEST ONLY: accept a Block Group descriptor whos
  * bitmap flush address bitmap blocks from start_block + off_data_bmap,
  * the flush walks off_data_region - off_data_bmap of them in u32 (an
  * inverted pair wrapped to ~4 billion blocks under sync(2)), and the
- * scrub sizes its buffer from data_block_count. cetrafs.h said these
- * were "checked when read"; until now only the checksum was.
+ * scrub sizes its buffer from data_block_count.
  *
  * Every field is checked against the superblock's data area, never
  * against a computed position: a grown volume's Block Groups are not
@@ -1877,7 +1869,11 @@ static bool cetrafs_bg_geom_sane(const cetrafs_superblock_t *raw_sb, u32 bg_id, 
 
 /*
  * Read and check one descriptor against an EXPLICIT layout: the
- * superblock copy it is judged by and the address it lives at. The
+ * superblock copy it is judged by and the address it lives at. A
+ * cross-node reader (a peer's statfs, a foreign free resolving
+ * owner_zg) can observe the owning node's in-flight descriptor write
+ * torn, so the checksum is verified and a mismatch retried with a
+ * forced-fresh re-read; only a persistent one is -EUCLEAN. The
  * mount and a live layout refresh call this with a layout that is not
  * published yet -- the published one does not know these Block Groups
  * -- and 'fresh' forces even the first read past the cache, since a
@@ -3282,7 +3278,7 @@ static int cetrafs_bg_id_for_lba_once(struct super_block *sb, u64 lba, u32 *out_
      * is arithmetic -- compute it and VERIFY, instead of scanning.
      *
      * The scan below reads (and CRC32Cs) every BG descriptor in the
-     * volume. On the 2 TB deployment LUN that is 2047 descriptors, and
+     * volume. On a 2 TB shared LUN that is 2047 descriptors, and
      * it was measured at 1.3-2.7 MILLISECONDS per call by
      * function_graph -- on the free path, several times per 4 KiB
      * write. Random 4 KiB writes into preallocated space ran at 48 IOPS

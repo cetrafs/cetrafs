@@ -223,7 +223,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
      * and anything polling this file (the Proxmox storage plugin, a
      * monitoring loop, me with a diagnostic one-liner) made the whole
      * volume's descriptors cold over and over. Measured on the
-     * deployment LUN as bg_desc_refreshed climbing from 3840 to 13440
+     * shared LUN as bg_desc_refreshed climbing from 3840 to 13440
      * while a guest was writing: ~9600 device reads competing with it
      *. docs/PERFORMANCE.md invariant 3 predicted exactly
      * this and named pvestatd as the trigger.

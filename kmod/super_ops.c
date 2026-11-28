@@ -229,7 +229,7 @@ static int cetrafs_sync_fs(struct super_block *sb, int wait)
         int ret = pret ? pret : bret ? bret : hret ? hret : cret ? cret : dret;
 
         /* sync(2), syncfs(2) and unmount promise the data is durable,
-         * and a deployment LUN's write cache may well be volatile: a
+         * and a shared LUN's write cache may well be volatile: a
          * write that completed is not one that survives power loss. The
          * VFS writes the block device out only AFTER this call, so do it
          * here, then flush the cache. fsync already did this per file;

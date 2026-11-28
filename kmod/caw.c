@@ -145,7 +145,7 @@ MODULE_PARM_DESC(caw_probe, "device to run a read-only ATS/CAW capability probe 
  */
 /* TEST ONLY: make the next COMPARE AND WRITE issued over a dm path fail
  * with a transport error, once. A second real path to the same LUN
- * cannot be fabricated on a single-path test box, so this is what
+ * cannot be fabricated on a single-path machine, so this is what
  * exercises the rotation in dmpath.c: the failure must be absorbed by a
  * retry on a re-resolved path, not surface to the caller. Off in
  * production. */
@@ -1056,10 +1056,10 @@ static int cetrafs_cas_flush_block(struct super_block *sb, u64 fs_lba)
  * file-domain publish -- fsync, fdatasync, writeback, close -- returned
  * -EINVAL.
  *
- * None of our own hardware can show that. The test LUN is 512-byte
- * logical, and a loop device has no CAW at all, so the region is 512
- * either way and region 1 always exists. The bug was reported from a
- * 4Kn target and is invisible to the whole gate without this knob.
+ * A 512-byte-logical LUN cannot show that, and a loop device has no
+ * CAW at all, so the region is 512 either way and region 1 always
+ * exists. The bug was reported from a 4Kn target and is invisible to
+ * the whole test suite without this knob.
  *
  * Honoured ONLY where there is no CAW. With a real CAW the region size
  * is a property of the device: the swap is issued as one logical block

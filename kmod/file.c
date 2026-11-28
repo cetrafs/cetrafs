@@ -7529,7 +7529,7 @@ relookup:
         /*
          * Speculative run first. __block_write_begin() asks for exactly
          * ONE block, so without this every 4 KiB of a buffered write is
-         * its own allocator call -- measured on the deployment LUN as
+         * its own allocator call -- measured on a shared LUN as
          * 588,415 calls for a 2.24 GiB qemu-img convert, with map_calls
          * at zero (every one of them an allocation).
          *
@@ -8579,7 +8579,7 @@ static int cetrafs_zero_range(struct address_space *mapping, loff_t from, size_t
  * This is what qemu asks for when a qcow2 is created with
  * preallocation=metadata. Without it the request fails EOPNOTSUPP and
  * glibc's posix_fallocate falls back to WRITING ZEROES over the whole
- * range: measured on the deployment LUN as a 32 GiB image create
+ * range: measured on a shared LUN as a 32 GiB image create
  * allocating 280,091 blocks (1.07 GiB) and taking 11 seconds.
  *
  * Blocks already mapped are skipped -- fallocate must not disturb data
@@ -10203,11 +10203,10 @@ static int cetrafs_setattr_locked(struct mnt_idmap *idmap, struct dentry *dentry
     if (ret)
         return ret;
 
-    /* CLAUDE.md cross-node review rules): a record
-     * exclusively locked by a LIVE other node is that node's to write --
-     * path-based truncate(2)/chmod/chown never go through .open, so the
-     * whole-file lock never gated them, letting one node shrink (and
-     * FREE the blocks of!) a file another node was actively streaming
+    /* A record exclusively locked by a LIVE other node is that node's to
+     * write -- path-based truncate(2)/chmod/chown never go through .open,
+     * so the whole-file lock does not gate them, and one node could
+     * shrink (and FREE the blocks of!) a file another node is streaming
      * to. Same refusal unlink already applies, for the same reason; a
      * stale holder doesn't block (and its journal gets replayed first
      * inside the check, same as unlink's path). Directories/symlinks
@@ -10527,7 +10526,7 @@ int cetrafs_flush_tree_blocks(struct inode *inode, const cetrafs_inode_t *raw, b
  */
 /* TEST ONLY: fsync_meta's final cache flush is skipped -- the negative
  * control of tests/crash/fsync_volatile.sh. Only that flush, not the
- * ones inside the metadata publishes, so the rig must show what the
+ * ones inside the metadata publishes, so the crash test must show what the
  * final flush alone was covering. */
 static bool cetrafs_fsync_flush_skip;
 cetrafs_test_param(fsync_flush_skip, cetrafs_fsync_flush_skip, bool, 0644);

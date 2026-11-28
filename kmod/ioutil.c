@@ -386,7 +386,7 @@ void cetrafs_bh_begin_update(struct buffer_head *bh)
  * the call site is the point: the lock and the snapshot come from one
  * call, so a caller cannot read the "prior" image a modification too
  * late. Costs one 4 KiB CRC (~0.5 us) on paths that are already doing a
- * synchronous device round trip (~38 ms on the deployment LUN), and
+ * synchronous device round trip (~38 ms on a shared LUN), and
  * never runs on the per-block data path -- see docs/PERFORMANCE.md
  * invariant 1 before moving it anywhere else.
  */
@@ -3056,7 +3056,7 @@ MODULE_PARM_DESC(publish_flush_stall_ms, "TEST ONLY: sleep this long before each
  * Make every write that has COMPLETED so far durable: a cache flush.
  *
  * Completed is not durable. On a volatile write cache -- and a
- * deployment LUN may well be write-back -- two writes that completed in
+ * shared LUN may well be write-back -- two writes that completed in
  * order can survive a power cut in either order, or one without the
  * other. Every publish is an ordering claim of that kind: the record
  * names blocks whose data, leaves and bitmap bits were written first
