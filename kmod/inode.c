@@ -245,18 +245,6 @@ static u64 cetrafs_file_seq_new_as(struct super_block *sb, u32 node_id)
     return ((u64) (node_id & 0xFFFFu) << CETRAFS_FILE_SEQ_NODE_SHIFT) | val;
 }
 
-/* A file_seq carrying WHO stamped it -- see the layout comment on the
- * field. The node id must survive intact, so it is placed, not xor'd:
- * cetrafs_inode_new_generation() xors the id into the high byte, which
- * is fine for a value only ever compared for equality but cannot be
- * decoded back. */
-u64 cetrafs_file_seq_new(struct super_block *sb)
-{
-    u32 node_id = 0;
-
-    (void) cetrafs_sb_get_node_id(sb, &node_id);
-    return cetrafs_file_seq_new_as(sb, node_id);
-}
 
 /*
  * The one writer of fd_checksum (tests/image/source_invariants.sh):

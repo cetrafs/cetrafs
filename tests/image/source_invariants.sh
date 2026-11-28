@@ -1926,7 +1926,7 @@ CALLS="$(grep -c 'cetrafs_dmpath_resolve(bdev' "$K/dmpath.c" || true)"
     fail "dm path NOFS: a resolution outside a NOFS scope at: $(echo $NOFS)"
 
 # N3 (audit 2026-11-05): defrag freed with kfree() the array
-# cetrafs_tree_flatten() grows with kvrealloc(). Past one page that can be
+# cetrafs_tree_flatten_for() grows with kvrealloc(). Past one page that can be
 # vmalloc memory, and kfree() of a vmalloc address is an oops or slab
 # corruption -- under memory fragmentation only, so no runtime test sees
 # it on demand. The question is mechanical: of every pointer filled by a
@@ -1935,7 +1935,7 @@ CALLS="$(grep -c 'cetrafs_dmpath_resolve(bdev' "$K/dmpath.c" || true)"
 # KV_OUT names those functions; the check below refuses a new one that
 # returns kv memory through an out-parameter without being listed.
 log "checking nothing kv/vmalloc-allocated is freed with kfree() (N3)"
-KV_OUT='cetrafs_tree_flatten|cetrafs_tree_flatten_for|cetrafs_tree_flatten_max|cetrafs_inode_sorted_runs|cetrafs_smap_window|cetrafs_tree_meta_set'
+KV_OUT='cetrafs_tree_flatten_for|cetrafs_tree_flatten_max|cetrafs_inode_sorted_runs|cetrafs_smap_window|cetrafs_tree_meta_set'
 # Not kv out-parameters, though the scan below reads them so: their
 # out-parameter is a count, and their kv memory is freed inside.
 KV_OUT_NOT='cetrafs_tree_patch'
@@ -1979,7 +1979,7 @@ UNLISTED="$(awk '
     fail "allocator family: these hand out kv memory by out-parameter and are not in KV_OUT: $(echo $UNLISTED)"
 # Negative control: the check must catch the shape it exists for.
 NEGSRC="$(ct_tmp kvneg).c"
-printf 'static int f(void)\n{\n    cetrafs_extent_t *flat = NULL;\n    int r = cetrafs_tree_flatten(inode, raw, &flat, &n);\n    kfree(flat);\n}\nstatic int g(void)\n{\n    p = kvmalloc_array(n, 8, GFP_NOFS);\n    kfree(p);\n}\n' >"$NEGSRC"
+printf 'static int f(void)\n{\n    cetrafs_extent_t *flat = NULL;\n    int r = cetrafs_tree_flatten_for(inode, raw, &flat, &n, false, 0);\n    kfree(flat);\n}\nstatic int g(void)\n{\n    p = kvmalloc_array(n, 8, GFP_NOFS);\n    kfree(p);\n}\n' >"$NEGSRC"
 [ "$(kv_kfree "$NEGSRC" | wc -l)" = 2 ] && pass "allocator family: control -- both planted kfree()s of kv memory are caught" ||
     fail "allocator family: control -- the check caught $(kv_kfree "$NEGSRC" | wc -l) of 2 planted kfree()s"
 
@@ -2270,8 +2270,8 @@ printf '    inode->i_mode = cetrafs_le32(bufs[0].mode);\n' >"$SAMPLE"
 # patches under the buffer lock after another local CAS on the same
 # record; an unlocked memcpy/memcmp can see half a patch, which a
 # checksummed mutator refuses as damage (audit 2026-11-06 M13). Every
-# read of b_data in caw.c goes through cetrafs_bh_copy_stable_at() /
-# cetrafs_bh_memcmp_stable_at(); the writes under the update protocol and
+# read of b_data in caw.c goes through cetrafs_bh_copy_stable_at(); the
+# writes under the update protocol and
 # the selftest's quiescent read-back are listed.
 log "checking the CAS layer reads buffer bytes only under the buffer lock (class 27)"
 CAW_OK='memcpy(bh->b_data + off, new, region);:a WRITE, inside cetrafs_bh_begin_update()/end_update()
@@ -2280,10 +2280,9 @@ caw_raw() { grep -hE '(memcpy|memcmp)\([^;]*b_data' "$@" | grep -vE '^[[:space:]
 CR="$(caw_raw "$K/caw.c")"
 UNC="$(while IFS= read -r l; do [ -n "$l" ] && ! grep -qF "$l:" <<<"$CAW_OK" && echo "$l"; done <<<"$CR" || true)"
 [ -z "$UNC" ] && pass "class 27: caw.c reads buffer bytes only through the locked helpers" ||
-    fail "class 27: unlocked b_data read in caw.c (use cetrafs_bh_copy_stable_at/_memcmp_stable_at): $UNC"
+    fail "class 27: unlocked b_data read in caw.c (use cetrafs_bh_copy_stable_at): $UNC"
 grep -q 'lock_buffer' <<<"$(sed -n '/^void cetrafs_bh_copy_stable_at/,/^}/p' "$K/ioutil.c")" &&
-    grep -q 'lock_buffer' <<<"$(sed -n '/^int cetrafs_bh_memcmp_stable_at/,/^}/p' "$K/ioutil.c")" &&
-    pass "class 27: both helpers take the buffer lock" || fail "class 27: a stable-read helper no longer takes the buffer lock"
+    pass "class 27: the helper takes the buffer lock" || fail "class 27: the stable-read helper no longer takes the buffer lock"
 SAMPLE="$(ct_tmp caw-sample).c"
 printf '            memcpy(old, bh->b_data + off, region);\n' >"$SAMPLE"
 [ "$(caw_raw "$SAMPLE")" = "memcpy(old, bh->b_data + off, region);" ] &&
@@ -2492,8 +2491,7 @@ printf 'void cetrafs_thing_cache_drop(struct inode *inode)\n{\n    ci->valid = f
 # until listed. Names only: a cache trusted under another name is not
 # seen (gap, as for class 41).
 log "checking every cache lookup is keyed on an identity, not a summary (class 51)"
-C51_REG='cetrafs_inode_ext_cache_lookup calls:cetrafs_inode_ext_cache_lookup_hole
-cetrafs_inode_ext_cache_lookup_hole calls:cetrafs_ext_key_matches
+C51_REG='cetrafs_inode_ext_cache_lookup_hole calls:cetrafs_ext_key_matches
 cetrafs_ext_key_matches key:file_seq
 cetrafs_inode_file_seq_current key:file_seq_cached
 cetrafs_dir_needs_fresh key:dirent_seq
@@ -3431,7 +3429,7 @@ NDISC="$(grep -c 'blkdev_issue_discard' "$K"/discard.c || true)"
 
 # Class 53 (a reporting path asking the writer's freshness question).
 # The plain tree readers -- cetrafs_inode_extents_get(),
-# cetrafs_tree_flatten(), cetrafs_tree_extent_count() and
+# cetrafs_tree_flatten_for(), cetrafs_tree_extent_count() and
 # cetrafs_read_{leaf,index,tree}_bh() -- answer "is my cache current?"
 # with the write lock: without it every block comes from the device. That
 # is right for a caller that writes, frees, moves or decides a free by

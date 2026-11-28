@@ -1207,8 +1207,6 @@ static bool cetrafs_zg_claim_layout_stale;
 cetrafs_test_param(zg_claim_layout_stale, cetrafs_zg_claim_layout_stale, bool, 0644);
 MODULE_PARM_DESC(zg_claim_layout_stale, "TEST ONLY: a Zone Group claim recounts without refreshing the layout");
 
-static atomic64_t cetrafs_zg_claim_layout_skips = ATOMIC64_INIT(0);
-
 struct cetrafs_zg_finish;
 static bool cetrafs_zg_settle_locked; /* the parameter, declared further down */
 static int __cetrafs_zg_try_claim_one(struct super_block *sb,
@@ -1618,8 +1616,6 @@ static void cetrafs_zg_claim_post(struct super_block *sb, u32 zg_id, bool took_u
          * fsck reports any drift and the next mount recounts it. */
         if (likely(!READ_ONCE(cetrafs_zg_claim_layout_stale)))
             lret = cetrafs_sb_layout_refresh(sb);
-        else
-            atomic64_inc(&cetrafs_zg_claim_layout_skips); /* test-only: see the knob */
         rsb = cetrafs_sb_raw(sb);
         nbg = rsb ? le32_to_cpu(rsb->block_group_count) : 0;
 

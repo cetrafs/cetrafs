@@ -1367,11 +1367,6 @@ typedef char cetrafs_repair_saved_in_cas_sector[(CETRAFS_REPAIR_SAVED_OFF >= siz
  * before this bit existed reads 0, i.e. "has CAW". */
 #define CETRAFS_NODE_CAP_NO_CAW 0x2u
 
-/* Table ranges (derived helpers) */
-#define CETRAFS_ZG_TABLE_START(sb)      ((sb)->zg_table_start)
-#define CETRAFS_BG_TABLE_START(sb)      ((sb)->bg_table_start)
-#define CETRAFS_BG_REGIONS_START(sb)    ((sb)->bg_regions_start)
-
 /* ---- Table SEGMENT header (the Block Group table and the inode table) ---- */
 /*
  * The Block Group table is a CHAIN of segments, not one contiguous run.
@@ -1867,8 +1862,6 @@ static inline void cetrafs_inode_fd_copy(cetrafs_inode_t *dst, const cetrafs_ino
 
 /* Inode flags */
 #define CETRAFS_INODE_EXTENTS      0x00000001  /* inode uses extents (always true here) */
-#define CETRAFS_INODE_SNAPSHOT     0x00000002
-#define CETRAFS_INODE_COMPRESSED   0x00000004
 /* Set while the record names an xattr block, cleared when it stops
  * (kmod/xattr.c). Maintained, never read: the xattr_block field is the
  * truth, and nothing -- kernel, fsck or tools -- may decide anything on
@@ -2036,8 +2029,6 @@ static inline int cetrafs_blk_struct_ok(const void *blk, u32 magic)
 }
 
 /* ---- Feature bits ---- */
-#define CETRAFS_FEAT_COMPAT_NONE       0ULL
-
 #define CETRAFS_FEAT_INCOMPAT_EXTENTS      (1ULL << 0)
 #define CETRAFS_FEAT_INCOMPAT_GLOBAL_ITBL  (1ULL << 1) /* single global inode table */
 #define CETRAFS_FEAT_INCOMPAT_BIT2_UNUSED  (1ULL << 2) /* was PR_AWARE, removed with SCSI PR */
@@ -2069,8 +2060,6 @@ static inline int cetrafs_blk_struct_ok(const void *blk, u32 magic)
  * (cetrafs_sb_zg_chained()). No build sets it yet.
  */
 #define CETRAFS_FEAT_INCOMPAT_ZG_CHAIN      (1ULL << 5)
-
-#define CETRAFS_FEAT_ROCOMPAT_SPARSE       (1ULL << 0)
 
 /*
  * What this build understands, per class: the one definition the module,

@@ -4858,11 +4858,6 @@ static int cetrafs_bg_gen_mutate(void *image, unsigned int len, void *priv)
     return 0;
 }
 
-/* TEST ONLY: the scrub reclaims without raising free_gen first. */
-static bool cetrafs_scrub_skip_gen_bump;
-cetrafs_test_param(scrub_skip_gen_bump, cetrafs_scrub_skip_gen_bump, bool, 0644);
-MODULE_PARM_DESC(scrub_skip_gen_bump, "TEST ONLY: the scrub frees leaks without bumping the group's free_gen");
-
 static atomic64_t cetrafs_bg_gen_bumps = ATOMIC64_INIT(0);
 
 u64 cetrafs_bg_gen_bump_count(void)
@@ -4893,8 +4888,6 @@ int cetrafs_bg_bump_free_gen(struct super_block *sb, u32 bg_id, u32 expect_zg)
 
     if (!raw_sb || bg_id >= le32_to_cpu(raw_sb->block_group_count))
         return -EINVAL;
-    if (READ_ONCE(cetrafs_scrub_skip_gen_bump))
-        return 0; /* TEST ONLY: see the parameter */
     region = cetrafs_cas_region_size(sb);
     bh = cetrafs_bread_retry(sb, cetrafs_sb_bg_desc_lba(sb, bg_id));
     seed = bh ? kmalloc(region, GFP_NOFS) : NULL;

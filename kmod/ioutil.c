@@ -383,12 +383,7 @@ static bool cetrafs_begin_update_trust_cleared;
 cetrafs_test_param(begin_update_trust_cleared, cetrafs_begin_update_trust_cleared, bool, 0644);
 MODULE_PARM_DESC(begin_update_trust_cleared, "TEST ONLY: an update of a cleared buffer modifies it as it stands");
 
-static atomic64_t cetrafs_update_rereads = ATOMIC64_INIT(0);
 
-u64 cetrafs_update_reread_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_update_rereads);
-}
 
 /* Read the block into the buffer's own memory, the caller holding the
  * buffer lock: bh_read() would take the lock and wait for ourselves. */
@@ -429,7 +424,6 @@ void cetrafs_bh_begin_update(struct buffer_head *bh)
     was = buffer_uptodate(bh);
     clear_buffer_cetra_unread(bh);
     if (!was && !cetrafs_bh_pending(bh) && !READ_ONCE(cetrafs_begin_update_trust_cleared)) {
-        atomic64_inc(&cetrafs_update_rereads);
         if (cetrafs_test_take(cetrafs_begin_update_reread_fail) || cetrafs_bh_reread_locked(bh)) {
             pr_err_ratelimited("block %llu: cleared under an update and could not be read again -- it will "
                                "not be published\n",
@@ -608,12 +602,7 @@ static int __cetrafs_keep_submit(struct super_block *sb, struct buffer_head *bh,
 static int __cetrafs_keep_wait(struct buffer_head *bh, bool was_dirty, bool was_held);
 static int cetrafs_meta_write_result(struct super_block *sb, struct buffer_head *bh, int ret);
 
-static atomic64_t cetrafs_held_flushes = ATOMIC64_INIT(0);
 
-u64 cetrafs_held_flush_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_held_flushes);
-}
 
 /* TEST ONLY: the held list "cannot take" the next block (an xa_store
  * failure), and with held_store_fallback_dirty the old answer -- dirty,
@@ -839,7 +828,6 @@ static int __cetrafs_held_flush(struct super_block *sb, bool trylock)
         return 0;
     if (cetrafs_sb_fence_witnessed(sb)) /* the device's word, not only the clock's (B-18) */
         return -EIO;
-    atomic64_inc(&cetrafs_held_flushes);
     cap = READ_ONCE(cetrafs_held_flush_serial) ? 1 : CETRAFS_HELD_BATCH;
     bhs = cap > 1 ? kmalloc_array(cap, sizeof(*bhs), GFP_NOFS) : NULL;
     idxs = cap > 1 ? kmalloc_array(cap, sizeof(*idxs), GFP_NOFS) : NULL;
@@ -913,10 +901,6 @@ static unsigned int cetrafs_sync_writeback_eio;
 cetrafs_test_param(sync_writeback_eio, cetrafs_sync_writeback_eio, uint, 0644);
 MODULE_PARM_DESC(sync_writeback_eio,
                  "TEST ONLY: the next N synchronous metadata writes find the buffer written and failed by writeback");
-
-static unsigned int cetrafs_meta_write_nospc;
-cetrafs_test_param(meta_write_nospc, cetrafs_meta_write_nospc, uint, 0644);
-MODULE_PARM_DESC(meta_write_nospc, "TEST ONLY: the next N synchronous metadata writes return BLK_STS_NOSPC unsent");
 
 /* TEST ONLY: every synchronous metadata write of this one block answers
  * BLK_STS_NOSPC unsent while it is set -- a block the array keeps
@@ -1063,11 +1047,6 @@ static int cetrafs_write_locked_bh_once(struct buffer_head *bh)
 
     if (READ_ONCE(cetrafs_meta_write_nospc_block) && bh->b_blocknr == READ_ONCE(cetrafs_meta_write_nospc_block)) {
         ret = -ENOSPC; /* test-only: see the parameter */
-        goto done;
-    }
-    if (cetrafs_meta_write_nospc) {
-        cetrafs_meta_write_nospc--;
-        ret = -ENOSPC; /* test-only: what a full thin pool answers */
         goto done;
     }
     bio = bio_alloc(bh->b_bdev, 1, REQ_OP_WRITE | REQ_SYNC | REQ_META, GFP_NOIO);
@@ -1618,7 +1597,6 @@ void cetrafs_write_bhs_status(struct super_block *sb, struct buffer_head **bhs, 
             continue;
         }
         if ((READ_ONCE(cetrafs_meta_write_nospc_block) && bh->b_blocknr == READ_ONCE(cetrafs_meta_write_nospc_block)) ||
-            (cetrafs_meta_write_nospc && cetrafs_meta_write_nospc--) ||
             (cetrafs_journal_entry_nospc && cetrafs_journal_entry_nospc--)) {
             st[i] = -ENOSPC; /* test-only: what a full thin pool answers */
             if (READ_ONCE(cetrafs_bhs_status_keep_eio))
@@ -1832,7 +1810,7 @@ int cetrafs_sync_new_buffers(struct super_block *sb, struct buffer_head **bhs, u
     unsigned int i;
     int ret = 0, r;
 
-    if (n > ARRAY_SIZE(io) || READ_ONCE(cetrafs_new_block_nospc) || READ_ONCE(cetrafs_meta_write_nospc)) {
+    if (n > ARRAY_SIZE(io) || READ_ONCE(cetrafs_new_block_nospc)) {
         /* larger sets, and the test injections, one at a time */
         for (i = 0; i < n; i++) {
             r = cetrafs_sync_new_buffer(sb, bhs[i]);
@@ -2417,15 +2395,6 @@ void cetrafs_bh_copy_stable_at(struct buffer_head *bh, unsigned int off, void *o
     unlock_buffer(bh);
 }
 
-int cetrafs_bh_memcmp_stable_at(struct buffer_head *bh, unsigned int off, const void *buf, size_t len)
-{
-    int r;
-
-    lock_buffer(bh);
-    r = memcmp(bh->b_data + off, buf, len);
-    unlock_buffer(bh);
-    return r;
-}
 
 /*
  * Run a read-only test over a buffer's bytes under the buffer lock, for
@@ -3119,24 +3088,6 @@ struct buffer_head *cetrafs_blk_tail_bread(struct super_block *sb, u64 ino, u64 
     return __cetrafs_blk_tail_read(sb, ino, generation, lba, magic, what, NULL, NULL, NULL, &bh) ? NULL : bh;
 }
 
-/*
- * For a LOCKLESS reader, who read the record naming the block with no
- * lock held: a block that fails every attempt may simply not be this
- * file's any more -- freed by a peer's setxattr and reused as another
- * kind -- and judging it damage marked a healthy file (writes refused,
- * under corruption=stop the mount stopped; audit, N-51). So
- * the verdict is the caller's: *bad says every read of it failed its
- * checks, and the caller re-reads the record. Still named, it calls
- * cetrafs_blk_tail_judge(); moved, it starts over.
- */
-struct buffer_head *cetrafs_blk_tail_bread_unjudged(struct super_block *sb, u64 ino, u64 generation, u64 lba,
-                                                   u32 magic, const char *what, bool *bad)
-{
-    struct buffer_head *bh = NULL;
-
-    *bad = false;
-    return __cetrafs_blk_tail_read(sb, ino, generation, lba, magic, what, bad, NULL, NULL, &bh) ? NULL : bh;
-}
 
 /*
  * The same read for a reader that parses a private COPY of the block:

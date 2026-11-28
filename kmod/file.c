@@ -1646,10 +1646,6 @@ static int cetrafs_tree_flatten_for(struct inode *inode, const cetrafs_inode_t *
     return cetrafs_tree_extents(&w, raw, out_arr, out_n);
 }
 
-int cetrafs_tree_flatten(struct inode *inode, const cetrafs_inode_t *raw, cetrafs_extent_t **out_arr, u32 *out_n)
-{
-    return cetrafs_tree_flatten_for(inode, raw, out_arr, out_n, false, 0);
-}
 
 int cetrafs_tree_flatten_max(struct inode *inode, const cetrafs_inode_t *raw, u32 max, cetrafs_extent_t **out_arr,
                              u32 *out_n)

@@ -1013,8 +1013,6 @@ bool cetrafs_blk_image_valid(const void *img, u32 magic);
  * damaged when the block is (0 when no one file owns it). */
 struct buffer_head *cetrafs_blk_tail_bread(struct super_block *sb, u64 ino, u64 generation, u64 lba, u32 magic,
                                           const char *what);
-struct buffer_head *cetrafs_blk_tail_bread_unjudged(struct super_block *sb, u64 ino, u64 generation, u64 lba,
-                                                   u32 magic, const char *what, bool *bad);
 int cetrafs_blk_tail_read_copy(struct super_block *sb, u64 ino, u64 generation, u64 lba, u32 magic, const char *what,
                                bool *bad, int (*copy)(struct buffer_head *bh, void *ctx), void *ctx);
 void cetrafs_blk_tail_judge(struct super_block *sb, u64 ino, u64 generation, u64 lba, const char *what);
@@ -1103,7 +1101,6 @@ bool cetrafs_bh_test_stable(struct buffer_head *bh, bool (*test)(const void *dat
 void cetrafs_bh_copy_stable(struct buffer_head *bh, void *out, size_t len);
 void cetrafs_bh_copy_settled(struct buffer_head *bh, void *out);
 void cetrafs_bh_copy_stable_at(struct buffer_head *bh, unsigned int off, void *out, size_t len);
-int cetrafs_bh_memcmp_stable_at(struct buffer_head *bh, unsigned int off, const void *buf, size_t len);
 void cetrafs_bh_abort_update(struct buffer_head *bh);
 /* sb_bread() that tolerates a concurrent invalidation of the same block
  * -- use for anything cetrafs_invalidate_block() can target. */
@@ -1228,12 +1225,6 @@ struct cetrafs_ext_span {
     u64 lba;   /* device block 'block' lives at */
     bool uninit;
 };
-bool cetrafs_inode_ext_cache_lookup(struct inode *inode,
-                                    const cetrafs_inode_t *raw,
-                                    u64 iblock,
-                                    u64 *out_lba,
-                                    u32 *out_run,
-                                    bool *out_uninit);
 void cetrafs_inode_ext_cache_store(struct inode *inode,
                                    const cetrafs_inode_t *raw,
                                    u64 ext_block,
@@ -1279,7 +1270,6 @@ static inline bool cetrafs_tree_hdr_at_level(const struct buffer_head *bh, int l
 }
 int cetrafs_flush_tree_blocks(struct inode *inode, const cetrafs_inode_t *raw, bool mapping_locked);
 void cetrafs_tree_invalidate_cached(struct inode *inode, const cetrafs_inode_t *raw);
-int cetrafs_tree_flatten(struct inode *inode, const cetrafs_inode_t *raw, cetrafs_extent_t **out_arr, u32 *out_n);
 int cetrafs_tree_flatten_max(struct inode *inode, const cetrafs_inode_t *raw, u32 max, cetrafs_extent_t **out_arr,
                              u32 *out_n);
 int cetrafs_tree_extents(struct cetrafs_tw *w, const cetrafs_inode_t *raw, cetrafs_extent_t **out_arr, u32 *out_n);
@@ -1360,7 +1350,6 @@ bool cetrafs_inode_crcs_ok(const cetrafs_inode_t *in);
 void cetrafs_inode_stamp_crc(struct super_block *sb, cetrafs_inode_t *in); /* whole record: echoes + both sector CRCs */
 void cetrafs_inode_stamp_crc_ns(cetrafs_inode_t *in);                      /* sector 0 only (the CAS mutates) */
 void cetrafs_inode_stamp_crc_fd(struct super_block *sb, cetrafs_inode_t *in);
-u64 cetrafs_file_seq_new(struct super_block *sb); /* sector 1 only (the file-path publish) */
 int cetrafs_apply_raw_to_vfs_inode(struct inode *inode, const cetrafs_inode_t *raw);
 int cetrafs_apply_raw_to_vfs_inode_sure(struct inode *inode, const cetrafs_inode_t *raw);
 int cetrafs_refresh_vfs_inode_if_newer(struct inode *inode);
@@ -1976,9 +1965,6 @@ bool cetrafs_inode_stat_baseline_get(struct inode *inode, struct cetrafs_stat_ba
 void cetrafs_inode_stat_baseline_set_size(struct inode *inode, u64 size, u64 blocks);
 /* inode.c: the cold reconcile applies the fresh record's size (B-10). */
 int cetrafs_inode_apply_size_from_raw(struct inode *inode, const cetrafs_inode_t *raw);
-/* For the paths that persist stat through a CAS stamp (lock.c's close
- * and lock-clear), where the committed record equals the in-core block. */
-void cetrafs_inode_stat_baseline_from_incore(struct inode *inode);
 /* inode.c: the three-way merge itself (declared here, after the struct). */
 u64 cetrafs_inode_get_generation(struct inode *inode);
 void cetrafs_inode_adopt_identity(struct inode *inode, const cetrafs_inode_t *raw); /* clears S_NOSEC */
@@ -2310,7 +2296,6 @@ BUFFER_FNS(CetraBmap, cetra_bmap)
  * (audit 2026-11-22 N-137). */
 BUFFER_FNS(CetraUnread, cetra_unread)
 bool cetrafs_bh_refuse_unread(struct super_block *sb, struct buffer_head *bh);
-u64 cetrafs_update_reread_count(void);
 u64 cetrafs_bmap_refusal_count(void);
 u64 cetrafs_held_refusal_count(void);
 u64 cetrafs_space_wait_count(void);
@@ -2330,7 +2315,6 @@ u64 cetrafs_dio_nospc_probe_count(void); /* file.c, BM-15 */
 u64 cetrafs_dio_nospc_found_count(void); /* file.c, BM-15 */
 void cetrafs_held_unlist(struct super_block *sb, struct buffer_head *bh);
 unsigned long cetrafs_held_listed(struct super_block *sb);
-u64 cetrafs_held_flush_count(void);
 /* A held-back tree block edited since its tail was last stamped: the
  * eh_generation and magic are current, the tail CRC is not. Stamped once
  * where the image leaves memory (cetrafs_blk_tail_settle()), under the

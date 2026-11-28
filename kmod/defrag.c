@@ -469,12 +469,6 @@ struct cetrafs_defrag_dst {
 
 #define CETRAFS_DEFRAG_SEG_MIN 1024u /* 4 MiB: a segment smaller than this is not worth a pass */
 
-/* TEST ONLY: segments no larger than this many blocks, so a loop-sized
- * file spans several (tests/kernel/defrag_segments.sh). 0: no cap. */
-static unsigned int cetrafs_defrag_seg_max;
-cetrafs_test_param(defrag_seg_max, cetrafs_defrag_seg_max, uint, 0644);
-MODULE_PARM_DESC(defrag_seg_max, "TEST ONLY: defrag destination runs of at most this many blocks");
-
 /* TEST ONLY: one run the size of the file or nothing, as before
  * (tests/kernel/defrag_segments.sh's control). */
 static bool cetrafs_defrag_one_run;
@@ -615,11 +609,8 @@ static int cetrafs_defrag_dst_grow(struct super_block *sb, struct cetrafs_defrag
                                    struct cetrafs_resv_span *span)
 {
     u64 want = left, base;
-    unsigned int cap = READ_ONCE(cetrafs_defrag_seg_max);
     int ret;
 
-    if (cap && want > cap)
-        want = cap;
     ret = cetrafs_defrag_dst_room(d);
     if (ret)
         return ret;

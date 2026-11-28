@@ -975,12 +975,6 @@ static noinline_for_stack int cetrafs_dir_refresh_whole(struct inode *dir, const
     return 0;
 }
 
-/* TEST ONLY: a lockless walk does not ask whether its directory still
- * lives, as before audit BL-51 (tests/kernel/dir_walk_block_reused.sh). */
-static bool cetrafs_dir_walk_no_alive;
-cetrafs_test_param(dir_walk_no_alive, cetrafs_dir_walk_no_alive, bool, 0644);
-MODULE_PARM_DESC(dir_walk_no_alive, "TEST ONLY: a lockless directory walk does not check the directory lives");
-
 /* TEST ONLY: a lockless walk visits a block installed after its record
  * read without reading the record again -- the recheck alone off, the
  * record read's own check kept (tests/kernel/dir_walk_block_reused.sh). */
@@ -1049,7 +1043,6 @@ static int cetrafs_walk_dirents_from_x(struct inode *dir, cetrafs_dirent_visit_f
 
     bool stall = lockless && READ_ONCE(cetrafs_dir_walk_record_stall_ms);
 
-    lockless = lockless && !READ_ONCE(cetrafs_dir_walk_no_alive);
     /* Before the record read: an install counted after this may postdate it. */
     loads = cetrafs_dirent_loads_snap();
 

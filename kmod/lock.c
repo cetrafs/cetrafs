@@ -940,22 +940,6 @@ static bool cetrafs_ext_key_matches(const struct cetrafs_inode_info *ci, const c
            (ci->ext_key_blocks == cetrafs_le64(raw->blocks) || READ_ONCE(cetrafs_ext_key_no_blocks));
 }
 
-/*
- * Answer 'iblock' from the remembered extent, or say no.
- *
- * Reports the same three things a tree walk would: the device block,
- * how much of the extent follows contiguously (what lets get_block
- * answer a multi-block mapping), and whether it is still preallocated.
- */
-bool cetrafs_inode_ext_cache_lookup(struct inode *inode,
-                                    const cetrafs_inode_t *raw,
-                                    u64 iblock,
-                                    u64 *out_lba,
-                                    u32 *out_run,
-                                    bool *out_uninit)
-{
-    return cetrafs_inode_ext_cache_lookup_hole(inode, raw, iblock, out_lba, out_run, out_uninit, NULL);
-}
 
 /*
  * The same, and with 'out_hole_end' a READER may also be answered "a
@@ -1266,36 +1250,6 @@ bool cetrafs_inode_stat_baseline_get(struct inode *inode, struct cetrafs_stat_ba
     return valid;
 }
 
-/*
- * Re-baseline from the in-core stat block, for the paths that persist it
- * through a CAS stamp rather than through ->write_inode.
- *
- * After a stamping CAS commits, the record carries exactly these values,
- * so they are the new "what this node last saw on disk". Without this
- * the close path leaves the baseline at whatever the record held when
- * the inode was instantiated, and the next writeback then reads every
- * field it has since changed as still-ours -- which is precisely the
- * blind stamp the merge exists to prevent. Found by the merge assertion
- * in tests/kernel/write_inode_guards.sh, which failed with the merge
- * already in place.
- */
-void cetrafs_inode_stat_baseline_from_incore(struct inode *inode)
-{
-    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
-
-    spin_lock(&ci->resv_lock);
-    ci->stat_baseline.mode = inode->i_mode;
-    ci->stat_baseline.uid = i_uid_read(inode);
-    ci->stat_baseline.gid = i_gid_read(inode);
-    ci->stat_baseline.nlink = inode->i_nlink;
-    ci->stat_baseline.size = i_size_read(inode);
-    ci->stat_baseline.blocks = inode->i_blocks;
-    ci->stat_baseline.atime = cetrafs_atime_disk(inode);
-    ci->stat_baseline.mtime = cetrafs_mtime_disk(inode);
-    ci->stat_baseline.ctime = cetrafs_ctime_disk(inode);
-    ci->stat_baseline.valid = true;
-    spin_unlock(&ci->resv_lock);
-}
 
 void cetrafs_inode_set_generation(struct inode *inode, u64 gen)
 {
