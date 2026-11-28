@@ -1084,42 +1084,6 @@ static void scrub_free_targets(struct scrub_ctx *ctx)
 }
 
 /*
- * Reclaim ORPHAN INODES: allocated in the global bitmap, nlink=0 on a
- * forced-fresh read, and in use by nobody. NOT the normal result of a
- * cross-node delete: unlink refuses a file any live peer has open
- * (-ETXTBSY, cetrafs_lock_foreign_user_exists()). It arises when that
- * check and a peer's open raced, when the opener that blocked the free
- * died with it open, or when a read or CAS error left the free undone --
- * cetrafs_evict_inode() then refuses to free an inode a peer still holds
- * (its read-presence bit), and the number and its blocks stay allocated
- * with nothing left to free them. fsck reports exactly this as
- * "allocated (nlink=0) ... deleted but not yet reclaimed".
- *
- * Only the inode NUMBER is freed here (one bitmap CAS). The orphan's data
- * blocks are then no longer protected by an allocated record, so the
- * ordinary block-reclaim passes of this very cycle see them as
- * unreferenced and free them with all their existing safety (owned-ZG
- * scoping, the two-pass gap, the reservation registry) -- no second block
- * -freeing path to audit.
- *
- * Why freeing on these checks is safe (rule 6 -- every input's staleness
- * direction, and what revives the state):
- *  - nlink=0 is TERMINAL for an allocated number. link() refuses a target
- *    with no names left; iget's fill path refuses to instantiate a
- *    deleted record, so no new open can reach it; create() needs the
- *    bitmap bit FREE, which it is not. Nothing transitions it back.
- *  - read_open_nodes/lock/ns-lock are read FRESH; a peer with the file
- *    open keeps its presence bit until close, so any node still reading
- *    the dead file skips it this cycle and its own close converges it.
- *  - a LOCAL in-core object (ilookup) means our own unlinked-but-open
- *    file, a live eviction, or a file a peer deleted that this node
- *    still caches; its evict owns the free -- skip, after making sure it
- *    knows the file is dead (scrub_adopt_local_death(), BL-87).
- *  - a concurrent evict or peer scrub freeing the same number: the
- *    bitmap free is a CAS, one winner; the blocks go through the block
- *    -reclaim machinery that already arbitrates those frees.
- */
-/*
  * A record with links whose namespace lock a STOPPED node still holds:
  * that node died inside an operation on it, after the entry write and
  * before the release that publishes its count. For a directory or a
@@ -1235,6 +1199,42 @@ prune:
     d_prune_aliases(local);
 }
 
+/*
+ * Reclaim ORPHAN INODES: allocated in the global bitmap, nlink=0 on a
+ * forced-fresh read, and in use by nobody. NOT the normal result of a
+ * cross-node delete: unlink refuses a file any live peer has open
+ * (-ETXTBSY, cetrafs_lock_foreign_user_exists()). It arises when that
+ * check and a peer's open raced, when the opener that blocked the free
+ * died with it open, or when a read or CAS error left the free undone --
+ * cetrafs_evict_inode() then refuses to free an inode a peer still holds
+ * (its read-presence bit), and the number and its blocks stay allocated
+ * with nothing left to free them. fsck reports exactly this as
+ * "allocated (nlink=0) ... deleted but not yet reclaimed".
+ *
+ * Only the inode NUMBER is freed here (one bitmap CAS). The orphan's data
+ * blocks are then no longer protected by an allocated record, so the
+ * ordinary block-reclaim passes of this very cycle see them as
+ * unreferenced and free them with all their existing safety (owned-ZG
+ * scoping, the two-pass gap, the reservation registry) -- no second block
+ * -freeing path to audit.
+ *
+ * Why freeing on these checks is safe (rule 6 -- every input's staleness
+ * direction, and what revives the state):
+ *  - nlink=0 is TERMINAL for an allocated number. link() refuses a target
+ *    with no names left; iget's fill path refuses to instantiate a
+ *    deleted record, so no new open can reach it; create() needs the
+ *    bitmap bit FREE, which it is not. Nothing transitions it back.
+ *  - read_open_nodes/lock/ns-lock are read FRESH; a peer with the file
+ *    open keeps its presence bit until close, so any node still reading
+ *    the dead file skips it this cycle and its own close converges it.
+ *  - a LOCAL in-core object (ilookup) means our own unlinked-but-open
+ *    file, a live eviction, or a file a peer deleted that this node
+ *    still caches; its evict owns the free -- skip, after making sure it
+ *    knows the file is dead (scrub_adopt_local_death(), BL-87).
+ *  - a concurrent evict or peer scrub freeing the same number: the
+ *    bitmap free is a CAS, one winner; the blocks go through the block
+ *    -reclaim machinery that already arbitrates those frees.
+ */
 static void scrub_reclaim_orphan_inodes(struct cetrafs_scrub *s)
 {
     struct super_block *sb = s->sb;
