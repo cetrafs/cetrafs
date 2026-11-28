@@ -101,7 +101,20 @@ round() {
         { fail "setup $ctl: the hold of BG $pb did not span the re-attach"; ct_exit; }
     ct_param_set drain_rederive_ignored 0
     sync
+    # Where the write landed: the control's verdict means something only
+    # if it went into the group being released (on a slow run it can go
+    # elsewhere, and fsck is then clean for a reason that is not the fix).
+    VICTIM_PHYS="$(filefrag -v "$mnt/victim" 2>/dev/null | awk -F: '$1 ~ /^ *[0-9]+$/ { split($3, a, "[.][.]"); print a[1] + 0 }' | tr '\n' ' ')"
     ct_umount "$mnt"
+    PB_IN=0 PB_ID="$pb"
+    if [ "$DD_OK" = 1 ]; then
+        local pbs pbl p
+        pbs="$("$BGPOKE" "$img" "$pb" --dump | sed -n 's/.*start_block=\([0-9]*\).*/\1/p')"
+        pbl="$("$BGPOKE" "$img" "$pb" --dump | sed -n 's/.*length_blocks=\([0-9]*\).*/\1/p')"
+        for p in $VICTIM_PHYS; do
+            [ -n "$pbs" ] && [ "$p" -ge "$pbs" ] && [ "$p" -lt $((pbs + pbl)) ] && PB_IN=1
+        done
+    fi
     out="$(ct_fsck "$dev" 2>&1)" && rc=0 || rc=$?
     FSCK_ERR="$(grep -m3 '^ERR' <<<"$out" | tr '\n' ' ' || true)"
     [ "$rc" = 0 ] && FSCK_ERR=""
@@ -114,6 +127,8 @@ log "control: derivers ignore the drain (the old code)"
 round 1
 [ "$LANDED_EARLY" = 1 ] && pass "control setup: the write completed while the drained group was held" ||
     { fail "control setup: the write did not complete inside the hold -- the round cannot see the race"; ct_exit; }
+[ "$PB_IN" = 1 ] && pass "control setup: the write's blocks are in the group being released (BG $PB_ID)" ||
+    { fail "control setup: the write landed outside the group being released (blocks: $VICTIM_PHYS) -- the round cannot see the race"; ct_exit; }
 [ -n "$FSCK_ERR" ] && pass "control: the write landed in the group being released, and fsck finds it ($FSCK_ERR)" ||
     fail "control: fsck is clean with the old derivers -- the round does not reach the race"
 
