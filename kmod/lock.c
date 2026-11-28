@@ -593,6 +593,17 @@ cetrafs_test_param(resv_drop_stall_ms, cetrafs_resv_drop_stall_ms, uint, 0644);
 /* TEST ONLY: the old drop, which unpublished whatever the span held. */
 static bool cetrafs_resv_drop_unpublish_always;
 cetrafs_test_param(resv_drop_unpublish_always, cetrafs_resv_drop_unpublish_always, bool, 0644);
+/* TEST ONLY: one-shot stall in cetrafs_inode_set_reservation() between
+ * installing the run and publishing its span -- the window a drop takes
+ * the run in (tests/kernel/resv_install_vs_drop.sh); and the old drop,
+ * which left resv_gen alone, so the install went on to publish a span
+ * for the run the drop had freed. */
+static unsigned int cetrafs_resv_install_stall_ms;
+cetrafs_test_param(resv_install_stall_ms, cetrafs_resv_install_stall_ms, uint, 0644);
+MODULE_PARM_DESC(resv_install_stall_ms, "TEST ONLY: one-shot stall between a run install and its publish");
+static bool cetrafs_resv_drop_keeps_gen;
+cetrafs_test_param(resv_drop_keeps_gen, cetrafs_resv_drop_keeps_gen, bool, 0644);
+MODULE_PARM_DESC(resv_drop_keeps_gen, "TEST ONLY: a reservation drop does not bump resv_gen (the old drop)");
 
 /*
  * Give back whatever is left of this inode's speculative run.
@@ -616,7 +627,13 @@ void cetrafs_inode_drop_reservation(struct inode *inode)
     spin_lock(&ci->resv_lock);
     lba = ci->resv_next;
     n = ci->resv_remaining;
-    gen = ci->resv_gen;
+    /* A drop is an install of nothing: it bumps the generation like one.
+     * An install whose publish is still to come took this run's
+     * generation; left alone, that install found it unchanged after the
+     * drop had freed the run and published a span over the freed blocks
+     * -- covering whatever they became, so the scrub skipped them until
+     * the inode's next install or close (audit 2026-11-22 N-88). */
+    gen = READ_ONCE(cetrafs_resv_drop_keeps_gen) ? ci->resv_gen : ++ci->resv_gen;
     ci->resv_remaining = 0;
     ci->resv_next = 0;
     ci->resv_run = 0;
@@ -770,6 +787,9 @@ void cetrafs_inode_set_reservation(struct inode *inode, u64 next, u32 count, u32
     gen = ++ci->resv_gen;
     spin_unlock(&ci->resv_lock);
 
+    if (unlikely(READ_ONCE(cetrafs_resv_install_stall_ms)))
+        msleep(xchg(&cetrafs_resv_install_stall_ms, 0)); /* TEST ONLY, one-shot */
+
     /* Give the old remainder back while the published span still covers
      * it (so the scrub leaves those bits to us), then re-point the span
      * at the new run.
@@ -782,9 +802,10 @@ void cetrafs_inode_set_reservation(struct inode *inode, u64 next, u32 count, u32
     if (old_n)
         cetrafs_free_data_extent(sb, old_lba, old_n);
 
-    /* Unless a later install (or a drop) came meanwhile: the span is
-     * the latest run's, and the latest install publishes it. A drop that
-     * took this run already gave its blocks back. */
+    /* Unless a later install or a drop came meanwhile -- both move the
+     * generation: the span is the latest run's, and the latest install
+     * publishes it. A drop that took this run already gave its blocks
+     * back, and unpublished the span itself. */
     spin_lock(&ci->resv_lock);
     if (ci->resv_gen == gen)
         cetrafs_resv_publish(sb, &ci->resv_span, next, count);

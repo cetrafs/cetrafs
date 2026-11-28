@@ -5969,6 +5969,23 @@ u64 cetrafs_trim_quarantined_count(struct super_block *sb)
     return n;
 }
 
+/* Blocks the live-reservation registry covers right now (procfs info,
+ * resv_span_blocks): what the scrub will not free. */
+u64 cetrafs_resv_span_blocks(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+    struct cetrafs_resv_span *span;
+    u64 n = 0;
+
+    if (!sbi)
+        return 0;
+    spin_lock(&sbi->resv_list_lock);
+    list_for_each_entry(span, &sbi->resv_list, link)
+        n += span->count;
+    spin_unlock(&sbi->resv_list_lock);
+    return n;
+}
+
 bool cetrafs_resv_covers(struct super_block *sb, u64 lba)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;

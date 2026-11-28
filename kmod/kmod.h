@@ -627,6 +627,7 @@ bool cetrafs_resv_covers(struct super_block *sb, u64 lba);
 bool cetrafs_trim_quarantine_add(struct super_block *sb, u64 lba, u64 count);
 void cetrafs_trim_quarantine_drop(struct super_block *sb, bool all);
 u64 cetrafs_trim_quarantined_count(struct super_block *sb);
+u64 cetrafs_resv_span_blocks(struct super_block *sb);
 unsigned int cetrafs_trim_quarantine_secs_get(void);
 void cetrafs_sb_zg_scrub_hold(struct super_block *sb, u32 zg_id);
 bool cetrafs_sb_zg_scrub_held(struct super_block *sb, u32 zg_id);
