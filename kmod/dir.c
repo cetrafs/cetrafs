@@ -1229,15 +1229,6 @@ static int cetrafs_walk_dirents(struct inode *dir, cetrafs_dirent_visit_fn visit
     return cetrafs_walk_dirents_from_x(dir, visit, priv, 0, false);
 }
 
-/*
- * Find a free dirent slot in 'dir' (scanning its existing inline, depth-0
- * extents' data blocks), or grow the directory by one new data block if
- * every existing block is full and there's still room for another inline
- * extent (eh_entries < 4). Writes the new dirent there, then updates dir's
- * on-disk and in-core size/mtime/ctime (and nlink, if the new entry is
- * itself a directory). Returns 0, or a negative errno (-ENOSPC if the
- * directory has no free slot and no room left to grow).
- */
 /* Is the slot this scan picked still empty in 'bh'? */
 static bool cetrafs_dirent_slot_free(const struct buffer_head *bh, unsigned int idx)
 {
@@ -1350,6 +1341,17 @@ static int cetrafs_dir_scan_for_slot(struct inode *dir,
     return 0;
 }
 
+/*
+ * Find a free dirent slot in 'dir' (scanning every block its extent
+ * tree maps, at any depth), or grow the directory by one block through
+ * the same extent machinery a file grows by when every block is full.
+ * Writes the new dirent there (journaled), then stages dir's record --
+ * size, mtime, ctime, and nlink if the new entry is itself a directory
+ * -- for the namespace lock's release to publish (cetrafs_nslock_release()),
+ * and updates the in-core inode. Returns 0, or a negative errno
+ * (-ENOSPC once the directory holds CETRAFS_DIR_MAX_BLOCKS blocks, or
+ * its tree or the volume cannot take another block).
+ */
 int cetrafs_dir_add_entry(struct inode *dir, const struct qstr *name, u64 ino, u8 file_type)
 {
     u32 read_nlink;
