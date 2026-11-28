@@ -3199,8 +3199,11 @@ static struct buffer_head *__cetrafs_read_tree_bh(struct inode *inode, u64 lba, 
     if (chk)
         return NULL;
 
-    /* Holding the file's exclusive lock means no peer can be rewriting
-     * this tree, so the cached copy is authoritative AND cannot be
+    /* 'trusted' is the caller's cetrafs_tree_cache_trusted() verdict
+     * that no peer is rewriting this tree: the file's exclusive lock
+     * when locking is on; under nofilelock, no peer has the file open
+     * (re-read at most once a second) and the access rule, nothing that
+     * serialises. Given that, the cached copy is authoritative and not
      * torn -- this is the growing-file hot path and must stay off the
      * wire. */
     if (trusted) {
