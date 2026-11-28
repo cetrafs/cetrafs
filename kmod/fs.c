@@ -2089,9 +2089,11 @@ u64 cetrafs_owned_derive_overlap_count(void)
  * second and sees what the other did. Without it a release that walked
  * the old layout would leave a just-added Block Group of the released
  * Zone Group marked ours -- the allocator then writing into a group this
- * node has given away. O(bg_count) in memory: on a claim or release,
- * and on every heartbeat tick's re-attach of each Zone Group already
- * owned (cetrafs_sb_cache_zg_ownership()).
+ * node has given away. O(bg_count) in memory, only when ownership
+ * changes: a claim or re-attach that brings a Zone Group into the cache
+ * (cetrafs_sb_cache_zg_ownership()), or a release. The heartbeat's claim
+ * and adopt passes skip a Zone Group already cached as ours, so a tick
+ * on a stable mount derives nothing.
  */
 static void cetrafs_sb_owned_bgs_derive(struct cetrafs_sb_info *sbi, u32 zg_id, bool own)
 {
@@ -8108,8 +8110,9 @@ void cetrafs_sb_set_stale_secs(struct super_block *sb, unsigned int v)
  * to a ZG it already owned) -- see the cetrafs_sb_info field comment
  * for why this is safe to cache rather than re-derive from disk on
  * every call. Idempotent for owned_zgs: called again for a ZG already
- * marked owned (every heartbeat tick's re-attach does exactly that), it
- * leaves the grace alone and re-derives the Block Groups' owned bits.
+ * marked owned (a mount's re-attach, a claim racing another), it leaves
+ * the grace alone and re-derives the Block Groups' owned bits. The
+ * heartbeat does not call it for a Zone Group already cached as ours.
  */
 void cetrafs_sb_cache_zg_ownership(struct super_block *sb, u32 zg_id)
 {
@@ -8119,8 +8122,8 @@ void cetrafs_sb_cache_zg_ownership(struct super_block *sb, u32 zg_id)
         return;
 
     /* Newly ours: a claim is a use (the hand-back grace). Only on the
-     * transition -- the re-attach on every tick must not keep a Zone
-     * Group in its grace for ever. */
+     * transition -- a repeated re-attach must not keep a Zone Group in
+     * its grace for ever. */
     if (!test_and_set_bit(zg_id, sbi->owned_zgs))
         cetrafs_sb_zg_touch(sb, zg_id);
 
@@ -8130,8 +8133,8 @@ void cetrafs_sb_cache_zg_ownership(struct super_block *sb, u32 zg_id)
      * but it is the Block Group that will still be able to answer once
      * the range is gone (docs/internal/BG-OWNERSHIP-DESIGN.md), and it
      * stays correct when membership is no longer a contiguous run.
-     * O(bg_count) in memory under owned_lock -- on a claim, and again on
-     * every heartbeat tick's re-attach of a Zone Group already owned. */
+     * O(bg_count) in memory under owned_lock, when ownership enters the
+     * cache; a tick on a stable mount does not reach here. */
     cetrafs_sb_owned_bgs_derive(sbi, zg_id, true);
 }
 
