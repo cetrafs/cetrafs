@@ -488,8 +488,8 @@ typedef char cetrafs_sb_checksum_in_sector[(offsetof(cetrafs_superblock_t, check
                                                                                                                 : -1];
 
 /* Pending-free queue entry (see cetrafs_superblock_t.pending_free_start
- * above). Plain-native fields: only the kernel module ever writes these
- * (mkfs just zero-fills the region, and lba == 0 -- the superblock's own
+ * above). Only the kernel module ever writes these (mkfs just
+ * zero-fills the region, and lba == 0 -- the superblock's own
  * LBA, never a freeable data block -- already means "empty slot" with no
  * special-casing). magic guards against a torn/garbage block being
  * mistaken for real entries; an entry is only valid when magic matches
@@ -544,8 +544,9 @@ static inline int cetrafs_pf_slot_is_entry(u64 slot)
  * shrinks on a device too small to spare it, and every reader takes it
  * from there.
  *
- * 512 blocks is 65,536 queued runs per ZG (32-byte entries since
- * 0x000A; it was 256 blocks of 16-byte ones). The queue holds one entry
+ * 512 blocks is 61,440 queued runs per ZG: 32-byte entries since
+ * 0x000A (it was 256 blocks of 16-byte ones), 16 slots per 512-byte
+ * sector of which the last is the sector's trailer, so 120 per block. The queue holds one entry
  * per freed EXTENT, and a node deleting a large VM image can produce
  * tens of thousands at once: at the previous 4 blocks (1024 entries) a
  * single 32 GiB image overflowed the queue roughly fiftyfold, and
@@ -825,9 +826,8 @@ typedef struct {
  * allocated; nothing referenced those at crash time, so replay skips
  * them.
  *
- * Plain-native fields (not __le*), like every struct here that only the
- * kernel module writes. mkfs zero-fills the region, so magic == 0 on a
- * fresh filesystem already means "no entry".
+ * Only the kernel module writes these. mkfs zero-fills the region, so
+ * magic == 0 on a fresh filesystem already means "no entry".
  */
 typedef struct {
     __le32 magic;                /* CETRAFS_JOURNAL_MAGIC; anything else = no valid entry in this slot */
@@ -1158,7 +1158,7 @@ typedef struct {
     __le64  hb_seq;                          /* heartbeat seq, bumped while mounted */
     __le64  last_seen;                       /* unix seconds of the last heartbeat write */
     char label[CETRAFS_NODE_LABEL_LEN];   /* informational hostname; NUL-terminated */
-    __le64  checksum;                        /* CRC32C, plain-native like BG/inode checksums */
+    __le64  checksum;                        /* CRC32C */
 
     /* Bumped by any node that reclaims something from THIS node after
      * deciding it is stale -- its Zone Groups, a file lock, a namespace
@@ -1463,23 +1463,10 @@ typedef struct {
      * group handed back and claimed again keeps it; zero from mkfs and
      * growfs. fsck -r bumps it too when it reclaims leaks offline. */
     __le64 free_gen;
-    /* pad sized against the *real* preceding field total (60 bytes).
-     * Found: this was previously "- 64", as if 64 bytes of
-     * real fields preceded it, making sizeof(cetrafs_block_group_t)
-     * 4092, not CETRAFS_BLOCK_SIZE (4096) as every comment/caller assumes
-     * -- harmless everywhere mkfs.c/fsck.c's own sizeof()-based
-     * crc32c_struct() calls were the only readers (self-consistent, just
-     * 4 bytes short of a real block), but kmod/alloc.c's
-     * cetrafs_bg_adjust_free_blocks() hashes the literal CETRAFS_BLOCK_
-     * SIZE (4096) on every data-block alloc/free -- a 4-byte length
-     * mismatch against fsck's check that produced a genuine, 100%-
-     * reproducible checksum mismatch the first time anything exercised
-     * enough kernel-side frees (fallocate's punch-hole) ahead of an
-     * fsck run. Fixing the pad to match reality makes both sides hash
-     * the same CETRAFS_BLOCK_SIZE bytes without touching either call
-     * site. (68 as of v0x0004: reconcile_seq above; 76 as of 0x000A:
-     * free_gen; 72 once off_bg_header, always 0, was removed; 80 with
-     * cas_stamp.) The mutators that zero from `pad` on keep cas_stamp. */
+    /* The descriptor fills exactly one block (asserted below): pad is
+     * the block less the 80 bytes of fields, so every checksum taken
+     * over CETRAFS_BLOCK_SIZE bytes, kernel and fsck alike, covers the
+     * whole struct. The mutators that zero from `pad` on keep cas_stamp. */
     __le64 cas_stamp;             /* reserved: G-6 stamp (CETRAFS_FEAT_INCOMPAT_CAS_STAMP); 0 */
     u8  pad[CETRAFS_BLOCK_SIZE - 80];
 } CETRA_PACKED cetrafs_block_group_t;
