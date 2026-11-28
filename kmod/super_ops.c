@@ -42,6 +42,7 @@ MODULE_PARM_DESC(evict_check_fail, "TEST ONLY: fail the next N evictions' foreig
  * then stops the mount -- a lease that ran out during them (B-30). */
 static unsigned long long cetrafs_sync_test_dirty_lba;
 cetrafs_test_param(sync_test_dirty_lba, cetrafs_sync_test_dirty_lba, ullong, 0644);
+MODULE_PARM_DESC(sync_test_dirty_lba, "TEST ONLY, one-shot: sync_fs dirties this block after its flushes, then stops the mount");
 
 static void cetrafs_put_super(struct super_block *sb)
 {

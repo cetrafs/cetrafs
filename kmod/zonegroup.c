@@ -3466,7 +3466,7 @@ static int cetrafs_zg_drain_one(struct super_block *sb, u32 zg_id, bool may_wait
                     continue;
                 if (cetrafs_le32(ent[e].magic) != CETRAFS_PENDING_FREE_MAGIC || cetrafs_le32(ent[e].count) == 0) {
                     pr_err("pending free: ZG %u queue block %u entry %u is garbage (magic=0x%x count=%u) -- dropping\n",
-                           zg_id, qb, r * slots + e, ent[e].magic, ent[e].count);
+                           zg_id, qb, r * slots + e, cetrafs_le32(ent[e].magic), cetrafs_le32(ent[e].count));
                     cetrafs_sb_corrupt(sb, 0);
                     garbage++;
                     continue; /* the swap clears it */

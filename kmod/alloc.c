@@ -4114,8 +4114,10 @@ bool cetrafs_lba_run_is_ours(struct super_block *sb, u64 lba, u64 count)
  * it (tests/kernel/free_chunk_fence.sh). */
 static unsigned int cetrafs_free_chunk_stall_ms;
 cetrafs_test_param(free_chunk_stall_ms, cetrafs_free_chunk_stall_ms, uint, 0644);
+MODULE_PARM_DESC(free_chunk_stall_ms, "TEST ONLY: one-shot stall between the direct free's chunks");
 static bool cetrafs_free_chunk_recheck_off;
 cetrafs_test_param(free_chunk_recheck_off, cetrafs_free_chunk_recheck_off, bool, 0644);
+MODULE_PARM_DESC(free_chunk_recheck_off, "TEST ONLY: the direct free asks nothing after letting go of alloc_mutex between chunks");
 
 /* TEST ONLY: a free drops held-back tree edits in its range before it
  * validates the extent, as before audit 2026-11-15 BL-13
@@ -5632,6 +5634,7 @@ MODULE_PARM_DESC(bg_release_drain_stall_ms, "test-only: pause one Block Group re
  * as before (tests/kernel/discard_hold_durable_first.sh's control). */
 static bool cetrafs_handback_flag_first_off;
 cetrafs_test_param(handback_flag_first_off, cetrafs_handback_flag_first_off, bool, 0644);
+MODULE_PARM_DESC(handback_flag_first_off, "TEST ONLY: the hand-back flags its group only after a discard failed");
 
 struct cetrafs_bg_dpend_ctx {
     u32 zg_id; /* the group must still be this Zone Group's */
