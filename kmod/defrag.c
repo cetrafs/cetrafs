@@ -1483,22 +1483,27 @@ int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_s
              * physical blocks for [freed_from, step_end) are
              * unreferenced -- free them (per block, since they were
              * fragmented; foreign-ZG blocks queue automatically). */
-            for (b = freed_from; b < step_end; b++) {
-                u64 src = 0, o = 0;
-                u32 e;
+            /* b ascends, so one walk over el.arr serves the whole range:
+             * an extent that ends at or before b ends before every later
+             * block too. A scan from extent 0 per block was O(extents x
+             * blocks) per step (audit N-14). el.arr does not change here. */
+            {
+                u64 o = 0;
+                u32 e = 0;
 
-                for (e = 0; e < el.count; e++) {
-                    u32 len = cetrafs_ee_len(&el.arr[e]);
+                for (b = freed_from; b < step_end; b++) {
+                    u64 src = 0;
 
-                    cetrafs_map_yield(e);
-                    if (b < o + len) {
-                        src = cetrafs_ee_pblk(&el.arr[e]) + (b - o);
-                        break;
+                    while (e < el.count && b >= o + cetrafs_ee_len(&el.arr[e])) {
+                        o += cetrafs_ee_len(&el.arr[e]);
+                        e++;
+                        cetrafs_map_yield(e);
                     }
-                    o += len;
+                    if (e < el.count)
+                        src = cetrafs_ee_pblk(&el.arr[e]) + (b - o);
+                    if (src != cetrafs_defrag_dst_of(&dst, b))
+                        cetrafs_free_data_block(sb, src);
                 }
-                if (src != cetrafs_defrag_dst_of(&dst, b))
-                    cetrafs_free_data_block(sb, src);
             }
             cetrafs_frees_end(sb, foreign);
         }
