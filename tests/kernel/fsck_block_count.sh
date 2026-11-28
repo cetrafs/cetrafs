@@ -45,31 +45,49 @@ PY
 dd if=/dev/urandom of="$MNT/xattr" bs=4096 count=3 status=none
 python3 -I -c 'import os,sys; os.setxattr(sys.argv[1], "user.k", b"v" * 64)' "$MNT/xattr"
 fallocate -l $((40 * 4096)) "$MNT/prealloc"
+# Buffered writes into a preallocation, every other block: the close's
+# conversion splits the extent past the four inline slots, so the tree
+# grows a leaf at the conversion -- which the in-core count missed, and
+# the record was published a leaf short.
+python3 -I - "$MNT/convsplit" <<'PY'
+import os, sys
+fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o644)
+os.posix_fallocate(fd, 0, 32 * 4096)
+os.fsync(fd)
+for i in range(0, 32, 2):
+    os.pwrite(fd, os.urandom(4096), i * 4096)
+os.close(fd)
+PY
 mkdir "$MNT/dir"
 for i in $(seq 1 100); do : >"$MNT/dir/entry_with_a_long_name_$i"; done
 ln -s "$(printf 't%.0s' $(seq 1 200))" "$MNT/symlink"
 sync
 declare -A INO
-for n in plain spilled xattr prealloc dir symlink; do INO[$n]="$(stat -c %i "$MNT/$n")"; done
+for n in plain spilled xattr prealloc convsplit dir symlink; do INO[$n]="$(stat -c %i "$MNT/$n")"; done
+STATB="$(stat -c %b "$MNT/convsplit")"
 ct_umount "$MNT"
 blockdev --flushbufs "$DEV"
 
 # The setup produced each shape it is about to test.
 ext() { "$IPOKE" "$IMG" extents "${INO[$1]}" 2>/dev/null | head -1; }
 grep -q 'depth=1' <<<"$(ext spilled)" || { fail "setup: the strided file did not spill: $(ext spilled)"; ct_exit; }
+grep -q 'depth=1' <<<"$(ext convsplit)" || { fail "setup: the converted file did not spill: $(ext convsplit)"; ct_exit; }
 XB="$("$IPOKE" "$IMG" xattrblk "${INO[xattr]}" 2>/dev/null | grep -o '[0-9]\+' | tail -1)"
 [ -n "$XB" ] && [ "$XB" != 0 ] || { fail "setup: the xattr file has no xattr block ($XB)"; ct_exit; }
-for n in plain spilled xattr prealloc dir symlink; do
+for n in plain spilled xattr prealloc convsplit dir symlink; do
     B="$("$IPOKE" "$IMG" blocks "${INO[$n]}")"
     [ -n "$B" ] && [ "$B" -gt 0 ] || { fail "setup: $n holds no blocks ($B)"; ct_exit; }
 done
-pass "setup: six shapes, one spilled to depth 1, one with an xattr block"
+pass "setup: seven shapes, two spilled to depth 1, one with an xattr block"
+[ "$STATB" = "$("$IPOKE" "$IMG" blocks "${INO[convsplit]}")" ] &&
+    pass "stat's count for the split conversion is the one the record carries ($STATB)" ||
+    fail "stat said $STATB for the split conversion, the record says $("$IPOKE" "$IMG" blocks "${INO[convsplit]}")"
 
 OUT="$("$FSCK" "$DEV" 2>&1)" && rc=0 || rc=$?
 [ "$rc" = 0 ] && pass "control: fsck is clean over the counts the kernel wrote" ||
     { fail "control: fsck is not clean before any poke (exit $rc): $(grep -m3 '^ERR' <<<"$OUT" | tr '\n' ' ')"; ct_exit; }
 
-for n in plain spilled xattr prealloc dir symlink; do
+for n in plain spilled xattr prealloc convsplit dir symlink; do
     I="${INO[$n]}"
     ORIG="$("$IPOKE" "$IMG" blocks "$I")"
     # Too many for the first half, too few for the rest.
