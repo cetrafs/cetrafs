@@ -1484,6 +1484,7 @@ file.c:cetrafs_idx_insert_keep_last the-editor,-reads-only-after-cetrafs_bh_begi
 file.c:cetrafs_tree_block_identity via-cetrafs_tree_identity
 file.c:cetrafs_patch_open the-editor,-under-invalidate_lock-exclusive-(asserted-in-cetrafs_tree_patch,-its-only-entry);-what-it-writes-new-blocks
 xattr.c:cetrafs_xattr_write_new its-own-new-block,-named-by-nothing
+xattr.c:cetrafs_xattr_set_locked the-in-place-edit,-only-after-cetrafs_bh_begin_update_crc-takes-the-buffer-lock
 leafdefer.c:cetrafs_deferred_settle_locked its-caller-holds-lock_buffer
 "
 c27_scan() { # <dir>: prints file:function for every unlocked b_data user
@@ -3718,5 +3719,26 @@ printf '#define pr_fmt(fmt) "cetrafs: " fmt\nvoid f(void) { pr_warn(\n    "cetra
 [ -n "$(doubled_prefix "$DP_P")" ] && pass "N-110: control -- a planted doubled prefix is found" ||
     fail "N-110: control -- the planted doubled prefix was not found"
 rm -rf "$DP_P"
+
+log "checking the namespace-lock release judges identity by the generation it took the lock on (N-13)"
+# The release swap's -ESTALE is all that stands between a release and a
+# number re-created during the hold (born holding this node's lock). Its
+# generation must be the one the lock was taken on; one taken from the
+# record the release just read compares the record with itself
+# (tests/kernel/nslock_release_identity.sh is the behaviour).
+n13_scan() { # <file>: every assignment of ctx.generation from recs[0] not guarded on having none
+    awk '/ctx\.generation = cetrafs_le64\(recs\[0\]\.generation\)/ { if (prev !~ /if \(!ctx\.generation/) print FILENAME ":" FNR }
+         NF { prev = $0 }' "$1"
+}
+N13P="$(mktemp)"
+printf '        if (!ret) {\n            ctx.generation = cetrafs_le64(recs[0].generation);\n' >"$N13P"
+[ -n "$(n13_scan "$N13P")" ] && pass "N-13: control -- a planted unguarded assignment is found" ||
+    fail "N-13: control -- the planted unguarded assignment was not found"
+rm -f "$N13P"
+N13_ALL="$(grep -c 'ctx\.generation = cetrafs_le64(recs\[0\]\.generation)' "$K/nslock.c" || true)"
+N13="$(n13_scan "$K/nslock.c")"
+[ "$N13_ALL" -ge 1 ] || fail "N-13: setup -- the release no longer reads its generation from recs[0] (the scan matches nothing)"
+[ -z "$N13" ] && pass "N-13: the release takes a fresh generation only when it has none" ||
+    fail "N-13: the release swap takes its generation from the record it just read: $N13"
 
 ct_exit

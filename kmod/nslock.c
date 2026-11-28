@@ -231,6 +231,12 @@ MODULE_PARM_DESC(nslock_fd_precheck_off, "TEST ONLY: a release publishes its fil
 static unsigned int cetrafs_nslock_release_stall_ms;
 cetrafs_test_param(nslock_release_stall_ms, cetrafs_nslock_release_stall_ms, uint, 0644);
 MODULE_PARM_DESC(nslock_release_stall_ms, "TEST ONLY: sleep before publishing a staged record at release");
+/* TEST ONLY: the release swap takes its generation from the record it
+ * just read, as before audit 2026-11-22 N-13 -- the control of
+ * tests/kernel/nslock_release_identity.sh. */
+static bool cetrafs_nslock_release_fresh_gen;
+cetrafs_test_param(nslock_release_fresh_gen, cetrafs_nslock_release_fresh_gen, bool, 0644);
+MODULE_PARM_DESC(nslock_release_fresh_gen, "TEST ONLY: the release swap judges identity by the record it just read");
 
 static unsigned int cetrafs_nslock_hold_ms;
 cetrafs_test_param(nslock_hold_ms, cetrafs_nslock_hold_ms, uint, 0644);
@@ -915,7 +921,15 @@ void cetrafs_nslock_release(struct inode *inode)
         ret = cetrafs_nslock_release_read_fail ? -EIO /* test-only, see the knob */
                                                : cetrafs_read_raw_inode(sb, inode->i_ino, &recs[0]);
         if (!ret) {
-            ctx.generation = cetrafs_le64(recs[0].generation);
+            /* The identity the lock was taken on, not the record's: the
+             * swap's -ESTALE asks whether this number is still that
+             * file. Taken from this read, it compared the record with
+             * itself, and a number freed and re-created during the hold
+             * -- born holding this node's lock -- had that lock cleared
+             * and this file's staged update written over it (N-13).
+             * Zero only for an object never read (no identity yet). */
+            if (!ctx.generation || READ_ONCE(cetrafs_nslock_release_fresh_gen))
+                ctx.generation = cetrafs_le64(recs[0].generation);
             ctx.clobbered = CETRAFS_NODE_ID_NONE;
             ctx.not_ours = false;
             ret = cetrafs_cas_record_seeded(sb, cetrafs_inode_lba(sb, inode->i_ino), &recs[0], CETRAFS_INODE_NS_BYTES,

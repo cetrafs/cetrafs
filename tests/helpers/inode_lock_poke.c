@@ -97,6 +97,56 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    /* --regen <ino>: the number re-created as another file -- the same
+     * record under the next generation, its locks as they were (a create
+     * born holding the namespace lock of the node that made it;
+     * tests/kernel/nslock_release_identity.sh).
+     * --clone <dst> <src>: <dst>'s number re-created as a copy of <src>'s
+     * record -- its extents, size and blocks -- under <dst>'s next
+     * generation, no lock or presence (tests/kernel/scrub_shadow_identity.sh). */
+    if ((argc == 4 && strcmp(argv[2], "--regen") == 0) || (argc == 5 && strcmp(argv[2], "--clone") == 0)) {
+        bool clone = (argc == 5);
+        int pfd = open(argv[1], O_RDWR);
+        cetrafs_superblock_t psb;
+        cetrafs_inode_t pin, src;
+        off_t poff;
+        uint64_t gen;
+
+        if (pfd < 0) {
+            perror("open");
+            return 1;
+        }
+        pread_all(pfd, &psb, sizeof(psb), 0);
+        poff = (off_t) cetrafs_u_ino_lba(pfd, &psb, strtoull(argv[3], NULL, 0), NULL, NULL) * CETRAFS_BLOCK_SIZE;
+        pread_all(pfd, &pin, sizeof(pin), poff);
+        gen = cetrafs_le64(pin.generation) + 1;
+        if (clone) {
+            off_t soff = (off_t) cetrafs_u_ino_lba(pfd, &psb, strtoull(argv[4], NULL, 0), NULL, NULL) *
+                         CETRAFS_BLOCK_SIZE;
+            uint64_t ino = cetrafs_le64(pin.ino);
+
+            pread_all(pfd, &src, sizeof(src), soff);
+            pin = src;
+            pin.ino = cetrafs_cpu_to_le64(ino);
+            pin.lock_owner_node = cetrafs_cpu_to_le32(0);
+            pin.lock_mode = cetrafs_cpu_to_le32(0);
+            pin.lock_owner_incarnation = cetrafs_cpu_to_le32(0);
+            pin.ns_lock_owner = cetrafs_cpu_to_le32(CETRAFS_NODE_ID_NONE);
+            pin.ns_lock_incarnation = cetrafs_cpu_to_le32(0);
+            pin.read_open_nodes = cetrafs_cpu_to_le64(0);
+            pin.write_open_nodes = cetrafs_cpu_to_le64(0);
+            pin.suspended_writer_nodes = cetrafs_cpu_to_le64(0);
+            memset(pin.read_open_incarnation, 0, sizeof(pin.read_open_incarnation));
+        }
+        pin.generation = cetrafs_cpu_to_le64(gen);
+        cetrafs_inode_stamp_crcs_us(&pin);
+        pwrite_all(pfd, &pin, sizeof(pin), poff);
+        fsync(pfd);
+        close(pfd);
+        printf("inode_lock_poke: ino=%s generation -> %" PRIu64 "%s\n", argv[3], gen, clone ? " (cloned)" : "");
+        return 0;
+    }
+
     /* --peer-size <ino> <size> <node_id>: a peer's publish as the record
      * shows it -- the size it left and its row in file_seq's top bits,
      * the counter advanced (tests/kernel/cold_reconcile_size.sh). */
