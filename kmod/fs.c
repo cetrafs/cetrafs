@@ -779,6 +779,12 @@ struct cetrafs_sb_info {
      * (cetrafs_bg_refresh_owner_map()). Keyed by BG id. */
     struct xarray discard_pending;
     atomic_t discard_pending_count;
+    /* Stamps each discard_pending mark: an entry's value is
+     * (stamp << 1) | waived. A release_discards=now waives only marks
+     * stamped before it, and its compare-and-exchange matches the stamp,
+     * so a mark cleared and set again meanwhile is a different value
+     * (cetrafs_sb_waive_pending_discards()). */
+    atomic64_t discard_pending_stamp;
     /* Inline discard (`-o discard`, discard.c): the queue of runs freed
      * in our own groups and the worker that discards them. From mount
      * to cetrafs_inline_discard_close() in cetrafs_free_sb_info(). */
@@ -7780,7 +7786,9 @@ bool cetrafs_sb_set_bg_discard_pending(struct super_block *sb, u32 bg_id, bool o
             cetrafs_discard_pending_store_fail = false;
             ret = -ENOMEM;
         } else {
-            ret = xa_insert(&sbi->discard_pending, bg_id, xa_mk_value(1), GFP_NOFS);
+            unsigned long stamp = (unsigned long) atomic64_inc_return(&sbi->discard_pending_stamp);
+
+            ret = xa_insert(&sbi->discard_pending, bg_id, xa_mk_value(stamp << 1), GFP_NOFS);
         }
         if (ret == -EBUSY)
             return false;
@@ -7797,6 +7805,17 @@ bool cetrafs_sb_set_bg_discard_pending(struct super_block *sb, u32 bg_id, bool o
     return true;
 }
 
+/* TEST ONLY: one-shot stall of the waive between taking its moment and
+ * walking the marks -- the walk a preemption or a long table stretches
+ * (tests/kernel/discard_pending_waived.sh C); and the old waive, which
+ * matched marks by value and took no moment, its control. */
+static unsigned int cetrafs_discard_waive_stall_ms;
+cetrafs_test_param(discard_waive_stall_ms, cetrafs_discard_waive_stall_ms, uint, 0644);
+MODULE_PARM_DESC(discard_waive_stall_ms, "TEST ONLY: one-shot stall of release_discards=now before it walks the marks");
+static bool cetrafs_discard_waive_any;
+cetrafs_test_param(discard_waive_any, cetrafs_discard_waive_any, bool, 0644);
+MODULE_PARM_DESC(discard_waive_any, "TEST ONLY: release_discards=now waives every mark its walk meets, as before");
+
 /*
  * release_discards=now (procfs controls; audit 2026-11-15 BM-48): the
  * operator's word that no hand-back UNMAP sent before now can still land
@@ -7812,14 +7831,31 @@ bool cetrafs_sb_set_bg_discard_pending(struct super_block *sb, u32 bg_id, bool o
 unsigned int cetrafs_sb_waive_pending_discards(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb ? sb->s_fs_info : NULL;
-    unsigned long idx;
-    unsigned int n = 0;
+    unsigned long idx, upto, v;
+    unsigned int n = 0, ms;
     void *e;
 
     if (!sbi)
         return 0;
+    /* "Pending at this moment" is a stamp, not the walk: the walk takes
+     * no lock, and a mark set while it runs -- or cleared and set again,
+     * which by value looked like the one it had read (audit 2026-11-22
+     * N-86) -- is for a discard sent after the word, which the word does
+     * not cover. The exchange matches the stamp, so it cannot land on a
+     * newer mark. */
+    upto = (unsigned long) atomic64_read(&sbi->discard_pending_stamp);
+    if (READ_ONCE(cetrafs_discard_waive_any))
+        upto = ULONG_MAX >> 2;
+    ms = READ_ONCE(cetrafs_discard_waive_stall_ms) ? xchg(&cetrafs_discard_waive_stall_ms, 0) : 0;
+    if (ms)
+        msleep(min(ms, 10000U)); /* test-only; see the parameter */
     xa_for_each(&sbi->discard_pending, idx, e) {
-        if (e == xa_mk_value(1) && !xa_err(xa_cmpxchg(&sbi->discard_pending, idx, e, xa_mk_value(2), GFP_NOFS)))
+        if (!xa_is_value(e))
+            continue;
+        v = xa_to_value(e);
+        if ((v & 1) || (v >> 1) > upto)
+            continue;
+        if (!xa_err(xa_cmpxchg(&sbi->discard_pending, idx, e, xa_mk_value(v | 1), GFP_NOFS)))
             n++;
     }
     return n;
@@ -7829,7 +7865,9 @@ bool cetrafs_sb_bg_discard_waived(struct super_block *sb, u32 bg_id)
 {
     struct cetrafs_sb_info *sbi = sb ? sb->s_fs_info : NULL;
 
-    return sbi && xa_load(&sbi->discard_pending, bg_id) == xa_mk_value(2);
+    void *e = sbi ? xa_load(&sbi->discard_pending, bg_id) : NULL;
+
+    return e && xa_is_value(e) && (xa_to_value(e) & 1);
 }
 
 /* The first Block Group at or after 'from' with an outstanding

@@ -17,12 +17,18 @@
 #      it), then release_discards=now -- handed back by the next pass,
 #      with no discard of it succeeding, and fsck clean;
 #   B. release_discards=now BEFORE the group is pending: a group marked
-#      after the word is not covered -- still kept.
+#      after the word is not covered -- still kept;
+#   C. the word given, and its walk of the marks held
+#      (discard_waive_stall_ms) while the group becomes pending: marked
+#      after the word, so still kept. The walk took no moment and matched
+#      marks by value, so a mark set while it ran -- or cleared and set
+#      again -- was waived with the rest (audit 2026-11-22 N-86).
+#      DISCRIMINATION: discard_waive_any=1, the old walk: handed back.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
-for p in discard_fail_unknown; do
+for p in discard_fail_unknown discard_waive_stall_ms discard_waive_any; do
     [ -w "/sys/module/cetrafs/parameters/$p" ] || { skip "$p is missing"; ct_exit; }
 done
 BGPOKE="$(ct_helper bg_poke)"
@@ -91,4 +97,36 @@ handed_back && fail "B: a group marked after the word was released by it" ||
     pass "B: the word covers only what was pending when it was given"
 ct_param_set discard_fail_unknown 0
 ct_umount "$MNT"
+
+# <any>: the word given before the group is pending, its walk held until
+# after the mark. Sets HELD (the walk was still running at the mark) and
+# BACK (the group was handed back).
+held_waive() {
+    ct_param_set discard_waive_stall_ms 10000
+    waive &
+    WPID=$!
+    sleep 0.5
+}
+round_c() {
+    ct_param_set discard_waive_any "$1"
+    stage held_waive
+    [ "$(info discard_pending_bgs)" -ge 1 ] && kill -0 "$WPID" 2>/dev/null && HELD=1 || HELD=0
+    wait "$WPID" || true
+    ct_param_set discard_waive_stall_ms 0
+    sleep 4
+    handed_back && BACK=1 || BACK=0
+    ct_param_set discard_fail_unknown 0
+    ct_param_set discard_waive_any 0
+    ct_umount "$MNT"
+}
+log "C: a mark set while the word's walk runs is not covered"
+round_c 1
+[ "$HELD" = 1 ] || { fail "C setup (control): the group was not pending while the walk was held"; ct_exit; }
+[ "$BACK" = 1 ] && pass "C control: the old walk waived a mark set after the word" ||
+    fail "C control: the old walk kept it too -- the round cannot see the fix"
+round_c 0
+[ "$HELD" = 1 ] || { fail "C setup: the group was not pending while the walk was held"; ct_exit; }
+[ "$BACK" = 0 ] && pass "C: marked while the walk ran, after the word -- still kept" ||
+    fail "C: a mark set after the word was waived by it"
+OUT="$(ct_fsck "$DEV" 2>&1)" && pass "C: fsck clean" || fail "C: fsck: $(grep -m3 -E '^ERR' <<<"$OUT")"
 ct_exit
