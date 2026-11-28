@@ -8247,9 +8247,17 @@ void cetrafs_sb_undrain_bg(struct super_block *sb, u32 bg_id)
     c = cetrafs_bgc(sbi, bg_id, &i);
     if (!c)
         return;
+    /* alloc_mutex orders this against the allocator; owned_lock against
+     * a release's derive (cetrafs_sb_owned_bgs_derive()), which clears
+     * the Zone Group's bits under it alone. Without it a derive between
+     * the owned_zgs test and the set_bit left the group marked ours in a
+     * Zone Group given away -- the A-2 shape cetrafs_sb_set_bg_owner()
+     * already closes (audit 2026-11-22 N-83). */
     mutex_lock(&sbi->alloc_mutex);
-    if (c->bg_owner_zg[i] < CETRAFS_MAX_ZONE_GROUPS && test_bit(c->bg_owner_zg[i], sbi->owned_zgs))
+    spin_lock(&sbi->owned_lock);
+    if (READ_ONCE(c->bg_owner_zg[i]) < CETRAFS_MAX_ZONE_GROUPS && test_bit(c->bg_owner_zg[i], sbi->owned_zgs))
         set_bit(i, c->owned_bgs), set_bit(i, c->release_check);
+    spin_unlock(&sbi->owned_lock);
     mutex_unlock(&sbi->alloc_mutex);
 }
 
