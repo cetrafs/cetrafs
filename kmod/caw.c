@@ -1964,7 +1964,7 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
             WRITE_ONCE(cetrafs_caw_timeout_late_preread_once, true); /* TEST ONLY: see the parameter */
         fresh_mode = 0;
         if (unlikely(READ_ONCE(cetrafs_cas_fresh_timeout_once)) && cetrafs_lba_in_ibmap(sb, fs_lba))
-            fresh_mode = xchg(&cetrafs_cas_fresh_timeout_once, 0);
+            fresh_mode = cetrafs_test_take(cetrafs_cas_fresh_timeout_once);
         if (unlikely(fresh_mode)) {
             /* TEST ONLY: see the parameter */
             int mode = fresh_mode;
