@@ -19,10 +19,8 @@ static void hash_to_uuid(const u8 *hash, char *uuid_str)
     /* Convert 16-byte MD5 hash into UUID format (8-4-4-4-12). Buffer must
      * be UUID_STRING_LEN+1 bytes -- UUID_STRING_LEN (36) is the string
      * length *excluding* the NUL, so snprintf's size arg needs the +1 or
-     * it silently truncates the last character (see get_stable_machine_
-     * uuid()'s comment below -- this exact bug produced a 35-char string
-     * that uuid_parse() rejected once node.c became the first caller to
-     * actually parse this value instead of just printing it). */
+     * it silently truncates the last character: a 35-character string,
+     * which node.c's uuid_parse() rejects. */
     snprintf(uuid_str, UUID_STRING_LEN + 1, "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
              hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7], hash[8], hash[9], hash[10],
              hash[11], hash[12], hash[13], hash[14], hash[15]);
