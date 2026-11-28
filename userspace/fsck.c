@@ -3644,13 +3644,15 @@ static void fsck_check_block_count(int fd, uint64_t ino, cetrafs_inode_t *in, ui
         return;
     /* A journal-less volume (mkfs -J 0) has nothing that replays the count
      * after a crash, so a short count there is expected and -r repairs it
-     * like a torn leaf (docs/ARCHITECTURE.md, the -J option). Still an error. */
+     * like a torn leaf (docs/ARCHITECTURE.md, the -J option). Still an error.
+     * A count ABOVE the extents is never expected: no crash order leaves
+     * one, so it gets no such note. */
     fprintf(stderr,
             "ERR: inode %" PRIu64 " blocks=%" PRIu64 " but its extents hold %" PRIu64 " (%" PRIu64
             " block(s))%s\n",
             ino, have, want, held,
             repair_mode ? ""
-            : no_journal
+            : no_journal && have < want
                 ? "; this volume has no journal (mkfs -J 0), so after a crash a short count is expected: "
                   "fsck.cetra -r sets it from the extents"
                 : "; fsck.cetra -r sets the count from the extents");
