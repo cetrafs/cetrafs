@@ -8,12 +8,13 @@
  * copy forever and never notices a peer overwriting the same LBA. That
  * undermines every "read the current cluster state" check here --
  * Node Registry rows, ZG descriptors, inode lock fields, dirent/xattr/
- * extent-leaf blocks, bitmap and BG state -- including the
- * write-then-verify-readback used to catch a lost race: the verify read
- * is satisfied by this node's own just-written buffer, so it can never
- * see what a peer wrote. On two-node hardware that showed up as a
- * heartbeat renewal invisible to the peer, and as both nodes winning the
- * same exclusive open-lock race.
+ * extent-leaf blocks, bitmap and BG state. A re-read after this node's
+ * own write is satisfied by its own just-written buffer, so it can never
+ * see what a peer wrote: on two-node hardware, when claims were still
+ * verified that way, that showed up as a heartbeat renewal invisible to
+ * the peer and as both nodes winning the same exclusive open-lock race.
+ * Claims are compare-and-swaps now (caw.c); the reads that decide
+ * anything still need the device's copy.
  *
  * cetrafs_bread_uncached() is the drop-in replacement for those call
  * sites: discard what the buffer cache believes and read the device.
@@ -89,12 +90,12 @@ struct buffer_head *cetrafs_bread_uncached(struct super_block *sb, sector_t bloc
  * returns NULL if the bit is no longer set -- so a perfectly healthy read
  * racing a cetrafs_invalidate_block() of the same block comes back NULL,
  * indistinguishable from a real device error. Callers turned that into
- * -EIO. It is reached constantly in practice: cetrafs_apply_raw_to_vfs_
- * inode() invalidates a depth-1 inode's external extent-leaf block on
- * EVERY dentry revalidate, so any directory busy enough to be looked up
- * while it is being read hits it. Confirmed: a thread creating
- * files in one directory while another ran `ls` over it saw open() fail
- * with EIO several times per 300 creates, with no device error anywhere.
+ * -EIO. It was reached constantly while cetrafs_apply_raw_to_vfs_inode()
+ * invalidated a spilled inode's extent leaf on every dentry revalidate
+ * (it no longer does): a thread creating files in one directory while
+ * another ran `ls` over it saw open() fail with EIO several times per
+ * 300 creates, with no device error anywhere. Any other invalidation of
+ * a block another thread reads still opens the same window.
  *
  * A failure caused by a racing invalidation is transient and converges on
  * re-read; a real I/O error persists. Retrying a bounded number of times

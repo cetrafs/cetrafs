@@ -1870,8 +1870,9 @@ static const struct cetrafs_tw_ops cetrafs_owned_ops = {
  * extent tree's own external leaf and interior index blocks, and its
  * xattr block. Reads external tree blocks by LBA -- cached on the
  * scrub's proposing pass, forced fresh on its deciding one ('fresh'),
- * see cetrafs_scrub_tree_bread(). The background scrub (scrub.c, the
- * only caller) holds no struct inode. Returns -EIO on any
+ * see cetrafs_scrub_tree_bread(). Its callers -- the background scrub
+ * (scrub.c) and journal replay's ownership check, through
+ * cetrafs_raw_inode_holds_meta_block() -- hold no struct inode. Returns -EIO on any
  * unreadable/invalid tree block so the caller treats this inode's
  * references as UNKNOWN and frees nothing (it must never risk a live
  * block over a bad read).
@@ -2031,9 +2032,9 @@ int cetrafs_raw_inode_holds_meta_block(struct super_block *sb, const cetrafs_ino
         return -EIO;
     unknown = w.unknown;
 
-    /* A directory's dirent blocks are its data: walk its extents (a
-     * directory's tree is at most one level deep). A regular file's
-     * data is never journaled, so its extents are not looked at. */
+    /* A directory's dirent blocks are its data: walk its extents, at
+     * any depth. A regular file's data is never journaled, so its
+     * extents are not looked at. */
     if (S_ISDIR(cetrafs_le32(raw->mode))) {
         h.found = false;
         ret = cetrafs_raw_inode_for_each_owned_block(sb, raw, cetrafs_holds_cb, &h, true);
@@ -7069,9 +7070,10 @@ static int __cetrafs_get_block(struct inode *inode,
     s64 journaled0; /* cetrafs_tree_journaled_now before the append */
     int ret;
 
-    /* The extent tree addresses logical blocks with a u32, so a block
-     * number past 2^32 cannot be recorded -- it would truncate and
-     * alias a low offset of the same file. sb->s_maxbytes is clamped by
+    /* The extent tree addresses logical blocks with 48 bits (ee_block
+     * and ee_block_hi), so a block number at or past 2^48
+     * (CETRAFS_MAX_FILE_BLOCKS) cannot be recorded -- it would truncate
+     * and alias a low offset of the same file. sb->s_maxbytes is clamped by
      * the same ceiling so the VFS refuses these before they get here;
      * this is the backstop that makes the truncation impossible rather
      * than merely unreachable, and it costs one compare. */
@@ -8106,15 +8108,6 @@ static int cetrafs_writepages(struct address_space *mapping, struct writeback_co
 }
 
 /*
- * Shrink a regular file to 'new_size' (new_size < current i_size):
- * publish a record whose extent tree holds only the kept blocks, then
- * zero-fill the tail of the block still covering new_size, drop the page
- * cache past it, and only then free the dropped blocks -- the external
- * leaf block too if it ends up empty, reverting to depth-0. Growing a file needs none of this: holes
- * read as zero already via cetrafs_get_block(), so cetrafs_setattr() just
- * calls truncate_setsize() directly for that case.
- */
-/*
  * TEST ONLY: fail the record write that publishes a truncate/punch, so
  * the unwind can be exercised. That write is what makes a freed
  * external extent leaf unreachable, and nothing a test can supply makes
@@ -8277,6 +8270,15 @@ static bool cetrafs_truncate_tail_err_returned;
 cetrafs_test_param(truncate_tail_err_returned, cetrafs_truncate_tail_err_returned, bool, 0644);
 MODULE_PARM_DESC(truncate_tail_err_returned, "TEST ONLY: a published truncate returns its tail-zeroing error");
 
+/*
+ * Shrink a regular file to 'new_size' (new_size < current i_size):
+ * publish a record whose extent tree holds only the kept blocks, then
+ * zero-fill the tail of the block still covering new_size, drop the page
+ * cache past it, and only then free the dropped blocks and the old
+ * tree's blocks the new one no longer names. Growing a file needs none
+ * of this: holes read as zero already via cetrafs_get_block(), so
+ * cetrafs_setattr() just calls truncate_setsize() directly for that case.
+ */
 static int __cetrafs_truncate_shrink(struct inode *inode, loff_t new_size)
 {
     /* Extents are about to go away under us. */

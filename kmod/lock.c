@@ -21,12 +21,13 @@
  *    proceeds and a write-open reclaims the lock, so a crashed node does
  *    not wedge the file forever.
  *
- *  - The write-side claim is a CAS plus a readback, like every other
- *    contested claim here. Without it two nodes can both read
- *    LOCK_NONE, both write their own ownership, and both believe they
- *    hold it. A miscompare or a readback mismatch returns -ETXTBSY.
- *    Read-only opens write nothing and never needed it; release only
- *    ever clears this node's own confirmed ownership.
+ *  - The write-side claim is one compare-and-swap, like every other
+ *    contested claim here: it lands only on the exact record the
+ *    decision was made against, so two nodes that both read LOCK_NONE
+ *    cannot both win. A miscompare returns -ETXTBSY. The record is read
+ *    again after a claim for its content (cetrafs_lock_reread_claimed()),
+ *    not to confirm the claim. Release only ever clears this node's own
+ *    ownership.
  *
  * On this node's FIRST local open, cetrafs_lock_open() also refreshes
  * the in-core stat fields and drops stale page cache from the same fresh
@@ -7084,8 +7085,10 @@ static int cetrafs_lock_suspend(struct inode *inode, struct file *file)
      * not become durable before what it refers to; the lock-clear is a
      * CAS and reaches the device immediately). Same flushes the
      * last-writer close performs. (Writeback re-entering
-     * cetrafs_get_block() is safe under these locks: that path takes
-     * resv_lock and neither of them -- see the resv_lock comment above.)
+     * cetrafs_get_block() does not deadlock on the locks held here --
+     * lock_mutex, and with the drain inode_lock and invalidate_lock:
+     * that path takes resv_lock and none of them; see resv_lock in
+     * struct cetrafs_inode_info.)
      */
     ret = cetrafs_file_make_durable(file, drain);
     if (ret)
