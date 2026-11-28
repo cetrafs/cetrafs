@@ -3124,7 +3124,7 @@ cetrafs_leaf_array_insert(cetrafs_extent_t *arr, __le16 *entries, u16 max, u64 i
 /* Preallocated blocks a split could not keep -- the give-back. Every
  * split now grows the tree instead, so this moves only when that growth
  * itself fails (cetrafs_tree_convert_append()). It reached hundreds per
- * write on the deployment cluster, one free_data_block() each. */
+ * write on a shared LUN, one free_data_block() each. */
 static atomic64_t cetrafs_giveback_blocks = ATOMIC64_INIT(0);
 
 u64 cetrafs_giveback_block_count(void)
@@ -3338,7 +3338,7 @@ static int cetrafs_leaf_array_convert(struct super_block *sb,
          *
          * One block at a time meant a 1 MiB guest write became 256
          * get_block calls, each walking the tree and re-reading the
-         * inode record: measured on the deployment SAN at 23281
+         * inode record: measured on a shared LUN at 23281
          * get_block calls for 90 MB in ten seconds -- 9 MB/s, against
          * 480 MB/s for the same writes once the blocks were already
          * converted. That gap is why a VM's throughput looked random:
@@ -3462,7 +3462,7 @@ static int cetrafs_leaf_array_convert(struct super_block *sb,
                  * This used to release the tail instead, one
                  * cetrafs_free_data_block() per block, up to ~200 of
                  * them per write, each a BG lookup and a bitmap or
-                 * foreign-queue update. On the deployment cluster that
+                 * foreign-queue update. On a shared LUN that
                  * was ~55 ms per split with the log full of "extent
                  * leaf full splitting a preallocated extent", and it
                  * never stopped, because giving the tail back does
@@ -7554,7 +7554,7 @@ relookup:
                 /* Land right after this file's last extent when we can (keeps a
                  * contiguous write contiguous); falls back to first-fit. */
                 /* PERF(7): a hint MISS costs a new extent, hence a journalled
-                 * extent-leaf write (~38 ms on the real LUN).
+                 * extent-leaf write (~38 ms on a shared LUN).
                  * docs/PERFORMANCE.md */
                 ret = cetrafs_alloc_data_block_near(sb, bg_id, preferred_lba, &lba);
                 if (ret == -EAGAIN) /* the group was released after we chose it: choose again */
@@ -9900,7 +9900,7 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
      * through the `zeroinit:` driver turns writes-of-zeroes into
      * write_zeroes, which reaches us as PUNCH_HOLE; against a freshly
      * created (sparse) target most of those ranges are already holes.
-     * Measured on the real LUN: 1739 such calls at 5.1 ms each -- 8.9 s
+     * Measured on a shared LUN: 1739 such calls at 5.1 ms each -- 8.9 s
      * of synchronous metadata writes to change nothing -- which is what
      * made a UI-driven migration crawl while the same clone from the
      * CLI, which does not use zeroinit, ran at full speed.
