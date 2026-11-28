@@ -191,7 +191,7 @@ struct cetrafs_inode_info {
      * resv_lock. The span is re-pointed or unpublished only by whoever
      * still holds the latest install, so a drop or an older install that
      * did I/O in between cannot unpublish or overwrite a newer run's
-     * span (audit 2026-11-15 B-9). */
+     * span (audit B-9). */
     u32 resv_gen;
 
     /*
@@ -350,7 +350,7 @@ struct cetrafs_inode_info {
      * never holds the lock, so none will release it (A-14). */
     bool defrag_owns_lock;
     /* The last writeback publish of this record failed: sync_fs retries it
-     * and reports it (audit 2026-11-06 L16). */
+     * and reports it (audit L16). */
     bool wb_publish_failed;
     atomic_t defrag_queued; /* dedup: one pending background request per inode */
     /* jiffies before which an APPEND does not re-queue this file: set
@@ -390,7 +390,7 @@ struct cetrafs_inode_info {
      * writer, its mark in suspended_writer_nodes. Withdrawing them over
      * an unpublished record told a peer the file was free while this
      * node's shadow tree could still land over the peer's changes
-     * (audit 2026-11-06 H3). Settled by the first publish that lands
+     * (audit H3). Settled by the first publish that lands
      * (cetrafs_lock_settle_close()). Guarded by lock_mutex. */
     unsigned int close_owes_presence;
     bool close_owes_suspend_mark;
@@ -632,7 +632,7 @@ void cetrafs_inode_drop_reservation(struct inode *inode)
      * generation; left alone, that install found it unchanged after the
      * drop had freed the run and published a span over the freed blocks
      * -- covering whatever they became, so the scrub skipped them until
-     * the inode's next install or close (audit 2026-11-22 N-88). */
+     * the inode's next install or close (audit N-88). */
     gen = READ_ONCE(cetrafs_resv_drop_keeps_gen) ? ci->resv_gen : ++ci->resv_gen;
     ci->resv_remaining = 0;
     ci->resv_next = 0;
@@ -671,7 +671,7 @@ static inline struct cetrafs_inode_info *CETRAFS_I(struct inode *inode);
  * Writeback maps through the extent tree holding no invalidate_lock (it
  * cannot: truncate waits for writeback while holding it), so a rebuild's
  * free of the old tree's blocks could land under a walk that read the
- * old root before the publish (audit 2026-11-15 BC-9). The walks are
+ * old root before the publish (audit BC-9). The walks are
  * counted, and the free of old tree blocks waits until none is in
  * flight; a walk that begins after the publish reads the new root. The
  * walk waits on nothing the rebuild holds. Rare: writeback walks the
@@ -805,7 +805,7 @@ void cetrafs_inode_set_reservation(struct inode *inode, u64 next, u32 count, u32
      * two-pass gap and nothing else (scrub.c, point 2), and a caller that
      * installed a run after a commit, or held it longer, would need the
      * span published under alloc_mutex as the defrag run is
-     * (cetrafs_alloc_data_run_resv(); audit 2026-11-22 N-97). */
+     * (cetrafs_alloc_data_run_resv(); audit N-97). */
     if (old_n)
         cetrafs_free_data_extent(sb, old_lba, old_n);
 
@@ -2246,7 +2246,7 @@ void cetrafs_pending_clear(struct inode *inode, u64 first, u64 last)
  * BEFORE a convert shrinks a full leaf to hand its block to that append.
  * Allocated after the shrink, a full volume failed the append and left
  * the written block in no extent: data on the device, a hole in the map
- * (audit 2026-11-14 FD-1). Reserved first, ENOSPC fails the convert
+ * (audit FD-1). Reserved first, ENOSPC fails the convert
  * with nothing edited, and the block stays pending for a later boundary.
  * The blocks are set and unreferenced while held -- a few microseconds,
  * the window every tree append already has between its allocation and
@@ -3304,7 +3304,7 @@ cetrafs_test_param(open_presence_stall_ms, cetrafs_open_presence_stall_ms, uint,
 MODULE_PARM_DESC(open_presence_stall_ms, "TEST ONLY: pause one open before its presence swap");
 
 /* TEST ONLY: a nofilelock open does not replay a dead opener's journal
- * (before audit 2026-11-14 M-20) -- the control of
+ * (before audit M-20) -- the control of
  * tests/kernel/nofilelock_open_replays_dead.sh. */
 /* TEST ONLY: an open goes on past a silent, not-yet-stale peer with a
  * dirty journal, as before (tests/kernel/nofilelock_open_silent_peer.sh). */
@@ -3373,7 +3373,7 @@ static bool cetrafs_lock_open_peer_settled(struct super_block *sb, u32 n)
 }
 
 /* TEST ONLY: a nofilelock write-open publishes no write_open_nodes bit,
- * as before audit 2026-11-15 F-37 -- the control of
+ * as before audit F-37 -- the control of
  * tests/kernel/journal_replay_writers_only.sh. */
 static bool cetrafs_open_writer_bit_off;
 cetrafs_test_param(open_writer_bit_off, cetrafs_open_writer_bit_off, bool, 0644);
@@ -3390,7 +3390,7 @@ MODULE_PARM_DESC(lock_open_slow_held, "TEST ONLY: an open keeps lock_mutex acros
  * read once it has it back. Held across them, every local close() of
  * the file queued behind it uninterruptibly: release cannot fail, so it
  * takes the mutex plainly, for as long as a replay runs (audit
- * 2026-11-15 M-27, BM-38). Nothing this open counts or claims happens
+ * M-27, BM-38). Nothing this open counts or claims happens
  * before those points, so there is nothing to undo.
  */
 static void cetrafs_lock_open_drop(struct cetrafs_inode_info *ci)
@@ -3588,7 +3588,7 @@ reread:
      * last committed tree writes, and the heartbeat's replay a stale
      * window later raced the new writer on the same leaf -- a blind
      * redo of the dead node's older image over the live one (audit
-     * 2026-11-14 M-20). Fenced first, and only when its area is dirty,
+     * M-20). Fenced first, and only when its area is dirty,
      * as the heartbeat's sweep does. A replay that cannot finish refuses
      * the open: running past it is the hazard.
      */
@@ -4039,7 +4039,7 @@ reread:
              * too and refuses the exclusive lock -- the pre-check above
              * honours one, and a peer's flock(LOCK_EX) landing between
              * that check and this swap otherwise held the file exclusive
-             * beside an open writer (audit 2026-11-06 M7) -- but not a
+             * beside an open writer (audit M7) -- but not a
              * suspended writer: that is a migration handing the file to
              * exactly this open. A stale holder this open already
              * decided to read past is still allowed. */
@@ -4149,7 +4149,7 @@ reread:
      * read): the presence bit was there, the writer bit is not. Journal
      * replay keeps a dead node's entry back only for a WRITER
      * (write_open_nodes), so a writer that ran unmarked could have that
-     * node's older image redone over its own writes (audit 2026-11-15
+     * node's older image redone over its own writes (audit
      * F-37). Refused when it cannot be set, as the presence publish is.
      */
     if (want_write && !lock_on && !ci->writer_bit_published && !READ_ONCE(cetrafs_open_writer_bit_off)) {
@@ -4332,7 +4332,7 @@ static int cetrafs_lock_publish_and_clear(struct inode *inode, cetrafs_inode_t *
     /* Unread, the tree could not be flushed -- and the publish below
      * would then name leaves that never reached the device. It used to
      * go ahead anyway, and on a close with no lock to clear the error
-     * went nowhere (audit 2026-11-06 L7). Same answer as a leaf flush
+     * went nowhere (audit L7). Same answer as a leaf flush
      * that failed: publish nothing, keep the lock, retry later. */
     if (ret)
         tree_ret = ret;
@@ -4513,7 +4513,7 @@ static void __cetrafs_lock_release(struct inode *inode, const struct cetrafs_clo
      * file is free -- its explicit lock, its presence bit -- may go
      * before that publish has landed: a peer's punch in between is
      * overwritten by this node's shadow tree, and the blocks it freed
-     * are referenced again (audit 2026-11-06 H3;
+     * are referenced again (audit H3;
      * tests/kernel/close_presence_after_publish.sh). lock_writer_count
      * moves only under lock_mutex. */
     last_writer = want_write && atomic_read(&ci->lock_writer_count) == 1;
@@ -4593,7 +4593,7 @@ static void __cetrafs_lock_release(struct inode *inode, const struct cetrafs_clo
          * (cetrafs_convert_pending_locked()), and a flap is often over
          * in a second. Still there after that, the set cannot be kept
          * and cannot be dropped: dropped, its blocks read as zeros for
-         * good while their data is on the device (audit 2026-11-14
+         * good while their data is on the device (audit
          * FD-2). The mount stops instead -- the state a crash before
          * this close leaves, where the blocks were never marked written
          * either and nothing was acknowledged (docs/internal/ERRORS.md). */
@@ -4655,7 +4655,7 @@ static void __cetrafs_lock_release(struct inode *inode, const struct cetrafs_clo
                  * by any fsync before it. That is a write that failed,
                  * not a node that no longer knows the device: it stopped
                  * the mount, every guest on the node with it (audit
-                 * 2026-11-14 B-8). The set goes, and this node's cache of
+                 * B-8). The set goes, and this node's cache of
                  * those blocks with it, so it reads what its peers do. */
                 cetrafs_pending_forget_cached(inode);
                 atomic64_inc(&cetrafs_close_nospc_drops);
@@ -5326,7 +5326,7 @@ static void cetrafs_inode_cold_work(struct work_struct *w)
          * Nothing was read, so nothing settles -- and nothing else will
          * queue this again: only a NEW mark does, and a running VM never
          * reopens its disk. The tree stayed cold, every tree read
-         * forced-fresh, for the life of the open (audit 2026-11-05,
+         * forced-fresh, for the life of the open (audit,
          * section 3; tests/kernel/cold_reconcile_retries.sh). Try again
          * shortly, handing our reference to the next run -- for the
          * failures that pass: no memory, or an I/O error short of a stop.
@@ -5418,7 +5418,7 @@ void cetrafs_inode_mark_tree_cold(struct inode *inode)
  * This node's held-back tree blocks were dropped because a peer rewrote
  * them (leafdefer.c, cetrafs_deferred_set_current()): what the
  * record shadow carries was built on them, so it goes too -- published,
- * its root would supersede the peer's (audit 2026-11-15 BC-31). The
+ * its root would supersede the peer's (audit BC-31). The
  * extent cache and the tree are distrusted until the reconcile reads
  * the peer's map. The stat fields are not touched: they publish as a
  * delta from their baseline, which merges with the peer's.
@@ -5602,7 +5602,7 @@ static bool cetrafs_inode_has_foreign_opener(struct inode *inode, bool inline_re
      * noted, as every real verdict's is. Returning before the read, the
      * knob also skipped the stamp, and tests/kernel/nofilelock_coherency.sh's
      * peer change was seen only because a path stat dropped every cache
-     * (audit 2026-11-22 N-32). */
+     * (audit N-32). */
     if (cetrafs_force_foreign_opener)
         return true;
 
@@ -5622,7 +5622,7 @@ static bool cetrafs_inode_has_foreign_opener(struct inode *inode, bool inline_re
  * They used to be separate plain bools, cleared by the invalidation and
  * set by the fill, and a fill already in flight set them again with a
  * verdict read before it -- for evict, truncate and punch, whose
- * decisions free blocks (audit 2026-11-05, N8;
+ * decisions free blocks (N8;
  * tests/kernel/verdict_expiry_fences_fill.sh).
  */
 static unsigned int cetrafs_verdict_fill_stall_ms;
@@ -5649,7 +5649,7 @@ static bool cetrafs_verdict_current(struct cetrafs_inode_info *ci, unsigned long
  * lockless reader in between paired the PREVIOUS fill's word -- its
  * generation still current, since a peer's open bumps nothing here --
  * with the new time, and took an arbitrarily old "no foreign opener" as
- * read this second (audit 2026-11-22, N-20). So the word goes first and
+ * read this second (N-20). So the word goes first and
  * the time is the release store; a reader loads the time first. A reader
  * that sees the new time sees the new word or a later one; one that
  * sees the old time judges by it, and an old time is only ever a reason
@@ -5890,7 +5890,7 @@ cetrafs_test_param(read_trust_defrag_defers, cetrafs_read_trust_defrag_defers, b
 MODULE_PARM_DESC(read_trust_defrag_defers, "TEST ONLY: a local defrag pin makes readers re-read the tree from the device");
 
 /* TEST ONLY: with a local writer the reader's cache question gets the
- * write lock's answer, as before audit 2026-11-15 B-12. */
+ * write lock's answer, as before audit B-12. */
 bool cetrafs_read_trust_writer_defers;
 cetrafs_test_param(read_trust_writer_defers, cetrafs_read_trust_writer_defers, bool, 0644);
 MODULE_PARM_DESC(read_trust_writer_defers, "TEST ONLY: a local writer makes readers ask the write lock's question");
@@ -5982,7 +5982,7 @@ u64 cetrafs_alloc_trust_cold_count(void)
  * The writer's own question (cetrafs_lock_held_for_write_locally())
  * answers no for the whole window, and every write into a hole re-read
  * the record and then every tree block on the way to it from the device
- * (audit 2026-11-15 B-12). Presence is the wrong gate here (rule 10);
+ * (audit B-12). Presence is the wrong gate here (rule 10);
  * the change stamp is the right one: every publish of a tree change
  * stamps file_seq, so a fresh record whose stamp is no peer's newer one
  * says the tree this node holds is the tree on the device. A foreign
@@ -6060,7 +6060,7 @@ bool cetrafs_lock_read_cache_trusted(struct inode *inode)
      * reached only when a peer is in the file or the lock is suspended:
      * the migration window, where the guest on this node reads and
      * overwrites at full rate while every mapping re-read the record and
-     * the tree from the device (audit 2026-11-15 B-12). The reader's
+     * the tree from the device (audit B-12). The reader's
      * argument holds with a local writer as well: a peer cannot free or
      * move a block while this node is in the file, and this node's own
      * frees and moves run under invalidate_lock exclusively, which a
@@ -6484,7 +6484,7 @@ struct cetrafs_sweep_pending {
 
 /* Recount and release the files the sweep held back. Their names are
  * counted in ONE walk of the volume: each recount was a whole-volume walk
- * of its own (audit 2026-11-14 N2), and every one of these files' namespace
+ * of its own (audit N2), and every one of these files' namespace
  * locks is still this node's on the device -- held since before the walk
  * and until the release below -- so no name of any of them can change
  * meanwhile and each count is exact. */
@@ -6601,7 +6601,7 @@ int cetrafs_lock_sweep_own_claims(struct super_block *sb, u32 my_node_id)
         u64 off, i;
 
         /* The sweep runs at mount and walks every allocated inode:
-         * keep beating (audit 2026-11-14 F1). Every exit goes through
+         * keep beating (audit F1). Every exit goes through
          * the kvfree() below. */
         ret = cetrafs_sb_mount_beat(sb);
         if (ret)
@@ -6621,7 +6621,7 @@ int cetrafs_lock_sweep_own_claims(struct super_block *sb, u32 my_node_id)
             seen++;
             /* Per record, not per bitmap block: a block covers 32768
              * numbers, and at a cold read each that was minutes between
-             * renewals against a lease of 105 s (audit 2026-11-15
+             * renewals against a lease of 105 s (audit
              * BM-21). Renews at most once per interval. */
             if (!READ_ONCE(cetrafs_sweep_beat_per_block)) {
                 ret = cetrafs_sb_mount_beat(sb);
@@ -7246,7 +7246,7 @@ static int cetrafs_lock_raw_is_inode(struct inode *inode, const cetrafs_inode_t 
  * flock(fd, LOCK_EX) on a default mount: take the automatic lock back.
  *
  * Takes a holder's lock only from a DEAD holder, after fencing it and
- * replaying its journal (cetrafs_lock_arm_stale_steal(), audit 2026-11-14
+ * replaying its journal (cetrafs_lock_arm_stale_steal(), audit
  * M-25); a live holder's lock simply means "you cannot have it back right
  * now". (This said it never steals, long after it did.)
  *
@@ -7271,7 +7271,7 @@ MODULE_PARM_DESC(lock_steal_reread_inc, "TEST ONLY: a flock/resume steal binds t
  * re-read; -ETXTBSY: a live holder (or it just let go) -- keep waiting.
  */
 /* TEST ONLY: the steal keeps lock_mutex across the fence and the replay,
- * as before audit 2026-11-22 N-21 -- the control of
+ * as before audit N-21 -- the control of
  * tests/kernel/lock_steal_drops_mutex.sh. */
 static bool cetrafs_lock_steal_holds_mutex;
 cetrafs_test_param(lock_steal_holds_mutex, cetrafs_lock_steal_holds_mutex, bool, 0644);
@@ -7289,7 +7289,7 @@ MODULE_PARM_DESC(lock_steal_replay_stall_ms, "TEST ONLY: stall a stale-lock stea
  * dead node's journal does (the open path quotes ~210 s), and every local
  * close, LOCK_UN and defrag end of this file waits for lock_mutex
  * unkillably -- held across them, one stale holder hung them all (audit
- * 2026-11-22 N-21, C-1). Taken back killably (-EINTR with *held false),
+ * N-21, C-1). Taken back killably (-EINTR with *held false),
  * and nothing judged before is trusted after: the record is re-read and
  * the steal armed only if the SAME holder, the same incarnation, still
  * holds it; the caller re-checks its own state, which may have moved
@@ -7313,7 +7313,7 @@ static int cetrafs_lock_arm_stale_steal(struct inode *inode, u32 my_node_id, cet
      * the replay -- not one read after them: a holder that re-attached
      * in between and took the lock again carries a new one, and binding
      * the steal to the re-read stole a live holder's lock -- two writers
-     * on one image (audit 2026-11-15 F-22). The open path does the same
+     * on one image (audit F-22). The open path does the same
      * (stale_incarnation). */
     judged_inc = cetrafs_le32(raw->lock_owner_incarnation);
     if (!cetrafs_lock_mode_held(cetrafs_le32(raw->lock_mode)) || owner == my_node_id ||
@@ -7375,7 +7375,7 @@ static int cetrafs_lock_arm_stale_steal(struct inode *inode, u32 my_node_id, cet
 }
 
 /* TEST ONLY: a default-mount resume refuses any held lock, a dead
- * holder's too (before audit 2026-11-14 M-25; lock_resume_stale_holder.sh). */
+ * holder's too (before audit M-25; lock_resume_stale_holder.sh). */
 static bool cetrafs_lock_resume_no_reclaim;
 cetrafs_test_param(lock_resume_no_reclaim, cetrafs_lock_resume_no_reclaim, bool, 0644);
 MODULE_PARM_DESC(lock_resume_no_reclaim, "TEST ONLY: flock(LOCK_EX) resume never reclaims a dead holder's lock");
@@ -7436,7 +7436,7 @@ static int cetrafs_lock_resume(struct inode *inode)
          * died never releases it: the source's resume answered -ETXTBSY
          * for ever, its VM's writes failing until qemu was restarted --
          * the nofilelock flock reclaimed a dead holder and this did not
-         * (audit 2026-11-14 M-25). */
+         * (audit M-25). */
         if (cetrafs_le32(raw.lock_mode) != CETRAFS_LOCK_NONE) {
             bool held = true;
 
@@ -7608,7 +7608,7 @@ static int cetrafs_give_back_cas(struct inode *inode, void *arg)
 }
 
 /* TEST ONLY: flock claims without first asking whether a peer has the
- * file open (before audit 2026-11-14 M-26; flock_waits_quietly.sh). */
+ * file open (before audit M-26; flock_waits_quietly.sh). */
 static bool cetrafs_flock_no_precheck;
 cetrafs_test_param(flock_no_precheck, cetrafs_flock_no_precheck, bool, 0644);
 MODULE_PARM_DESC(flock_no_precheck, "TEST ONLY: nofilelock flock claims before asking about peer openers");
@@ -7676,7 +7676,7 @@ static int cetrafs_lock_explicit_acquire(struct inode *inode, struct file *file)
     /* A peer opener present now makes the claim below a claim that is
      * given straight back: two device writes per poll for a blocking
      * waiter, and every peer open landing inside that window refused
-     * ETXTBSY for a lock that was never going to stand (audit 2026-11-14
+     * ETXTBSY for a lock that was never going to stand (audit
      * M-26). Asked read-only first; the check after the claim stays --
      * it is the one that decides, as only then is the set of openers
      * frozen. */
@@ -7738,7 +7738,7 @@ static int cetrafs_lock_explicit_acquire(struct inode *inode, struct file *file)
 
     /* We now hold the on-disk lock, so no NEW peer can open the file:
      * every opener's presence swap refuses a foreign exclusive lock --
-     * a nofilelock WRITER's too, which it once did not (audit 2026-11-06
+     * a nofilelock WRITER's too, which it once did not (audit
      * M7; tests/kernel/nofilelock_open_vs_flock.sh). But a peer that
      * opened it just before our claim is still in, and the lock's whole
      * promise is "no one else is using it" -- so detect a pre-existing
@@ -7833,7 +7833,7 @@ out:
  * fd open. The migration orchestrator flock(LOCK_UN)s to open the handoff
  * window, then flock(LOCK_EX) again on the same fd to close it.
  *
- * Not a durability point, by design (audit N-22): the window opens while
+ * Not a durability point, by design: the window opens while
  * the source still writes, so a flush here would cover nothing that
  * follows it. The destination's view at switchover is made durable by
  * the source's own flush (qemu's when it stops the VM) or close, and kept
@@ -7941,7 +7941,7 @@ int cetrafs_flock(struct file *file, int cmd, struct file_lock *fl)
      * default mount suspends this node's lock, so the file's real writer
      * gets ETXTBSY on every write. So both need what a writer has -- a fd
      * open for writing -- or CAP_SYS_ADMIN; a read-only fd gets EBADF, as
-     * a write lock through one does under fcntl(2) (audit 2026-11-05,
+     * a write lock through one does under fcntl(2) (audit,
      * section 4; docs/internal/OPERATIONS.md;
      * tests/kernel/flock_needs_writable_fd.sh).
      */
@@ -8043,7 +8043,7 @@ u32 cetrafs_defrag_pin_count(void)
 }
 
 /* TEST ONLY: defrag runs on a nofilelock mount, for a file no peer has
- * open, as it did from audit 2026-11-14 A-14 until issue 13 -- the pin's
+ * open, as it did from audit A-14 until issue 13 -- the pin's
  * nofilelock path (tests/kernel/defrag_nofilelock.sh) and the control of
  * tests/kernel/nofilelock_no_defrag.sh. */
 static bool cetrafs_defrag_nofilelock;
@@ -8370,7 +8370,7 @@ static int cetrafs_foreign_claim_from_raw(struct super_block *sb,
                                           bool *out_repaired);
 
 /* TEST ONLY: a stale node's presence bit is cleared whatever its journal
- * says, as before audit 2026-11-15 F-37 -- the control of
+ * says, as before audit F-37 -- the control of
  * tests/kernel/dead_reader_bit_awaits_replay.sh. */
 static bool cetrafs_reader_clear_dirty_ok;
 cetrafs_test_param(reader_clear_dirty_ok, cetrafs_reader_clear_dirty_ok, bool, 0644);
@@ -8444,7 +8444,7 @@ static int cetrafs_foreign_reader_from_raw_mode(struct super_block *sb,
              * still dirty, the open skips the replay, the file runs past
              * the dead node's last tree writes, and the heartbeat's redo
              * lands on top of the live writer's -- M-20 by another door
-             * (audit 2026-11-15 F-37). Kept, and counted as a reader,
+             * (audit F-37). Kept, and counted as a reader,
              * until the journal is clean: a destroy goes the orphan way,
              * whose reclaim replays it first (scrub.c). A read that fails
              * counts it too.
@@ -8763,7 +8763,7 @@ out:
  * stale holder and replay its journal, or ask a live peer's mover back
  * and wait for it? One fresh read, nothing changed. An operation called
  * under the VFS's locks and its namespace set does that wait outside
- * them instead (cetrafs_nslock_defer_settle(), audit 2026-11-15 BM-27).
+ * them instead (cetrafs_nslock_defer_settle(), audit BM-27).
  * A read that fails answers no: the settle itself then reports it.
  */
 bool cetrafs_lock_foreign_user_would_wait(struct inode *inode, u32 my_node_id)

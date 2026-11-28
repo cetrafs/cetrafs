@@ -130,7 +130,7 @@ struct buffer_head *cetrafs_bread_retry(struct super_block *sb, sector_t block)
 #define CETRAFS_BMAP_CRC_RETRIES 4
 
 /* TEST ONLY: a confirmed-damaged bitmap block is re-checked in full on
- * every read, as before audit 2026-11-15 F-67 (tests/kernel/bmap_crc.sh). */
+ * every read, as before audit F-67 (tests/kernel/bmap_crc.sh). */
 static bool cetrafs_bmap_bad_unremembered;
 cetrafs_test_param(bmap_bad_unremembered, cetrafs_bmap_bad_unremembered, bool, 0644);
 MODULE_PARM_DESC(bmap_bad_unremembered, "TEST ONLY: a damaged bitmap block is re-read with retries on every read");
@@ -378,9 +378,9 @@ void cetrafs_bh_begin_update(struct buffer_head *bh)
  * this asserted it: the one honest answer to "does b_data hold an image
  * the device had?" A caller that needs it must ask here -- after
  * begin_update, buffer_uptodate() is true by construction (audit
- * 2026-11-22 N-126).
+ * N-126).
  *
- * Asserting uptodate is honest for exactly two kinds of caller (N-137):
+ * Asserting uptodate is honest for exactly two kinds of caller:
  *  - one that read the block and has held a reference since: the bytes
  *    are the device's image or a local update published under this lock.
  *    A forced-fresh reader may have cleared the bit meanwhile -- it
@@ -499,7 +499,7 @@ MODULE_PARM_DESC(meta_writeback, "TEST ONLY: in-place metadata updates are left 
  * write too: a node frozen between this and its write -- or fenced
  * there, whose refused write left it dirty until the queued sweep ran --
  * had the flusher put the image on the device after its lease was gone,
- * over whatever a peer had written there since (audit 2026-11-15 A-15).
+ * over whatever a peer had written there since (audit A-15).
  */
 void cetrafs_bh_end_update(struct super_block *sb, struct buffer_head *bh)
 {
@@ -550,12 +550,12 @@ u64 cetrafs_held_store_retry_count(void)
  * (cetrafs_held_flush()) -- each of which refuses on a fenced mount. The
  * block layer's writeback never sees it, so a node that froze past its
  * lease cannot have writeback lay its stale bitmap over a peer's before
- * the self-fence drops it (audit 2026-11-14 A-15).
+ * the self-fence drops it (audit A-15).
  *
  * 'changed' false: the update changed no bit, and the block is left as it
  * was -- dirtying an unchanged image is not free either: a bitmap block
  * dirtied by a free that cleared nothing outlived the hand-back of its
- * group and was written over the next owner's (audit 2026-11-14 A-3).
+ * group and was written over the next owner's (audit A-3).
  *
  * Pinned (get_bh) while listed, so reclaim cannot drop the only copy.
  * Called with the buffer locked (cetrafs_bh_begin_update()); unlocks.
@@ -591,7 +591,7 @@ void cetrafs_bh_end_update_held(struct super_block *sb, struct buffer_head *bh, 
          * No room to list it: it used to be dirtied instead, and the
          * block layer's writeback -- which no lease gates -- could then
          * put this node's bitmap on the device after the lease was gone,
-         * over a peer's (A-15's last residue; audit 2026-11-15 BC-8: a
+         * over a peer's (A-15's last residue; audit BC-8: a
          * free decided before a freeze landing after it). A held block
          * is written only by cetrafs's gated flushes, so the listing is
          * tried once more, and a second failure stops the mount.
@@ -861,7 +861,7 @@ void cetrafs_test_nospc_once(sector_t block)
  * heartbeat's, so the lease renews and nothing fences. The waiter holds
  * the buffer lock -- often inside a namespace-lock section -- and no
  * signal can end the wait, so a full pool was a stall peers waited on
- * for as long as it stayed full (audit 2026-11-22, N-34 / C-1). Past
+ * for as long as it stayed full (N-34 / C-1). Past
  * the budget the mount stops, the state a crash leaves, which peers
  * recover from. A signal does not end it: the write is the only copy of
  * the block's new image, and the only exit that leaves the volume
@@ -904,7 +904,7 @@ static int cetrafs_write_locked_bh_once(struct buffer_head *bh);
  * completion is told only "uptodate or not", so a definite "space
  * allocation failed" from a thin LUN (BLK_STS_NOSPC: sd's DATA PROTECT
  * 27/07, dm-thin out of space) read exactly like a medium error, and the
- * mount stopped for it (audit 2026-11-14 A-4). On failure the buffer
+ * mount stopped for it (audit A-4). On failure the buffer
  * ends as end_buffer_write_sync() leaves it: BH_Write_EIO, not uptodate.
  */
 static int cetrafs_write_locked_bh(struct super_block *sb, struct buffer_head *bh, bool wait_space)
@@ -1006,7 +1006,7 @@ MODULE_PARM_DESC(meta_gate_stall_block, "TEST ONLY: meta_gate_stall_ms holds onl
  * it starts, and then takes lock_buffer() -- which waits out a write of
  * the same block already in flight, for as long as the device takes. A
  * node whose lease lapsed in that wait submitted its newer image anyway,
- * after a peer may have taken the block over (audit 2026-11-15 BM-24).
+ * after a peer may have taken the block over (audit BM-24).
  * Asked here, nothing is submitted once the fence is known: the buffer
  * loses its dirt there and then -- left for the fence's sweep, writeback
  * could write it in between (BC-8; every gate-shut path below, N-251) --
@@ -1250,7 +1250,7 @@ MODULE_PARM_DESC(meta_write_fail, "TEST ONLY: fail the next N synchronous metada
 
 /* What a block of the volume IS, for the line that stops the mount over
  * it: an operator reading "block 81234" cannot tell a journal slot from
- * a directory (audit 2026-11-14 O3). Positional, from the superblock. */
+ * a directory (audit O3). Positional, from the superblock. */
 const char *cetrafs_block_role(struct super_block *sb, u64 lba)
 {
     const cetrafs_superblock_t *r = cetrafs_sb_raw(sb);
@@ -1310,7 +1310,7 @@ unsigned long cetrafs_held_listed(struct super_block *sb)
 /*
  * A held block its caller's own write has just put on the device: off the
  * list, its pin dropped, now rather than at the next held flush (audit
- * 2026-11-15 F-27). Every in-place metadata update is held, defrag's
+ * F-27). Every in-place metadata update is held, defrag's
  * copied data blocks among them, and only the tick's flush unlisted: a
  * node writing fast pinned what it wrote over a whole heartbeat interval
  * or more, unreclaimable, and the flush then walked all of it.
@@ -1476,7 +1476,7 @@ static void cetrafs_status_bio_end(struct bio *bio)
  * and say for each what
  * the DEVICE answered (st[i], an errno): the buffer layer's own completion
  * keeps only "uptodate or not", and a definite "no space" must be told
- * from a write that may have landed (audit 2026-11-14 A-4). Ends each
+ * from a write that may have landed (audit A-4). Ends each
  * buffer as end_buffer_write_sync() leaves it, except that a failure is
  * reported once, in st[], and not again as the buffer's write-error flag.
  * A buffer with nothing to write gets st 0.
@@ -1639,7 +1639,7 @@ MODULE_PARM_DESC(replay_refusal_stops, "TEST ONLY: a replay write the device ref
  * claim and lives. It stopped instead, and a block the array refuses
  * for everyone -- a snapshot's copy-on-write, a full pool -- stopped
  * every survivor that came to replay the dead node's area, one stale
- * window apart, and boot-looped one under errors=panic (audit 2026-11-15
+ * window apart, and boot-looped one under errors=panic (audit
  * B-25, B-34). The cached copy, which holds the bytes that did not land,
  * is forgotten. Any other error still stops: it may have landed.
  */
@@ -1679,7 +1679,7 @@ MODULE_PARM_DESC(new_block_nospc, "TEST ONLY: the next N new metadata block writ
  * the block next. The guest sees ENOSPC (qemu pauses it) and the mount
  * stays up for the moment the array has space again. Every other error,
  * and every other metadata write, still stops the mount (audit
- * 2026-11-14 A-4; tests/kernel/thin_nospc_new_block.sh).
+ * A-4; tests/kernel/thin_nospc_new_block.sh).
  */
 int cetrafs_sync_new_buffer(struct super_block *sb, struct buffer_head *bh)
 {
@@ -1829,7 +1829,7 @@ int cetrafs_sync_buffer_keep(struct super_block *sb, struct buffer_head *bh)
  * boundary bitmap flush wrote its blocks one synchronous write at a time
  * under the node's flush mutex -- ~38 ms a block on a SAN, minutes for
  * a large preallocation, every fsync and close of the node queued behind
- * it (audit 2026-11-15 B-29, M-8). Returns the first error.
+ * it (audit B-29, M-8). Returns the first error.
  *
  * Each write's status is its own, carried by its bio, and the buffer
  * stays LOCKED from submit until its verdict is applied. The buffer's
@@ -1837,7 +1837,7 @@ int cetrafs_sync_buffer_keep(struct super_block *sb, struct buffer_head *bh)
  * between the completion and our look would take the error as its own
  * and clear it, and this flush then called a write that failed a
  * success -- and its caller published extents over bits that never
- * reached the device (audit 2026-11-15 F-19).
+ * reached the device (audit F-19).
  */
 struct cetrafs_keep_bio {
     struct completion *all;
@@ -2314,7 +2314,7 @@ void cetrafs_bh_copy_settled(struct buffer_head *bh, void *out)
  * compares one record's region, and cetrafs_cache_region_after_cas()
  * patches exactly those bytes under the buffer lock -- a local CAS on the
  * same record could otherwise tear another's compare image into a false
- * checksum failure, recorded as damage (audit 2026-11-06 M13). */
+ * checksum failure, recorded as damage (audit M13). */
 void cetrafs_bh_copy_stable_at(struct buffer_head *bh, unsigned int off, void *out, size_t len)
 {
     lock_buffer(bh);
@@ -2660,7 +2660,7 @@ void cetrafs_blk_tail_stamp(struct buffer_head *bh, u32 magic)
      * a leaf rebuilt into a block a dead node's entry still names read
      * as that entry's "before" image, and the redo put the dead node's
      * leaf over the live one -- an extent over blocks the survivor had
-     * freed (audit 2026-11-11 J1). Random, not a counter: nothing to
+     * freed (audit J1). Random, not a counter: nothing to
      * persist, and no sequence a restart or a peer replays.
      */
     if ((magic == CETRAFS_LEAF_TAIL_MAGIC || magic == CETRAFS_INDEX_TAIL_MAGIC) && !READ_ONCE(cetrafs_ext_gen_stamp_off))
@@ -2672,7 +2672,7 @@ void cetrafs_blk_tail_stamp(struct buffer_head *bh, u32 magic)
      * payload copy, the target write, a single journal write, the end of
      * the hold -- stamps it first (cetrafs_blk_tail_settle()). So its CRC
      * waits for that, once, instead of costing a 4 KiB CRC per edit (audit
-     * 2026-11-14 P9). The generation above still moves on every edit, and
+     * P9). The generation above still moves on every edit, and
      * is what the tree's cache identity tells edits apart by. */
     if (buffer_cetra_deferred(bh) && !READ_ONCE(cetrafs_tail_eager)) {
         set_buffer_cetra_tail_stale(bh);
@@ -2825,7 +2825,7 @@ void cetrafs_tear_backoff(int attempt)
 }
 
 /* TEST ONLY: a damaged tree or xattr block marks inode 0, as before
- * audit 2026-11-15 M-13 -- no file's writes are refused
+ * audit M-13 -- no file's writes are refused
  * (tests/kernel/tree_damage_marks_inode.sh). */
 static bool cetrafs_tree_damage_ino0;
 cetrafs_test_param(tree_damage_ino0, cetrafs_tree_damage_ino0, bool, 0644);
@@ -2837,13 +2837,13 @@ bool cetrafs_tree_damage_unowned(void)
 }
 
 /* TEST ONLY: a torn tree block awaiting a peer's replay counts as
- * damage, as before audit 2026-11-15 F-35 (tests/kernel/torn_leaf_awaits_replay.sh). */
+ * damage, as before audit F-35 (tests/kernel/torn_leaf_awaits_replay.sh). */
 static bool cetrafs_tear_replay_ignored;
 cetrafs_test_param(tear_replay_ignored, cetrafs_tear_replay_ignored, bool, 0644);
 MODULE_PARM_DESC(tear_replay_ignored, "TEST ONLY: a torn tree block whose file a dirty-journal node has open is damage");
 
 /* TEST ONLY: any dirty journal excuses the tear, its entries unread, as
- * before audit 2026-11-22 N-33 (tests/kernel/torn_leaf_awaits_replay.sh). */
+ * before audit N-33 (tests/kernel/torn_leaf_awaits_replay.sh). */
 static bool cetrafs_tear_replay_any_entry;
 cetrafs_test_param(tear_replay_any_entry, cetrafs_tear_replay_any_entry, bool, 0644);
 MODULE_PARM_DESC(tear_replay_any_entry, "TEST ONLY: a dirty journal excuses a torn tree block without an entry for it");
@@ -2855,12 +2855,12 @@ MODULE_PARM_DESC(tear_replay_any_entry, "TEST ONLY: a dirty journal excuses a to
  * the block, and until then the read fails. Marked damaged, the file
  * refused every write on this node until it remounted -- a VM image
  * HA had just restarted here, unwritable after the replay had repaired
- * it (audit 2026-11-15 F-35, BM-37). Read fresh; a read that fails
+ * it (audit F-35, BM-37). Read fresh; a read that fails
  * explains nothing, and the verdict stands.
  *
  * The flag alone is not that write: it stays set for a node's whole
  * session, so any tear in any file such a node had open went uncounted
- * -- real damage with it (audit 2026-11-22 N-33). The excuse needs the
+ * -- real damage with it (audit N-33). The excuse needs the
  * file to be the incarnation the block was read for, and the node's
  * journal to hold an entry its replay would redo ON THIS BLOCK
  * (cetrafs_journal_node_redo_targets(); undecidable answers yes, and
@@ -2913,7 +2913,7 @@ struct cetrafs_sr_tail {
 /* cetrafs_read_stable()'s judge for a tail-checksummed block: kept --
  * or, for a reader that parses a private copy, copied, and the COPY
  * judged: the buffer can be re-read torn under it between the check and
- * the copy (audit 2026-11-06 L3). */
+ * the copy (audit L3). */
 static int cetrafs_sr_blk_tail(struct buffer_head *bh, void *ctx)
 {
     struct cetrafs_sr_tail *t = ctx;
@@ -2955,7 +2955,7 @@ static int __cetrafs_blk_tail_read(struct super_block *sb, u64 ino, u64 generati
 
     /* The block is its file's: marking inode 0 counted the damage and
      * refused nothing, so writes went on through a tree that had just
-     * failed its checksum (audit 2026-11-15 M-13). */
+     * failed its checksum (audit M-13). */
     if (cetrafs_tree_damage_unowned())
         ino = generation = 0;
 
@@ -3027,7 +3027,7 @@ struct buffer_head *cetrafs_blk_tail_bread(struct super_block *sb, u64 ino, u64 
  * lock held: a block that fails every attempt may simply not be this
  * file's any more -- freed by a peer's setxattr and reused as another
  * kind -- and judging it damage marked a healthy file (writes refused,
- * under corruption=stop the mount stopped; audit 2026-11-22, N-51). So
+ * under corruption=stop the mount stopped; audit, N-51). So
  * the verdict is the caller's: *bad says every read of it failed its
  * checks, and the caller re-reads the record. Still named, it calls
  * cetrafs_blk_tail_judge(); moved, it starts over.

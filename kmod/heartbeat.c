@@ -125,7 +125,7 @@ static unsigned int cetrafs_hb_maint_delay_ms;
  * pass parked behind a lock stops this counter. */
 static atomic64_t cetrafs_hb_sweeps = ATOMIC64_INIT(0);
 /* Registry round trips the sweep made, and its TEST ONLY control: one read per
- * row as before audit 2026-11-14 P13 (tests/kernel/hb_rows_batched.sh). */
+ * row as before audit P13 (tests/kernel/hb_rows_batched.sh). */
 static atomic64_t cetrafs_hb_row_reads = ATOMIC64_INIT(0);
 static bool cetrafs_hb_rows_serial;
 cetrafs_test_param(hb_rows_serial, cetrafs_hb_rows_serial, bool, 0644);
@@ -135,7 +135,7 @@ MODULE_PARM_DESC(hb_maint_delay_ms, "TEST ONLY: milliseconds the heartbeat's mai
 
 /* TEST ONLY: the maintenance pass skips the pending-free drain. Suites
  * asserting about a queued entry used a 3600 s beat to keep the drain
- * out; the beat is capped at 30 s since audit 2026-11-14 C2. */
+ * out; the beat is capped at 30 s since audit C2. */
 static bool cetrafs_hb_drain_off;
 cetrafs_test_param(hb_drain_off, cetrafs_hb_drain_off, bool, 0644);
 /* TEST ONLY: the heartbeat does not replay a stale node's journal, so a
@@ -282,7 +282,7 @@ static void cetrafs_heartbeat_tick(struct work_struct *work)
     if (cetrafs_sb_is_fenced(sb)) {
         if (sb->s_bdev) {
             /* The held list too, as every other stopped-mount sweep
-             * does (audit N-224): a held block is written by nothing
+             * does: a held block is written by nothing
              * after the stop, and its pin outlived the tick. */
             unsigned long n =
                 cetrafs_drop_dirty_metadata(sb) + cetrafs_deferred_drop_all(sb) + cetrafs_held_drop_all(sb);
@@ -437,7 +437,7 @@ static void cetrafs_heartbeat_maint(struct work_struct *work)
     }
 
     /* Allocation-bitmap blocks held from writeback (ioutil.c, audit
-     * 2026-11-14 A-15) go out here at the latest -- a gated write, under
+     * A-15) go out here at the latest -- a gated write, under
      * the lease just renewed: the boundaries write the allocations their
      * publishes need, and this bounds how long a free stays only in
      * memory. A failure keeps them held for the next tick. */
@@ -513,7 +513,7 @@ static void cetrafs_heartbeat_maint(struct work_struct *work)
         u32 count = raw_sb ? le32_to_cpu(raw_sb->node_table_count) : 0;
         /* One batch for the registry, then each row judged from it: 64
          * serial reads per tick, and each registered row read again to
-         * judge it (audit 2026-11-14 P13). A row the batch shows stale
+         * judge it (audit P13). A row the batch shows stale
          * is judged again from a fresh read before anything acts on it
          * -- a fence is destructive, and the batch is older by every
          * row before it (rule 15). */
@@ -624,7 +624,7 @@ int cetrafs_heartbeat_start(struct super_block *sb, struct cetrafs_heartbeat **o
 }
 
 /* TEST ONLY: stop the renewal before waiting for a maintenance pass, as
- * before audit 2026-11-15 BM-23 (tests/kernel/unmount_maint_lease.sh). */
+ * before audit BM-23 (tests/kernel/unmount_maint_lease.sh). */
 static bool cetrafs_hb_stop_tick_first;
 cetrafs_test_param(hb_stop_tick_first, cetrafs_hb_stop_tick_first, bool, 0644);
 MODULE_PARM_DESC(hb_stop_tick_first, "TEST ONLY: unmount stops the lease renewal before the maintenance pass");
@@ -669,7 +669,7 @@ void cetrafs_heartbeat_stop(struct cetrafs_heartbeat *hb)
      * drain), and waiting for it with the renewal already cancelled let
      * the lease lapse during the unmount -- the mount then self-fenced
      * and could not record its clean departure, and its peers could
-     * reclaim from it while it still wrote (audit 2026-11-15 BM-23).
+     * reclaim from it while it still wrote (audit BM-23).
      * 'stopping' keeps the tick from queuing another pass; one queued
      * before the tick saw it returns at once, and the second cancel
      * below waits for it.

@@ -148,7 +148,7 @@ cetrafs_test_param(xattr_ctime_cas_fail, cetrafs_xattr_ctime_cas_fail, bool, 064
 MODULE_PARM_DESC(xattr_ctime_cas_fail, "TEST ONLY: the ctime stamp after an in-place xattr write fails");
 
 /* TEST ONLY: the lockless read's block read judges damage before the
- * record is re-read, as before audit 2026-11-22 N-51. */
+ * record is re-read, as before audit N-51. */
 static bool cetrafs_xattr_read_judges;
 cetrafs_test_param(xattr_read_judges, cetrafs_xattr_read_judges, bool, 0644);
 MODULE_PARM_DESC(xattr_read_judges, "TEST ONLY: a lockless xattr read judges a bad block before re-reading the record");
@@ -172,7 +172,7 @@ MODULE_PARM_DESC(xattr_read_dead_nlink_only, "TEST ONLY: a lockless xattr read t
  * record naming them. So the question is evict's, not nlink's: an
  * unlinked file somebody still has open keeps its blocks -- a bad block
  * there is damage -- and one nobody has open may name a block that is
- * another file's now, valid or not (audit 2026-11-22 N-286).
+ * another file's now, valid or not (audit N-286).
  * A reader bit stops the free; a dead node's bit is cleared by the evict
  * that judges it, before it frees. A lock is not cleared, so a held one
  * stops the free only while its holder is live.
@@ -249,7 +249,7 @@ static int cetrafs_xattr_take_copy(struct buffer_head *bh, void *ctx)
 /* TEST ONLY: the copy the setxattr copy-on-write edits comes out torn,
  * once -- a forced-fresh re-read of the block by another reader landing
  * between the check and the copy -- and its control, the copy taken
- * unchecked as before audit 2026-11-22 N-128
+ * unchecked as before audit N-128
  * (tests/kernel/xattr_cow_copy_torn.sh). */
 static bool cetrafs_xattr_cow_tear_once;
 cetrafs_test_param(xattr_cow_tear_once, cetrafs_xattr_cow_tear_once, bool, 0644);
@@ -485,7 +485,7 @@ cetrafs_test_param(xattr_edit_in_buffer, cetrafs_xattr_edit_in_buffer, bool, 064
 MODULE_PARM_DESC(xattr_edit_in_buffer, "TEST ONLY: edit an xattr block in the cached buffer, not in a copy");
 
 /* TEST ONLY: hold a setxattr between its first peer-user check and the
- * rest of the operation (audit 2026-11-11 X2). */
+ * rest of the operation (audit X2). */
 static unsigned int cetrafs_xattr_set_stall_ms;
 cetrafs_test_param(xattr_set_stall_ms, cetrafs_xattr_set_stall_ms, uint, 0644);
 MODULE_PARM_DESC(xattr_set_stall_ms, "TEST ONLY: one-shot pause after setxattr's first peer-user check");
@@ -676,7 +676,7 @@ static int cetrafs_xattr_write_new(struct super_block *sb, const void *img, u64 
     brelse(bh);
     /* Written is not durable: on a volatile cache the record naming
      * this block could survive a power cut without it (rule 8; audit
-     * 2026-11-06 L2). Nothing names it yet, so a refused flush gives
+     * L2). Nothing names it yet, so a refused flush gives
      * it back. */
     if (!ret)
         ret = cetrafs_publish_flush(sb);
@@ -766,7 +766,7 @@ static int cetrafs_xattr_swap_block(struct inode *inode, cetrafs_inode_t *raw, s
         return ret;
     }
     /* The free must not reach the device ahead of the publish that
-     * stopped naming the block (rule 21; audit 2026-11-06 L2). A
+     * stopped naming the block (rule 21; audit L2). A
      * refused flush leaks it to the scrub rather than freeing a block
      * the durable record may still name. */
     if (cetrafs_publish_flush(sb)) {
@@ -871,7 +871,7 @@ static int cetrafs_xattr_set_locked(struct inode *inode, const char *name, const
         if (size)
             memcpy(arr[0].value, value, size);
         /* Asked again -- waiting a peer's mover out, as nothing is held
-         * yet -- before the block is allocated (audit 2026-11-15 F-21);
+         * yet -- before the block is allocated;
          * the swap asks the last time. */
         ret = cetrafs_xattr_peer_user(inode, &g, true);
         if (!ret)
@@ -1015,7 +1015,7 @@ in_place:
      * The block is on the device: the attribute IS set. A ctime stamp
      * that fails now cannot take that back, and reporting the call as
      * failed told the caller the opposite of what every reader then saw
-     * (audit 2026-11-11 X5). Not stamped first either: a peer that saw
+     * (audit X5). Not stamped first either: a peer that saw
      * ctime move before the block would refresh its security label from
      * the old block and keep it. So the change stands and the missed
      * stamp is said -- peers key their label refresh on ctime, and may

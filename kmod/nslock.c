@@ -232,7 +232,7 @@ static unsigned int cetrafs_nslock_release_stall_ms;
 cetrafs_test_param(nslock_release_stall_ms, cetrafs_nslock_release_stall_ms, uint, 0644);
 MODULE_PARM_DESC(nslock_release_stall_ms, "TEST ONLY: sleep before publishing a staged record at release");
 /* TEST ONLY: the release swap takes its generation from the record it
- * just read, as before audit 2026-11-22 N-13 -- the control of
+ * just read, as before audit N-13 -- the control of
  * tests/kernel/nslock_release_identity.sh. */
 static bool cetrafs_nslock_release_fresh_gen;
 cetrafs_test_param(nslock_release_fresh_gen, cetrafs_nslock_release_fresh_gen, bool, 0644);
@@ -435,7 +435,7 @@ out:
 
 
 /* TEST ONLY: an operation called under the VFS's locks waits there for
- * another node's replay of a dead holder, as before audit 2026-11-15
+ * another node's replay of a dead holder, as before audit
  * BM-27 (tests/kernel/nslock_replay_claim_outside_vfs.sh). */
 static bool cetrafs_nslock_replay_waits_in_vfs;
 cetrafs_test_param(nslock_replay_waits_in_vfs, cetrafs_nslock_replay_waits_in_vfs, bool, 0644);
@@ -469,7 +469,7 @@ static int cetrafs_nslock_try(struct inode *inode, u32 my_node_id, bool *took_ov
      * own local mutex, so "the lock is already ours" can be the fresh
      * object's operation holding it. Taking the record's generation let
      * the stale one adopt that lock, fail its own generation check and
-     * release it under the operation (audit 2026-11-06 L5). Bound to
+     * release it under the operation (audit L5). Bound to
      * ours, the swap refuses it (-ESTALE) before looking at the owner.
      */
     ctx.generation = cetrafs_inode_get_generation(inode);
@@ -509,7 +509,7 @@ static int cetrafs_nslock_try(struct inode *inode, u32 my_node_id, bool *took_ov
          * Under the VFS's locks, not waiting for another node's replay
          * of the holder: that wait has no bound of its own, and every
          * task queued on the directory -- an ls, a lookup -- waited with
-         * it (audit 2026-11-15 BM-27). The operation restarts instead,
+         * it (audit BM-27). The operation restarts instead,
          * outside them, and finds the journal replayed. Its own pass
          * over the journal stays here: it is bounded by the journal's
          * size, as the recount below is by the directory's.
@@ -1149,7 +1149,7 @@ MODULE_PARM_DESC(nslock_restart_off, "TEST ONLY: wait for a peer's namespace loc
  * before it got back here -- its path gone, a permission changed --
  * leaves the entry behind, and the task's next contended operation, a
  * different call, inherited the spent deadline: EBUSY at once, with no
- * wait at all (audit 2026-11-15 M-18). The arguments alone cannot tell:
+ * wait at all (audit M-18). The arguments alone cannot tell:
  * a program making the same call again from the same place passes the
  * same values, a path buffer at a reused address included. So 'last'
  * decides too: a restart asks again one retry interval after the last
@@ -1171,7 +1171,7 @@ struct cetrafs_nswait_deadline {
 };
 
 /* TEST ONLY: an entry is the task's whatever call asks, as before audit
- * 2026-11-15 M-18 (tests/kernel/nslock_restart_deadline_orphan.sh). */
+ * M-18 (tests/kernel/nslock_restart_deadline_orphan.sh). */
 static bool cetrafs_nswait_any_call;
 cetrafs_test_param(nswait_any_call, cetrafs_nswait_any_call, bool, 0644);
 MODULE_PARM_DESC(nswait_any_call, "TEST ONLY: a namespace-lock wait deadline is the task's, whatever call asks");
@@ -1271,7 +1271,7 @@ static void cetrafs_nswait_extend(void)
 }
 
 /* TEST ONLY: a silent holder's budget ends in EBUSY as a live one's does,
- * as before audit 2026-11-15 M-17 (tests/kernel/nslock_silent_holder.sh). */
+ * as before audit M-17 (tests/kernel/nslock_silent_holder.sh). */
 static bool cetrafs_nslock_silent_extend_off;
 cetrafs_test_param(nslock_silent_extend_off, cetrafs_nslock_silent_extend_off, bool, 0644);
 MODULE_PARM_DESC(nslock_silent_extend_off, "TEST ONLY: a silent namespace-lock holder ends the wait in EBUSY");
@@ -1283,7 +1283,7 @@ MODULE_PARM_DESC(nslock_silent_extend_off, "TEST ONLY: a silent namespace-lock h
  * fences it, replays its journal and takes the lock. Ending the wait in
  * EBUSY there -- an errno creat, unlink and rename do not define -- made
  * HA restarting a VM into a directory the dead node was creating in fail
- * for the whole window (audit 2026-11-15 M-17). A holder that moved is
+ * for the whole window (audit M-17). A holder that moved is
  * alive and holding: the budget ends as before. Read fresh; anything
  * unreadable, or never watched, is not silent.
  */
@@ -1446,7 +1446,7 @@ static int cetrafs_nswait_queue(void)
 
 /*
  * Work an operation called under the VFS's locks and its namespace set
- * would otherwise WAIT for in there (audit 2026-11-15 BM-27): the
+ * would otherwise WAIT for in there (audit BM-27): the
  * recount of a namespace lock taken over from a dead holder, and the
  * settle of a file's foreign users (a stale holder's fence and replay, a
  * peer's mover asked back). Both can run for seconds or minutes, and
@@ -1513,7 +1513,7 @@ static bool cetrafs_settle_marked(void)
 
 /* Module unload: a mark whose call never came back (the task was killed
  * before its restart, or never made another call here) is consumed by
- * nobody, and used to be leaked (audit N-143). */
+ * nobody, and used to be leaked. */
 static void cetrafs_settle_marks_drop(void)
 {
     struct cetrafs_settle_mark *m, *tmp;

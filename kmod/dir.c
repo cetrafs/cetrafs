@@ -162,7 +162,7 @@ static bool cetrafs_dirent_block_valid(const struct buffer_head *bh)
 }
 
 /* TEST ONLY: a dirent block that stays torn under a peer's namespace
- * lock counts as damage, as before audit 2026-11-15 M-16
+ * lock counts as damage, as before audit M-16
  * (tests/kernel/dirent_tear_under_peer_lock.sh). */
 static bool cetrafs_dirent_tear_lock_ignored;
 cetrafs_test_param(dirent_tear_lock_ignored, cetrafs_dirent_tear_lock_ignored, bool, 0644);
@@ -176,7 +176,7 @@ MODULE_PARM_DESC(dirent_tear_lock_ignored, "TEST ONLY: a torn dirent block under
  * journal first (nslock.c, the stale-holder path), which rewrites the block.
  * Counted as damage, one node's crash raised needs-fsck on every node
  * that listed the directory within the stale window, and stopped each
- * of them under corruption=stop (audit 2026-11-15 M-16/BM-26). Read
+ * of them under corruption=stop (audit M-16/BM-26). Read
  * fresh: an older copy can only say "held" of a lock since released,
  * which defers the verdict to the next read, never skips it for good.
  */
@@ -209,7 +209,7 @@ static bool cetrafs_dirent_tear_explained(struct super_block *sb, u64 ino, u64 l
  * I/O completes, not when it is asked for. A lockless walk reads its
  * directory's record, then its blocks, and a peer's rmdir can free a
  * block in between and its next mkdir make it another directory's: a
- * valid dirent block with the wrong names (audit 2026-11-15 BL-51).
+ * valid dirent block with the wrong names (audit BL-51).
  * With this a walk knows whether anything it visits may have been
  * installed after its record read: an install that ended since its
  * snapshot, or one still in flight (cetrafs_dirent_loads_moved()).
@@ -248,7 +248,7 @@ static bool cetrafs_dirent_loads_moved(s64 snap, s64 *now)
 }
 
 /* TEST ONLY: a dirent block that never verifies marks its directory
- * before asking whether it is still alive, as before audit 2026-11-22
+ * before asking whether it is still alive, as before audit
  * N-27 -- the control of tests/kernel/dir_dead_block_not_damage.sh. */
 static bool cetrafs_dirent_damage_unjudged;
 cetrafs_test_param(dirent_damage_unjudged, cetrafs_dirent_damage_unjudged, bool, 0644);
@@ -329,7 +329,7 @@ static struct buffer_head *__cetrafs_dirent_bread_why(struct super_block *sb, u6
      * below blocks on.) Back off rather than spin, so the budget
      * spans a peer's write rather than a few microseconds -- which
      * the 100-400 us this slept did not: five of them are about
-     * 2 ms against a write that takes milliseconds (audit 2026-11-11
+     * 2 ms against a write that takes milliseconds (audit
      * X1). cetrafs_tear_backoff() is milliseconds, doubling.
      * (A NULL read is retried on the same footing -- it means a
      * concurrent forced-fresh read of the same block cleared the
@@ -367,7 +367,7 @@ static struct buffer_head *__cetrafs_dirent_bread_why(struct super_block *sb, u6
     pr_err("dirent block %llu failed its tail checksum %d times -- corrupted, not just a torn concurrent read\n",
            (unsigned long long) lba, CETRAFS_DIRENT_READ_RETRIES);
     /* The directory's own damage, as for its tree blocks
-     * (cetrafs_blk_tail_bread(), audit 2026-11-15 M-13). */
+     * (cetrafs_blk_tail_bread(), audit M-13). */
     if (cetrafs_tree_damage_unowned())
         ino = generation = 0;
     cetrafs_sb_corrupt_owner(sb, ino, generation);
@@ -486,7 +486,7 @@ static int cetrafs_dirent_block_live_owner(struct super_block *sb, u64 lba, u64 
     cetrafs_invalidate_raw_inode(sb, self);
     /* A record that cannot be read decides nothing: answering "not
      * owned" here zeroed a live directory's block whenever its owner's
-     * record had a read error or a tear (audit 2026-11-06 L1). Only a
+     * record had a read error or a tear (audit L1). Only a
      * never-written (all-zero) record is "no owner". */
     ret = cetrafs_read_raw_inode(sb, self, &r);
     if (ret == -EINVAL)
@@ -688,19 +688,19 @@ struct cetrafs_dir_extents {
 };
 
 /* TEST ONLY: an unlink decrements a directory's size with no floor, as
- * before audit 2026-11-14 N4 -- the control of tests/kernel/dir_size_floor.sh. */
+ * before audit N4 -- the control of tests/kernel/dir_size_floor.sh. */
 static bool cetrafs_dir_size_no_floor;
 cetrafs_test_param(dir_size_no_floor, cetrafs_dir_size_no_floor, bool, 0644);
 MODULE_PARM_DESC(dir_size_no_floor, "TEST ONLY: an unlink may wrap a directory's size below zero");
 
-/* TEST ONLY: no cap on a directory's blocks, as before audit 2026-11-14
+/* TEST ONLY: no cap on a directory's blocks, as before audit
  * RT-3 -- the control of tests/kernel/dir_extent_len_bound.sh. */
 static bool cetrafs_dir_len_unbounded;
 cetrafs_test_param(dir_len_unbounded, cetrafs_dir_len_unbounded, bool, 0644);
 MODULE_PARM_DESC(dir_len_unbounded, "TEST ONLY: a directory's extents may name any number of blocks");
 
 /* TEST ONLY: a directory's extents may leave gaps, as before audit
- * 2026-11-22 N-28 -- the control of tests/kernel/dir_sparse_refused.sh. */
+ * N-28 -- the control of tests/kernel/dir_sparse_refused.sh. */
 static bool cetrafs_dir_density_unchecked;
 cetrafs_test_param(dir_density_unchecked, cetrafs_dir_density_unchecked, bool, 0644);
 MODULE_PARM_DESC(dir_density_unchecked, "TEST ONLY: a directory's extents may leave logical gaps");
@@ -712,7 +712,7 @@ cetrafs_test_param(dir_addr_unchecked, cetrafs_dir_addr_unchecked, bool, 0644);
 MODULE_PARM_DESC(dir_addr_unchecked, "TEST ONLY: a directory's extents are not address-checked by the walk");
 
 /* TEST ONLY: growth writes into the block it mapped without looking, as
- * before audit 2026-11-22 N-28 -- with dir_density_unchecked, the
+ * before audit N-28 -- with dir_density_unchecked, the
  * control of tests/kernel/dir_sparse_refused.sh. */
 static bool cetrafs_dir_grow_blank_unchecked;
 cetrafs_test_param(dir_grow_blank_unchecked, cetrafs_dir_grow_blank_unchecked, bool, 0644);
@@ -745,7 +745,7 @@ static int cetrafs_dir_extents_addr_ok(struct inode *dir, const struct cetrafs_d
          * is damage -- and growth trusted the count as the end: next to a
          * gap, the "new" block it mapped was one the directory already
          * had, and the first entry written into it went over '.' (audit
-         * 2026-11-22 N-28). */
+         * N-28). */
         if (cetrafs_ee_lblk(&de->arr[i]) != total && !READ_ONCE(cetrafs_dir_density_unchecked)) {
             pr_err_ratelimited("dir ino=%llu: extent %u starts at logical block %llu where %llu was expected -- "
                                "a directory's blocks are dense; refusing them (fsck)\n",
@@ -759,7 +759,7 @@ static int cetrafs_dir_extents_addr_ok(struct inode *dir, const struct cetrafs_d
          * directory reads that many blocks forced-fresh under its
          * namespace lock, and an extent of 2^31 blocks inside the data
          * area passed the address check -- one create held the lock
-         * for hours (audit 2026-11-14 RT-3). A directory never grows
+         * for hours (audit RT-3). A directory never grows
          * past CETRAFS_DIR_MAX_BLOCKS (cetrafs_dir_add_entry()), so more
          * is damage. */
         total += len;
@@ -895,7 +895,7 @@ typedef int (*cetrafs_dirent_visit_fn)(void *priv, const cetrafs_dirent_t *de, l
  * another node (every read is forced fresh then).
  */
 /* TEST ONLY: visit the live buffer instead of a validated copy, as
- * before audit 2026-11-14 RT-1 -- the control of tests/kernel/readdir_live_buffer.sh. */
+ * before audit RT-1 -- the control of tests/kernel/readdir_live_buffer.sh. */
 static unsigned int cetrafs_dir_walk_stall_ms;
 cetrafs_test_param(dir_walk_stall_ms, cetrafs_dir_walk_stall_ms, uint, 0644);
 MODULE_PARM_DESC(dir_walk_stall_ms, "TEST ONLY: one walk pauses between reading a dirent block and visiting it");
@@ -939,7 +939,7 @@ cetrafs_test_param(rename_undo_killable, cetrafs_rename_undo_killable, bool, 064
 MODULE_PARM_DESC(rename_undo_killable, "TEST ONLY: a SIGKILL also stops a rename's undo and its final old-name remove");
 
 /* TEST ONLY: a stale directory is re-read block by block by each walk,
- * as before audit 2026-11-14 P6 -- the control of
+ * as before audit P6 -- the control of
  * tests/kernel/dir_refresh_whole.sh. */
 static bool cetrafs_dir_refresh_whole_off;
 cetrafs_test_param(dir_refresh_whole_off, cetrafs_dir_refresh_whole_off, bool, 0644);
@@ -976,7 +976,7 @@ static noinline_for_stack int cetrafs_dir_refresh_whole(struct inode *dir, const
 }
 
 /* TEST ONLY: a lockless walk does not ask whether its directory still
- * lives, as before audit 2026-11-15 BL-51 (tests/kernel/dir_walk_block_reused.sh). */
+ * lives, as before audit BL-51 (tests/kernel/dir_walk_block_reused.sh). */
 static bool cetrafs_dir_walk_no_alive;
 cetrafs_test_param(dir_walk_no_alive, cetrafs_dir_walk_no_alive, bool, 0644);
 MODULE_PARM_DESC(dir_walk_no_alive, "TEST ONLY: a lockless directory walk does not check the directory lives");
@@ -1024,7 +1024,7 @@ static noinline_for_stack int cetrafs_dir_walk_alive(struct inode *dir)
  * block read -- or before the record read, with that other directory's
  * block already cached here: a valid dirent block, of the right kind,
  * with another directory's names, and an open for write of one of them
- * lands in an unrelated file (audit 2026-11-15 BL-51). So a lockless walk
+ * lands in an unrelated file (audit BL-51). So a lockless walk
  * answers -ENOENT for a directory that reads dead, and visits a block
  * installed in the cache after its record read only once the record,
  * read again after the copy was taken, still reads alive: a directory's
@@ -1083,7 +1083,7 @@ static int cetrafs_walk_dirents_from_x(struct inode *dir, cetrafs_dirent_visit_f
      * reader in another thread, and a hostile image landing between the
      * validation and dir_emit() handed it a name_len of thousands -- up
      * to ~4 KiB of adjacent kernel memory copied to userspace (audit
-     * 2026-11-14 RT-1). xattr.c copies its block for the same reason. */
+     * RT-1). xattr.c copies its block for the same reason. */
     img = kmalloc(CETRAFS_BLOCK_SIZE, GFP_NOFS);
     if (!img)
         return -ENOMEM;
@@ -1100,7 +1100,7 @@ static int cetrafs_walk_dirents_from_x(struct inode *dir, cetrafs_dirent_visit_f
      * stops at its match and readdir when the buffer fills, so after a
      * peer changed one entry every stat re-read the directory from block
      * 0, one forced-fresh round trip per block: ~134k reads for `ls -l`
-     * of 2000 files (audit 2026-11-14 P6). The blocks are read after the
+     * of 2000 files (audit P6). The blocks are read after the
      * record whose dirent_seq is stamped (rule 10); the walk below then
      * reads the cache, and its validation re-reads any torn block fresh. */
     if (fresh && !READ_ONCE(cetrafs_dir_refresh_whole_off)) {
@@ -1489,7 +1489,7 @@ int cetrafs_dir_add_entry(struct inode *dir, const struct qstr *name, u64 ino, u
          * extent list back over the block just added. No caller reaches
          * this today (the only staging step before an add is a remove
          * from the same directory, which leaves a free slot), so it fails
-         * loudly rather than lose either (audit N-188). */
+         * loudly rather than lose either. */
         if (staged) {
             WARN_ONCE(1, "cetrafs: dir ino=%llu: growing a directory whose record is staged\n",
                       (unsigned long long) dir->i_ino);
@@ -1657,7 +1657,7 @@ MODULE_PARM_DESC(nlink_trust_dirent_type, "TEST ONLY: nlink decisions follow the
  * The byte is a hint nothing verifies (a CRC restamped over damage passes
  * every check), and a regular file's entry claiming DIR took one off the
  * parent's count; a rename-over zeroed a hardlinked file's nlink by it,
- * and its other names then named a file evict freed (audit 2026-11-22,
+ * and its other names then named a file evict freed (audit,
  * N-50). A byte that disagrees is damage, said and counted.
  */
 static bool cetrafs_dir_entry_is_dir(struct super_block *sb, u64 dir_ino, u64 ino, u8 file_type, umode_t mode)
@@ -1791,7 +1791,7 @@ int cetrafs_dir_remove_entry(struct inode *dir, const struct qstr *name, u64 exp
     now = cetrafs_now_disk();
     /* Floored: a directory whose size was mis-counted -- a lost staged
      * publish, a peer's damage -- wrapped to 2^64 here and read back as
-     * corrupt from then on (audit 2026-11-14 N4). A size below one entry
+     * corrupt from then on (audit N4). A size below one entry
      * with an entry still in it is wrong already; say so, keep it at 0,
      * and let fsck recount it. */
     if (cetrafs_le64(raw.size) < sizeof(cetrafs_dirent_t) && !READ_ONCE(cetrafs_dir_size_no_floor)) {
@@ -1811,7 +1811,7 @@ int cetrafs_dir_remove_entry(struct inode *dir, const struct qstr *name, u64 exp
      * already -- a recount that went by damaged type bytes, which can
      * call a subdirectory a file -- and with no floor, removing two such
      * subdirectories took a named directory to 0, for evict to free
-     * (audit 2026-11-22, the N-50 residual). Held at 2 and said; fsck
+     * (the N-50 residual). Held at 2 and said; fsck
      * recounts it. */
     if (was_dir && read_nlink <= 2 && !READ_ONCE(cetrafs_dir_nlink_no_floor)) {
         pr_warn_ratelimited("%s: dir ino=%llu: nlink %u with a subdirectory being removed -- holding it at 2 (run "
@@ -1883,7 +1883,7 @@ static void cetrafs_dir_apply_seq(cetrafs_inode_t *rec, void *arg)
  * (cetrafs_dir_needs_fresh()), so with it unmoved they went on serving
  * the block from before the write: a rename-over's destination name
  * resolving to the replaced inode, a moved directory's old '..', until
- * the directory next changed (audit 2026-11-22, the N-26 residual).
+ * the directory next changed (the N-26 residual).
  *
  * So the stamp alone goes out, by a sector-0 swap that keeps everything
  * else the device holds. A fresh one, not +1: a repeat of a stamp a
@@ -1940,7 +1940,7 @@ static int cetrafs_rename_record_write(struct inode *dir, cetrafs_inode_t *raw, 
  * (a bitmap flush, a getblk, a fence); the '..' then names the new
  * parent whatever this returns, and a caller that took a nonzero return
  * as "nothing written" left it there while the directory stayed in the
- * old parent (audit 2026-11-22 N-26).
+ * old parent (audit N-26).
  */
 int cetrafs_dir_update_dotdot(struct inode *dir, u64 new_parent_ino, bool *published)
 {
@@ -2048,7 +2048,7 @@ struct cetrafs_lookup_ctx {
  * mismatch), so the directory's subdirectory count cannot change.
  */
 /* TEST ONLY: a rename-over retargets whatever the slot names, as before
- * audit 2026-11-14 N1 -- the control of tests/kernel/retarget_names_locked_inode.sh. */
+ * audit N1 -- the control of tests/kernel/retarget_names_locked_inode.sh. */
 static unsigned int cetrafs_rename_verify_stall_ms;
 cetrafs_test_param(rename_verify_stall_ms, cetrafs_rename_verify_stall_ms, uint, 0644);
 MODULE_PARM_DESC(rename_verify_stall_ms, "TEST ONLY: pause the next rename-over between its target check and its retarget");
@@ -2138,7 +2138,7 @@ static int cetrafs_dir_retarget_entry(struct inode *dir,
      * count of whatever the slot named, and a slot naming another inode
      * would have it mutate a record it holds no lock on. Nothing is
      * written; the VFS retries the rename against what is there now
-     * (audit 2026-11-14 N1). */
+     * (audit N1). */
     if (cetrafs_le64(slot->inode) != expect_ino && !READ_ONCE(cetrafs_retarget_expect_off)) {
         pr_warn_ratelimited("dir ino=%llu: '%.*s' names ino=%llu, not the locked ino=%llu -- refusing the rename\n",
                             (unsigned long long) dir->i_ino, (int) name->len, name->name,
@@ -2175,7 +2175,7 @@ static int cetrafs_dir_retarget_entry(struct inode *dir,
      * "directory records"). In a same-directory rename the record
      * remove_entry staged is not read here: it is published at the
      * release, nlink as a delta against the device, so this write
-     * reverts nothing of it (audit 2026-11-05, ruled out). */
+     * reverts nothing of it (ruled out). */
 
     ctrace("RETGT dir=%llu name='%.*s' new_ino=%llu removed_ino=%llu\n",
             (unsigned long long) dir->i_ino, (int) name->len, name->name,
@@ -2576,7 +2576,7 @@ MODULE_PARM_DESC(born_unlocked, "TEST ONLY: new records are written unlocked, as
  * unlocked with its link count already 1: a node that stopped between
  * the record and the dirent left a file -- or an empty directory -- that
  * no name reaches, whose count says it is named, and that no lock or
- * flag marks, so nothing online ever reclaimed it (audit 2026-11-15
+ * flag marks, so nothing online ever reclaimed it (audit
  * BM-29). Held, the stop leaves the lock of a stopped holder, and that
  * is a case every node already finishes: the scrub breaks it
  * (scrub_reconcile_stopped_op()) or this node's re-attach sweeps it
@@ -2826,7 +2826,7 @@ static int cetrafs_create_locked(struct mnt_idmap *idmap,
 /*
  * The namespace walks (cetrafs_ns_count_names(), cetrafs_dir_raw_visit())
  * read their blocks in batches of this many: one plugged submission and
- * one wait per batch, not one round trip per block (audit 2026-11-14 N2).
+ * one wait per batch, not one round trip per block (audit N2).
  * Every block of a batch is still read forced-fresh (ioutil.c's batch
  * helpers) and checked by the same validator as the single-block path.
  */
@@ -2899,7 +2899,7 @@ static int cetrafs_dir_raw_visit(struct super_block *sb, const cetrafs_inode_t *
     if (ret)
         return ret;
     /* The count every other scan refuses (cetrafs_dir_extents_addr_ok(),
-     * audit 2026-11-14 RT-3), and this one is a forced-fresh read per
+     * audit RT-3), and this one is a forced-fresh read per
      * block too: a record naming more is damage, not 2^31 reads (re-audit
      * of the fixes -- the signal check made it killable, not bounded). */
     for (i = 0; i < n; i++)
@@ -3180,7 +3180,7 @@ int cetrafs_ns_count_names(struct super_block *sb, const u64 *inos, u32 n, u32 *
      * at all, and a cached block changes only on this node's own swaps.
      * A directory a peer created since was skipped, the file it names
      * counted 0, and 0 is the count that frees it -- the destructive
-     * direction of staleness (rule 6; audit 2026-11-15 B-22). A handful
+     * direction of staleness (rule 6; audit B-22). A handful
      * of blocks, under a lock already held; as the scrub's fresh pass.
      */
     if (!READ_ONCE(cetrafs_ns_count_cached_bmap))
@@ -3191,7 +3191,7 @@ int cetrafs_ns_count_names(struct super_block *sb, const u64 *inos, u32 n, u32 *
 
         cond_resched();
         /* Killable: the count is unknown, so nothing is decided; the lock
-         * stays stopped for the next taker (audit 2026-11-14 N2). */
+         * stays stopped for the next taker (audit N2). */
         if (fatal_signal_pending(current)) {
             ret = -EINTR;
             goto out;
@@ -3233,7 +3233,7 @@ int cetrafs_ns_count_names(struct super_block *sb, const u64 *inos, u32 n, u32 *
              * as -- a checksummed namespace sector naming no file -- so
              * it names nothing. Unknown, it failed the recount of every
              * file while the create lasted, and for good if it never
-             * finished (audit 2026-11-15 F-12). */
+             * finished (audit F-12). */
             if (ret == -ENODATA && (cetrafs_inode_half_born(raw, x) || cetrafs_inode_half_landed(raw, x)) &&
                 !READ_ONCE(cetrafs_ns_count_half_born_unknown)) {
                 ret = 0;
@@ -3523,7 +3523,7 @@ static int __cetrafs_create(struct mnt_idmap *idmap, struct inode *dir, struct d
      * O_EXCL (and mknod) EEXIST is the answer. For a plain O_CREAT it
      * is not one open(2) may give: the file exists, so the open should
      * open it -- the lesson rename learned (see cetrafs_rename()), here
-     * for create (audit 2026-11-05, N4). -ESTALE makes do_filp_open()
+     * for create (N4). -ESTALE makes do_filp_open()
      * walk again with LOOKUP_REVAL; our negative dentry never survives
      * d_revalidate, so that walk looks the name up fresh, finds the
      * peer's file and opens it with the ordinary permission checks and
@@ -3600,7 +3600,7 @@ static struct dentry *cetrafs_mkdir_locked(struct mnt_idmap *idmap,
     /* The same guard a growing directory's block gets: if the allocator
      * handed out a block a live directory still lists, or one whose
      * owner cannot be read, it stays allocated and untouched (audit
-     * 2026-11-06 L1 -- mkdir overwrote it unchecked). */
+     * L1 -- mkdir overwrote it unchecked). */
     ret = cetrafs_dirent_block_live_owner(sb, lba, ino);
     if (ret) {
         cetrafs_free_inode(sb, ino);
@@ -3859,7 +3859,7 @@ static void cetrafs_ns_apply_delta(cetrafs_inode_t *rec, void *arg)
     /* Saturate, never wrap: 2^32 links stored as (u32) read as 0 -- a
      * dead inode, freed with its names still pointing at it. Peers add
      * links without seeing each other's in-core count, so the VFS's
-     * s_max_links check alone cannot promise this (audit 2026-11-05,
+     * s_max_links check alone cannot promise this (audit,
      * section 3; tests/kernel/nlink_saturates.sh). A count stuck high
      * leaks; one that wrapped would free. */
     if (live > U32_MAX)
@@ -4262,7 +4262,7 @@ static int cetrafs_rename_ns_delta(struct super_block *sb, u64 ino, struct cetra
     int ret = -EIO, attempt;
 
     /* rename_dir_one_attempt: the replaced directory's single swap, as
-     * before audit 2026-11-14 N8 (test-only). */
+     * before audit N8 (test-only). */
     int attempts = d->set_nlink_zero && READ_ONCE(cetrafs_rename_dir_one_attempt) ? 1 : 3;
 
     for (attempt = 0; attempt < attempts; attempt++) {
@@ -4289,7 +4289,7 @@ static int cetrafs_rename_ns_delta(struct super_block *sb, u64 ino, struct cetra
 /*
  * Give back the +1 a link or rename took for a name that never landed.
  * One swap whose result nobody read left the count one high on any
- * refusal, silently: the file then never freed (audit 2026-11-06 L4).
+ * refusal, silently: the file then never freed (audit L4).
  * Same retry and report as the rename's own -1, on the generation the
  * +1 was taken on.
  */
@@ -4639,7 +4639,7 @@ static int cetrafs_rename_locked(struct mnt_idmap *idmap,
          * skipped the replaced target's -1 and gave the old name back, so
          * the moved inode had two names and a count of one, and an
          * unlink through either freed blocks the other still named
-         * (audit 2026-11-22 N-26). So the rename goes FORWARD: the
+         * (audit N-26). So the rename goes FORWARD: the
          * replaced target is counted down and the old name removed, as
          * on success, and the error is reported at the end. The record
          * write that failed is the directory's mtime and dirent_seq.
@@ -4668,7 +4668,7 @@ static int cetrafs_rename_locked(struct mnt_idmap *idmap,
 
             /* The same retries as the replaced file's -1 below: one
              * refused swap left the directory unreachable and allocated
-             * until fsck (audit 2026-11-14 N8). */
+             * until fsck (audit N8). */
             if (removed_ino == new_inode->i_ino)
                 d.gen = cetrafs_inode_get_generation(new_inode);
             nret = cetrafs_rename_ns_delta(new_dir->i_sb, removed_ino, &d, "rename: replaced directory");

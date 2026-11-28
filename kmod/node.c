@@ -88,7 +88,7 @@ static int cetrafs_read_node_entry(struct super_block *sb, u32 idx, cetrafs_node
 /*
  * The whole Node Registry, forced-fresh, as one batch -- for the
  * heartbeat's per-tick sweep, which read every row with its own round
- * trip and then each registered row again to judge it (audit 2026-11-14
+ * trip and then each registered row again to judge it (audit
  * P13, C10). Rows are then taken with cetrafs_node_get_entry_prefetched().
  */
 bool cetrafs_node_prefetch_rows(struct super_block *sb)
@@ -540,7 +540,7 @@ static int cetrafs_node_fence_mutate(void *image, unsigned int len, void *priv)
     /* The CAS calls this again after a compare that lost: every out
      * field is this pass's, or an earlier pass's bump survived a retry
      * that found nothing to fence, and the caller logged and parked a
-     * fence that was never written (audit N-141). */
+     * fence that was never written. */
     ctx->seen_epoch = 0;
     ctx->reattached = false;
     ctx->declared_moved = false;
@@ -666,7 +666,7 @@ static int cetrafs_node_depart_mutate(void *image, unsigned int len, void *priv)
         return 1; /* already gone: nothing to do, and not an error */
     /* Another holder of the row -- a node with our UUID that took it
      * over while this one stalled: its row, not ours to mark departed
-     * (audit 2026-11-11 N2). */
+     * (audit N2). */
     if (memcmp(ne.node_uuid, ctx->my_uuid, CETRAFS_NODE_UUID_LEN) != 0 ||
         cetrafs_le32(ne.incarnation) != ctx->my_incarnation)
         return 1;
@@ -861,7 +861,7 @@ void cetrafs_node_test_stall_before_swap(void)
 }
 
 /* TEST ONLY: a reclaim fence revokes the lease and leaves departure NONE,
- * as before audit 2026-11-15 G-25 (tests/kernel/declare_dead.sh). */
+ * as before audit G-25 (tests/kernel/declare_dead.sh). */
 static bool cetrafs_reclaim_fence_no_dead;
 cetrafs_test_param(reclaim_fence_no_dead, cetrafs_reclaim_fence_no_dead, bool, 0644);
 MODULE_PARM_DESC(reclaim_fence_no_dead, "TEST ONLY: a reclaim fence does not record departure DEAD");
@@ -888,7 +888,7 @@ cetrafs_test_param(declare_silence_one_beat, cetrafs_declare_silence_one_beat, b
 MODULE_PARM_DESC(declare_silence_one_beat, "TEST ONLY: a declare-dead needs one beat of silence, not the lease");
 
 /* TEST ONLY: declare a row dead without watching it stand still, as
- * before audit 2026-11-15 F-38 (tests/kernel/declare_dead_beating.sh). */
+ * before audit F-38 (tests/kernel/declare_dead_beating.sh). */
 static bool cetrafs_declare_dead_unguarded;
 cetrafs_test_param(declare_dead_unguarded, cetrafs_declare_dead_unguarded, bool, 0644);
 MODULE_PARM_DESC(declare_dead_unguarded, "TEST ONLY: a declare-dead does not check the row stands still");
@@ -914,7 +914,7 @@ int cetrafs_node_declare_dead(struct super_block *sb, u32 node_id, u32 incarnati
      * row, or declares before its power-off has taken effect, would have
      * every peer replay and take over from a node still writing -- which
      * only notices at its next fence check, up to a heartbeat later
-     * (audit 2026-11-15 F-38). So the row must be SEEN to stand still --
+     * (audit F-38). So the row must be SEEN to stand still --
      * watched until it moves during this call (refused) or stays put for
      * its whole lease, three of its beats, plus a margin
      * (cetrafs_node_peer_beating()) -- and
@@ -1245,7 +1245,7 @@ static int cetrafs_node_row_quiet(struct super_block *sb, u32 idx, const cetrafs
  * give-back failed leaves its fresh row behind with our UUID; pass 1
  * took the first such row and never looked further, so an orphan at a
  * lower index than a live twin's row hid the twin, and the two machines
- * ran as one node (audit 2026-11-11 N6,
+ * ran as one node (audit N6,
  * tests/kernel/node_uuid_orphan_twin.sh). Paid only when two rows carry
  * our identity at once.
  */
@@ -1283,7 +1283,7 @@ static int cetrafs_node_other_rows_quiet(struct super_block *sb, u32 mine, const
  * us. The post-registration check excludes our own UUID, so ours ran
  * before the overwrite landed and both mounts went ahead, one of them on
  * a row that was not its own, until a heartbeat noticed (audit
- * 2026-11-22 N-36).
+ * N-36).
  *
  * So, as Fischer's mutual exclusion: every claim's read-to-write span is
  * bounded (CETRAFS_NOCAW_CLAIM_BOUND_MS; one over it is given back and
@@ -1606,7 +1606,7 @@ static int cetrafs_node_renew_mutate(void *image, unsigned int len, void *priv)
          * stalled keeps the epoch we registered with, so only the
          * incarnation tells its row from ours. On a volume with no
          * atomic CAW no lease runs out for us either; this is the one
-         * thing that stops us (audit 2026-11-11 N2).) */
+         * thing that stops us (audit N2).) */
         ctx->lost = true;
         return 1; /* write nothing */
     }
@@ -1777,7 +1777,7 @@ int cetrafs_node_frees_snapshot(struct super_block *sb, u32 my_node_id, bool sel
          * queued is the advisory fence's known residue. That holds
          * without CAW too, where the peer is a successor the gate
          * admitted once the row looked dead: the lease is armed on every
-         * mount (audit 2026-11-11 N4, review E1 -- which found the row
+         * mount (audit N4, review E1 -- which found the row
          * otherwise kept busy for good, since nothing clears it;
          * tests/kernel/scrub_stale_row_frees.sh). */
         if (!stale)
@@ -1921,7 +1921,7 @@ int cetrafs_node_mark_offline(struct super_block *sb, u32 my_node_id)
 unsigned int cetrafs_stale_secs = CETRAFS_NODE_STALE_SECS;
 
 /* TEST ONLY: a stale_secs above CETRAFS_STALE_MAX_SECS is accepted, as
- * before audit 2026-11-15 BM-41 (tests/kernel/stale_param_bound.sh). */
+ * before audit BM-41 (tests/kernel/stale_param_bound.sh). */
 bool cetrafs_stale_param_unbounded;
 cetrafs_test_param(stale_param_unbounded, cetrafs_stale_param_unbounded, bool, 0644);
 MODULE_PARM_DESC(stale_param_unbounded, "TEST ONLY: the stale_secs parameter accepts values above 240");
@@ -1931,7 +1931,7 @@ MODULE_PARM_DESC(stale_param_unbounded, "TEST ONLY: the stale_secs parameter acc
  * advertising it reads as illegal and is watched for four of its beats
  * instead, and the lease, sized from what peers will wait, shrinks with
  * it -- 300 configured, 45 s of lease, and "stale_secs: 300" everywhere
- * (audit 2026-11-15 BM-41). Refused, so a modprobe.d line saying it
+ * (audit BM-41). Refused, so a modprobe.d line saying it
  * fails the load rather than the cluster.
  */
 static int cetrafs_stale_secs_set(const char *val, const struct kernel_param *kp)
@@ -2306,7 +2306,7 @@ int cetrafs_node_live_peer_exists(struct super_block *sb, const u8 *my_uuid, boo
         window, candidates);
     /* Killable: an operator giving up on a mount that waits out a dead
      * peer's window must be able to, as every other registry watch
-     * allows -- ssleep() held the mount for all of it (audit 2026-11-06
+     * allows -- ssleep() held the mount for all of it (audit
      * L6). A mount stopped here concludes nothing about the peers. */
     {
         unsigned long until = jiffies + (unsigned long) window * HZ;
@@ -2324,7 +2324,7 @@ int cetrafs_node_live_peer_exists(struct super_block *sb, const u8 *my_uuid, boo
              * is the same fix). The fatal check above is the exit. */
             schedule_timeout_killable(
                 msecs_to_jiffies(min_t(unsigned long, 500, jiffies_to_msecs(until - jiffies) + 1)));
-            /* Beat while we watch (audit 2026-11-11 N1): a peer watching
+            /* Beat while we watch (audit N1): a peer watching
              * US over the same window must see this row move, or two
              * mounters each judge the other dead. A no-op before this
              * mount has a row. */
@@ -2357,7 +2357,7 @@ int cetrafs_node_live_peer_exists(struct super_block *sb, const u8 *my_uuid, boo
          * peer costs every later mount of the volume a full window,
          * forever: nothing else ever clears that row.
          *
-         * A fence that fails refuses the mount (audit 2026-11-11 N3).
+         * A fence that fails refuses the mount (audit N3).
          * On a volume with no atomic CAW the revoked lease is the only
          * thing a stalled peer that resumes will see -- no lease of its
          * own runs out on such a volume -- so a mount that went ahead
@@ -2365,7 +2365,7 @@ int cetrafs_node_live_peer_exists(struct super_block *sb, const u8 *my_uuid, boo
         /* Bound to the row this watch judged: a node re-attaching
          * between the re-read above and this fence moves it on, and
          * marking THAT incarnation departed let it keep writing until
-         * its next tick while this mount went ahead (audit 2026-11-06
+         * its next tick while this mount went ahead (audit
          * L8). The fence then writes nothing, and this mount refuses. */
         {
             struct cetrafs_row_mark judged;
@@ -2406,7 +2406,7 @@ out:
  * also skips the row it just claimed), and PROVEN live by its hb_seq
  * moving while we watch.
  *
- * Proven, not assumed (audit 2026-11-06 M5). These run at mount, where
+ * Proven, not assumed (audit M5). These run at mount, where
  * the staleness watch has no history: its first sample of any row
  * answers "alive", and a refused mount frees it, so a row left by a node
  * that crashed read as live on every retry, forever -- a crashed no-CAW
@@ -2423,7 +2423,7 @@ out:
  * abort with that error -- the same contract as dir.c's dirent walker.
  */
 /* TEST ONLY: the file-lock-mode election skips a silent peer without
- * fencing it, as before audit 2026-11-22 N-58. */
+ * fencing it, as before audit N-58. */
 static bool cetrafs_election_silent_unfenced;
 cetrafs_test_param(election_silent_unfenced, cetrafs_election_silent_unfenced, bool, 0644);
 MODULE_PARM_DESC(election_silent_unfenced, "TEST ONLY: the file-lock-mode election skips a silent peer unfenced");
@@ -2433,7 +2433,7 @@ MODULE_PARM_DESC(election_silent_unfenced, "TEST ONLY: the file-lock-mode electi
  * and nothing more, a peer that was only stalled -- paused, partitioned --
  * resumed in the mode the cluster had left: lock ON beside a cluster
  * that went OFF, until a reclaim happened to bump its epoch (audit
- * 2026-11-22 N-58). The verdict is published as the no-CAW gate's is:
+ * N-58). The verdict is published as the no-CAW gate's is:
  * its lease revoked and its departure recorded DEAD, so it fences itself
  * on its next tick. Bound to the row as judged: one that came back is
  * alive (1). <0: the fence failed, and the election cannot lead.
@@ -2898,7 +2898,7 @@ bool cetrafs_cluster_all_advertise(struct super_block *sb, u32 cap)
          * DEAD was fenced, so it stops at its next beat before any write.
          * The comment said departed rows were skipped; the predicate
          * skipped only FREE ones, and every dead old-build row blocked
-         * every grow (audit 2026-11-15 M-28). */
+         * every grow (audit M-28). */
         if (cetrafs_le32(ne.departure) != CETRAFS_NODE_DEPART_NONE && !READ_ONCE(cetrafs_caps_gate_departed))
             continue;
         if ((cetrafs_le32(ne.caps) & cap) != cap) {
@@ -3086,7 +3086,7 @@ static int __cetrafs_node_peer_beating(struct super_block *sb, u32 node_id, bool
          * node that is merely slow has stopped writing on its own
          * before every peer takes over from it. One beat plus a margin
          * let a node 20 s silent be declared while its 45 s lease still
-         * ran (audit 2026-11-15 F-38). */
+         * ran (audit F-38). */
         if (during && !READ_ONCE(cetrafs_declare_silence_one_beat))
             pi *= 3;
         bound = (unsigned long) (READ_ONCE(cetrafs_peer_beating_wait_secs) ?: pi + 5) * HZ;

@@ -204,7 +204,7 @@ static bool cetrafs_cas_selftest_stop_seen;
  * the flush, the retry refused or finding no path -- is not one; it
  * used to end the call, and every undecided call that ends stops the
  * mount, so one path failover with a peer CAS in the same seconds
- * stopped a node, and its peers failed over with it (audit 2026-11-15
+ * stopped a node, and its peers failed over with it (audit
  * M-21, M-22). Wait instead, backing off, and let the next attempt's
  * fresh read judge. Bounded: the lease fences this node long before the
  * window (cetrafs_sb_is_fenced()), and a fenced mount writes nothing.
@@ -238,7 +238,7 @@ static bool cetrafs_cas_undecided_nap(struct super_block *sb, unsigned long unti
  * fetching over a pending write. Here that copy answers nothing: the
  * question is what the device holds, and a dirty buffer made it
  * unanswerable, so the swap was declared undecidable and the mount
- * stopped (audit 2026-11-11 C3, tests/kernel/cas_verify_reads_device.sh).
+ * stopped (audit C3, tests/kernel/cas_verify_reads_device.sh).
  * The cached copy is reconciled afterwards by the caller, as for any
  * swap (cetrafs_cas_publish_cache()).
  */
@@ -327,7 +327,7 @@ cetrafs_test_param(caw_not_ready_count, cetrafs_caw_not_ready_count, int, 0644);
 MODULE_PARM_DESC(caw_not_ready_count, "TEST ONLY: refuse the next N CAWs NOT READY (not executed)");
 
 /* TEST ONLY: a definite refusal over a dm path reported as an unknown
- * outcome, as before audit 2026-11-15 M-22 (its suite's control). */
+ * outcome, as before audit M-22 (its suite's control). */
 static bool cetrafs_caw_definite_as_unknown;
 cetrafs_test_param(caw_definite_as_unknown, cetrafs_caw_definite_as_unknown, bool, 0644);
 
@@ -478,7 +478,7 @@ static int cetrafs_caw_scsi(struct scsi_device *sdev,
     int attempt;
 
     /* NOFS: every claim and publish comes through here, namespace
-     * locks and alloc_mutex held (audit 2026-11-14 N6). */
+     * locks and alloc_mutex held (audit N6). */
     buf = kmalloc((size_t) half * 2, GFP_NOFS);
     if (!buf)
         return -ENOMEM;
@@ -524,7 +524,7 @@ static int cetrafs_caw_scsi(struct scsi_device *sdev,
      *    -EAGAIN so a dm caller can rotate to another path. They read
      *    as unknown once, and an active/passive failover then sent the
      *    swap through the undecided machinery, whose contended exits
-     *    stop the mount (audit 2026-11-15 M-22, N-66).
+     *    stop the mount (audit M-22, N-66).
      *  - Anything else -- ABORTED COMMAND, MEDIUM ERROR, HARDWARE
      *    ERROR, NOT READY for another cause, ILLEGAL REQUEST in the
      *    parameter data, no sense at all: nothing promises the write
@@ -940,7 +940,7 @@ int cetrafs_caw(struct block_device *bdev, u64 lba, unsigned int nblocks, const 
      * rewritten to -ETIMEDOUT here, so an active/passive failover --
      * every host at once -- sent each swap into the undecided machinery
      * whose contended exits stop the mount, and 16 refusals in a row
-     * stopped it with no peer at all (audit 2026-11-15 M-22, N-66).
+     * stopped it with no peer at all (audit M-22, N-66).
      */
     {
         int ret = -EIO, tries;
@@ -1097,7 +1097,7 @@ unsigned int cetrafs_cas_region_size(struct super_block *sb)
  */
 
 /*
- * G-6 (audit 2026-11-15): every CAS-managed sector carries a stamp that
+ * G-6: every CAS-managed sector carries a stamp that
  * every swap moves to a value no swap ever wrote before
  * (cetrafs_cas_stamp_next()). So a region never returns to an earlier
  * image -- a late command that compared against one can never land
@@ -1383,7 +1383,7 @@ static enum cetrafs_stamp_verdict cetrafs_cas_stamp_judge(u64 dev, u64 pre, cons
 }
 
 /* TEST ONLY: the attempt-start judge of an undecided swap takes an
- * unstamped match of bytes as exactly ours, as before audit 2026-11-22
+ * unstamped match of bytes as exactly ours, as before audit
  * N-66 (tests/kernel/cas_late_image_only.sh's control). */
 static bool cetrafs_cas_late_judge_exact;
 /* TEST ONLY: the next swap whose caller asks about image_only (the inode
@@ -1403,7 +1403,7 @@ MODULE_PARM_DESC(cas_late_judge_exact, "TEST ONLY: a late landing judged at an a
  * stamp is not proof the swap was OURS -- a peer's swap building the same
  * bytes reads the same (the inode allocator takes the lowest free bit,
  * B-4), so the caller that asks (*image_only) must hear it from every
- * site (audit 2026-11-22 N-66).
+ * site (audit N-66).
  *
  * cur: the region now; post: the swap's post-image; pre: the image it
  * compared, whose stamp the stamp judge needs. pre_counts: a region equal
@@ -1553,7 +1553,7 @@ u64 cetrafs_cas_seed_reverdict_count(void)
  * which rightly keeps a DIRTY buffer: that buffer still held the
  * pre-image of the region just swapped, and its write-back put it back
  * over the swap -- the swap undone, on the device, for every node
- * (audit 2026-11-11 C2, the CAS selftest's phase 2e,
+ * (audit C2, the CAS selftest's phase 2e,
  * tests/kernel/cas_dirty_copy_patched.sh).
  */
 static void cetrafs_cas_publish_cache(struct super_block *sb, u64 fs_lba, unsigned int off, const void *src,
@@ -1646,11 +1646,11 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
 
     /* NOFS, not only in a reclaim-locked scope: callers hold namespace
      * locks too, and reclaim can reach an evict that wants one (audit
-     * 2026-11-14 N6). */
+     * N6). */
     old = kmalloc(region, GFP_NOFS);
     new = kmalloc(region, GFP_NOFS);
     /* Up front: allocated after a timeout, a failure returned -ENOMEM
-     * for a swap that may still land (audit 2026-11-06 L12). */
+     * for a swap that may still land (audit L12). */
     unknown = kmalloc(2 * region, GFP_NOFS);
     if (!old || !new || !unknown) {
         kfree(old);
@@ -1710,7 +1710,7 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
 
         /* Per attempt, not per call: a fence landing during sixteen
          * contended rounds must stop the next swap, not the next call's
-         * (audit 2026-11-06 L12). */
+         * (audit L12). */
         if (attempt && cetrafs_sb_is_fenced(sb)) {
             ret = -EIO;
             goto out;
@@ -1879,7 +1879,7 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
          * that read went out after a lease that lapsed meanwhile -- a
          * last-writer-wins record publish stamping this node's stale
          * extent root over the tree of the node HA restarted the VM on
-         * (audit 2026-11-15 B-19). One load-compare per swap. A CAW
+         * (audit B-19). One load-compare per swap. A CAW
          * already queued below this line is the A-6 residue.
          */
         if (cetrafs_sb_is_fenced(sb) && !READ_ONCE(cetrafs_cas_gate_last_off)) {
@@ -2033,7 +2033,7 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
             /* A definite "not executed" (or no path) on the retry of an
              * undecided swap is not an answer about the FIRST one: wait,
              * re-read and re-judge. Ending here stopped the mount over a
-             * path failover (audit 2026-11-15 M-21). */
+             * path failover (audit M-21). */
             extra++;
             continue;
         }
@@ -2125,7 +2125,7 @@ out:
      * transport error on the retry, the retry budget or a fence -- each
      * used to return a plain error, the caller took it as not applied
      * and re-accrued its delta, and the timed-out command could then
-     * land too: a BG count moved twice (audit 2026-11-06 L12). Every
+     * land too: a BG count moved twice (audit L12). Every
      * undecidable outcome stops the mount (docs/internal/ERRORS.md);
      * the paths that already said so are stopped by now.
      */
@@ -2179,7 +2179,7 @@ static int cetrafs_cas_region_seeded_publish(struct super_block *sb,
  * peer's that built the same bytes from the same pre-image, which a
  * mutator carrying no writer identity does (the inode allocator takes
  * the lowest free bit, so two creators build identical images). Such a
- * caller cannot act on the success as its own (audit 2026-11-14 B-4).
+ * caller cannot act on the success as its own (audit B-4).
  */
 int cetrafs_cas_region_judged(struct super_block *sb, u64 fs_lba, unsigned int region_idx, cetrafs_cas_fn mutate,
                               void *priv, bool *image_only)
@@ -2307,7 +2307,7 @@ int cetrafs_cas_record_fd_seeded(struct super_block *sb,
  */
 /* Through cetrafs_test_param(): it writes this node's row block at every
  * mount and injects timeouts into live swaps, and was a plain parameter
- * that left no trace (audit 2026-11-11 C7). */
+ * that left no trace (audit C7). */
 bool cetrafs_cas_selftest_enabled;
 cetrafs_test_param(cas_selftest, cetrafs_cas_selftest_enabled, bool, 0644);
 MODULE_PARM_DESC(
@@ -2546,7 +2546,7 @@ void cetrafs_cas_selftest(struct super_block *sb, u32 my_node_id)
      * the outcome is decided -- taken as done, applied once, and no
      * mount stop. It used to read the cache, find the dirty copy and stop
      * the mount over a question the device could answer (audit
-     * 2026-11-11 C3). See cetrafs_cas_verify_read().
+     * C3). See cetrafs_cas_verify_read().
      */
     if (ok && have_caw) {
         u8 base = 0x30;
@@ -2604,7 +2604,7 @@ void cetrafs_cas_selftest(struct super_block *sb, u32 my_node_id)
      * written back, the device must still hold the swap. The record CAS
      * is a non-sole region swap, whose cache step used to only drop the
      * buffer -- and a dirty one is kept, pre-image and all (audit
-     * 2026-11-11 C2, cetrafs_cas_publish_cache()). CAW only: the
+     * C2, cetrafs_cas_publish_cache()). CAW only: the
      * fallback writes the swap through the buffer itself.
      */
     if (ok && have_caw) {

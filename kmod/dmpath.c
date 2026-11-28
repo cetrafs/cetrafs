@@ -156,7 +156,7 @@ static int cetrafs_init_root(struct path *root)
 
 /* TEST ONLY: while set to N+1, every open of /sys/block/dm-N/slaves
  * fails -ENOMEM -- a failure that is not an absence
- * (tests/kernel/dmpath_sysfs_unreachable.sh, audit 2026-11-22 N-284). */
+ * (tests/kernel/dmpath_sysfs_unreachable.sh, audit N-284). */
 static unsigned int cetrafs_dmpath_slaves_fail_dm;
 cetrafs_test_param(dmpath_slaves_fail_dm, cetrafs_dmpath_slaves_fail_dm, uint, 0644);
 MODULE_PARM_DESC(dmpath_slaves_fail_dm, "TEST ONLY: N+1: opening dm-N's slaves directory fails -ENOMEM");
@@ -236,12 +236,12 @@ static int cetrafs_dm_collect(const char *disk_name, dev_t *out, unsigned int ma
  * itself stacked (dm on dm, e.g. a partition or a mirror over the
  * multipath map) and is worth descending into. Only a directory that is
  * not there is "no": any other failure to open it descends, and the
- * walk below says whether it can tell (audit 2026-11-22 N-284). */
+ * walk below says whether it can tell (audit N-284). */
 static bool cetrafs_dm_has_slaves(const char *disk_name)
 {
     /* On the heap like cetrafs_dm_collect()'s, and for the same reason:
      * the struct is half a kilobyte, and this is called from inside that
-     * recursion, one level per stacked device (audit 2026-11-05,
+     * recursion, one level per stacked device (audit,
      * section 3). Without memory, descend anyway: walking a device with
      * no slaves finds nothing, while "no" could lose the path to CAW. */
     struct cetrafs_slave_dir *d = kzalloc(sizeof(*d), GFP_KERNEL);
@@ -315,7 +315,7 @@ static int cetrafs_dm_collect(const char *disk_name, dev_t *out, unsigned int ma
          * it". Any other failure (-ENOMEM from the credentials or the
          * file, at any depth) learned nothing, and reading it as "not
          * stacked" put a multipath LUN on the no-CAW fallback over one
-         * transient error (audit 2026-11-22 N-284).
+         * transient error (audit N-284).
          */
         if (ret != -ENOENT)
             goto cannot_tell;
@@ -501,7 +501,7 @@ static int cetrafs_dmpath_read(struct scsi_device *sdev, u64 lba, unsigned int n
      * LUN inventory change), not a refusal of this READ: retry it, as
      * the CAW does. Taken as -EIO it rejected the path, and on a
      * single-path map the CAS that wanted it then failed -EOPNOTSUPP
-     * (audit 2026-11-06 L13). A READ has no side effect, so retrying
+     * (audit L13). A READ has no side effect, so retrying
      * it decides nothing twice.
      */
     for (attempt = 0; attempt <= CETRAFS_DMPATH_UA_RETRIES; attempt++) {
@@ -554,7 +554,7 @@ static int cetrafs_dmpath_read(struct scsi_device *sdev, u64 lba, unsigned int n
  * trusting it with the cluster's mutual exclusion.
  */
 /* TEST ONLY: the next N passthrough READs of a path's block 0 fail, as
- * a path that is down or mid-failover would (audit 2026-11-11 C1). */
+ * a path that is down or mid-failover would (audit C1). */
 static unsigned int cetrafs_dmpath_read_fail;
 cetrafs_test_param(dmpath_read_fail, cetrafs_dmpath_read_fail, uint, 0644);
 MODULE_PARM_DESC(dmpath_read_fail, "TEST ONLY: fail the next N passthrough READs of a dm path's block 0");
@@ -649,7 +649,7 @@ static int cetrafs_dmpath_identical(struct block_device *dm_bdev, struct scsi_de
          * Block 0 no longer names the volume -- an admin's "wipe", a
          * stray partition table. Every running node then refused every
          * path at its next path event, a routine failover included, and
-         * stopped (audit 2026-11-15 B-15). The copy of block 0 (A-7)
+         * stopped (audit B-15). The copy of block 0 (A-7)
          * names it still, at a place no grow moves, and is compared the
          * same way.
          */
@@ -690,7 +690,7 @@ static int cetrafs_dmpath_identical(struct block_device *dm_bdev, struct scsi_de
      * It is a DATA block, and a peer may be writing it: three immediate
      * re-reads gave up inside one write in flight, and a hot last block
      * refused every path -- no CAW, a failed resolution (audit
-     * 2026-11-22 N-35). Re-read with the tear backoff, and only a
+     * N-35). Re-read with the tear backoff, and only a
      * mismatch that is STABLE on both sides is an answer: a
      * multi-segment map reads two fixed, different blocks; a block
      * that moved under the reads proves nothing (-EAGAIN: tried again,
@@ -773,7 +773,7 @@ static void cetrafs_dmpath_drop_refs(struct cetrafs_dmpath_entry *e)
  * active/non-optimised array every CAW was proxied between controllers,
  * and on strict active/passive one went to the standby port and was
  * refused there, each swap, until the rotation found the active one
- * (audit 2026-11-15 M-23).
+ * (audit M-23).
  *
  * TEST ONLY: dmpath_ignore_alua=1 ranks every path alike, as before.
  */
@@ -792,7 +792,7 @@ MODULE_PARM_DESC(dmpath_upgrade_secs, "seconds between a non-optimised CAW path'
  * and CETRAFS_CAW_TIMEOUT_JIFFIES only starts at dispatch. A CAW on it
  * waits for the transport to give up, which can outlast the lease while
  * another path sits right there; the heartbeat's renewal is a CAW too
- * (audit 2026-11-15 BM-49). So a blocked path ranks below every other
+ * (audit BM-49). So a blocked path ranks below every other
  * and is taken only when nothing else is left -- waiting then is the
  * fail-safe direction (a self-fence, not a ghost write), and the same
  * wait the mapped device's own I/O is in.
@@ -1038,7 +1038,7 @@ static int cetrafs_dmpath_resolve(struct block_device *bdev, dev_t avoid, struct
  * is not an answer at all, and reading it as the first put a multipath
  * LUN whose paths were all failing over at mount time on the node-local
  * no-CAW fallback, beside peers using real COMPARE AND WRITE (audit
- * 2026-11-11 C1). 0 with *out referenced, -ENODEV, or -EAGAIN.
+ * C1). 0 with *out referenced, -ENODEV, or -EAGAIN.
  */
 int cetrafs_dmpath_probe(struct block_device *bdev, struct scsi_device **out)
 {
@@ -1246,7 +1246,7 @@ retry:
              * renewal too -- to wait out the new resolution, up to the
              * identity READ's timeout, every look, and for good when the
              * "better" path reports optimal and does not answer (audit
-             * 2026-11-15 F-24). A look that finds nothing better backs
+             * F-24). A look that finds nothing better backs
              * off, doubling to ten minutes. */
             slot->resolved_at = jiffies;
             mutex_unlock(&cetrafs_dmpath_mutex);
@@ -1397,7 +1397,7 @@ restart:
          * resolve-wait to finish and cache its path, which is then
          * dropped below like any other. Not more: the wait was repeated
          * for as long as the resolution ran, and a resolution stuck on
-         * a dead path held the unmount in D state with it (audit N-136).
+         * a dead path held the unmount in D state with it.
          * Clearing the slot under it is safe -- the resolver re-checks
          * the slot when it finishes, finds it taken, and releases what
          * it opened instead of writing it in (cetrafs_dmpath_sdev()). */
