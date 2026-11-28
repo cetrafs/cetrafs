@@ -1388,6 +1388,14 @@ int cetrafs_inode_ns_zero_nlink(struct super_block *sb, u64 ino, const cetrafs_i
  * trusting its copy (L9). Only the stamp moves, on the record the swap
  * finds, and only while the record is still the generation the entry
  * named.
+ *
+ * A step of one, not a fresh unique stamp, and that is enough: a reader
+ * trusts its cache only on an EQUAL stamp, and S+1 equals an earlier
+ * value of this directory only if a unique stamp (cetrafs_dirent_seq_new())
+ * happened to be exactly S+1 -- the same nanosecond-and-node collision
+ * every dirent stamp already accepts (dir.c). Within one generation the
+ * stamp only moves away from S; a new generation is a new identity and
+ * the reader's cache is keyed on it (rule 2).
  */
 static void cetrafs_ns_apply_advance(cetrafs_inode_t *rec, void *arg)
 {
