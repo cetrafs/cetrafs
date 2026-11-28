@@ -2129,18 +2129,6 @@ void cetrafs_bh_deferred_settle(struct super_block *sb, struct buffer_head *bh, 
 }
 
 /*
- * Write a held-back extent-tree block (leafdefer.c) in place -- but only
- * while it is still held back. The check and the submit are under one
- * buffer lock, and so is a free's drop (cetrafs_deferred_forget_range()),
- * so a block freed meanwhile -- an inode evicted while sync_fs flushes
- * its blocks -- is never written over its next owner. On failure the
- * cached image stays uptodate: it is the only copy of the edit.
- * 1: no longer held back, nothing written.
- */
-/* The two halves of cetrafs_write_deferred_target(), so a batch can
- * have every target in flight at once: submit returns 1 (no longer held
- * back, nothing submitted), 0 (submitted: wait for it) or an error. */
-/*
  * A held-back tree block refused DEFINITELY (A-4): nothing landed, its
  * journal entry -- durable, holding this image -- stays live for replay,
  * the block stays held back for the next boundary, and the boundary
@@ -2186,6 +2174,9 @@ static void cetrafs_dtarget_end(struct bio *bio)
     complete(&io->done);
 }
 
+/* The two halves of cetrafs_write_deferred_target(), so a batch can
+ * have every target in flight at once: submit returns 1 (no longer held
+ * back, nothing submitted), 0 (submitted: wait for it) or an error. */
 /*
  * Send a held-back block's current image to its own LBA, with a bio of
  * its own so its status is the device's (the buffer layer's completion
@@ -2251,6 +2242,15 @@ int cetrafs_wait_deferred_target(struct super_block *sb, struct buffer_head *bh,
     return cetrafs_meta_write_result(sb, bh, r ? -EIO : 0);
 }
 
+/*
+ * Write a held-back extent-tree block (leafdefer.c) in place -- but only
+ * while it is still held back. The check and the submit are under one
+ * buffer lock, and so is a free's drop (cetrafs_deferred_forget_range()),
+ * so a block freed meanwhile -- an inode evicted while sync_fs flushes
+ * its blocks -- is never written over its next owner. On failure the
+ * cached image stays uptodate: it is the only copy of the edit.
+ * 1: no longer held back, nothing written.
+ */
 int cetrafs_write_deferred_target(struct super_block *sb, struct buffer_head *bh, u32 *wcrc)
 {
     struct cetrafs_dtarget_io io;
