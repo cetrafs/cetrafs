@@ -2665,26 +2665,6 @@ u64 cetrafs_layout_refresh_refused_count(void)
 }
 
 /*
- * Catch up with a grow: re-read the superblock and, if its layout_gen
- * moved, build and publish a layout that knows the new Block Groups.
- *
- * Who calls it: the heartbeat, every tick (one block read, compared and
- * dropped when nothing changed), and any path about to refuse something
- * as beyond the end of the volume it knows -- a peer that grew the
- * volume and then wrote into the new space is not corruption, it is a
- * layout this node has not caught up with.
- *
- * The superblock is read forced-fresh, and retried on a checksum
- * mismatch: the grower writes it with a plain write, and a read can see
- * it torn (rule 3). What is published was checked as a grow of the
- * current layout and walked like a mount walks it; anything short of
- * that keeps the current layout and returns the error -- this node then
- * goes on refusing what lies past its end, which is the safe direction.
- *
- * Returns 1 when a new layout was published, 0 when there was nothing
- * to do, negative on error.
- */
-/*
  * Make 'nl' (built on 'cur' and walked) the published layout. Under
  * owned_lock, together with the owned bits of the Block Groups it adds:
  * a Zone Group claim or release derives owned_bgs from the layout it
@@ -2765,13 +2745,32 @@ static int cetrafs_layout_bounds_check(struct super_block *sb, const struct cetr
     return 0;
 }
 
-/* cetrafs_sb_layout_refresh() with layout_mutex held. */
 /* TEST ONLY: the mount's first read of block 0 is served from the cache,
  * as before audit 2026-11-22 N-63 (tests/kernel/mount_sb_read_fresh.sh). */
 static bool cetrafs_sb_first_read_cached;
 cetrafs_test_param(sb_first_read_cached, cetrafs_sb_first_read_cached, bool, 0644);
 MODULE_PARM_DESC(sb_first_read_cached, "TEST ONLY: the mount reads block 0 through the page cache");
 
+/*
+ * Catch up with a grow: re-read the superblock and, if its layout_gen
+ * moved, build and publish a layout that knows the new Block Groups.
+ *
+ * Who calls it: the heartbeat, every tick (one block read, compared and
+ * dropped when nothing changed), and any path about to refuse something
+ * as beyond the end of the volume it knows -- a peer that grew the
+ * volume and then wrote into the new space is not corruption, it is a
+ * layout this node has not caught up with.
+ *
+ * The superblock is read forced-fresh, and retried on a checksum
+ * mismatch: a read can see a peer's write of it torn (rule 3). What is published was checked as a grow of the
+ * current layout and walked like a mount walks it; anything short of
+ * that keeps the current layout and returns the error -- this node then
+ * goes on refusing what lies past its end, which is the safe direction.
+ *
+ * Called by cetrafs_sb_layout_refresh() with layout_mutex held.
+ * Returns 1 when a new layout was published, 0 when there was nothing
+ * to do, negative on error.
+ */
 static int cetrafs_layout_refresh_locked(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
@@ -5007,9 +5006,8 @@ departed:
         if (rc)
             pr_err("node mark-offline failed (row %u will time out instead): %d\n", sbi->node_id, rc);
     }
-    /* Park this node's own per-node journal flag at CLEAN (every entry
-     * was already consumed inside its own operation, so there's nothing
-     * to flush -- this just spares the next mount the slot scan). */
+    /* The in-memory journal state; its flag was parked by
+     * cetrafs_journal_shutdown() above. */
     cetrafs_journal_free(sbi->journal);
     cetrafs_dmpath_forget(sb->s_bdev); /* stop holding a path device open */
     /* The lease stays armed through the final flushes above -- the

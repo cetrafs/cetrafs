@@ -2712,9 +2712,10 @@ int cetrafs_journal_write_new_block(struct super_block *sb, struct buffer_head *
 }
 
 /*
- * Clean-unmount path: nothing can be outstanding (every entry is
- * consumed within its own operation), so just park our flag at CLEAN so
- * the next mount's own-replay can skip the slot scan.
+ * Clean-unmount path: park our flag at CLEAN so the next mount's
+ * own-replay can skip the slot scan. cetrafs_put_super() calls it only
+ * once the final extent-tree flush succeeded; a slot still busy keeps
+ * the flag dirty.
  */
 void cetrafs_journal_shutdown(struct super_block *sb)
 {

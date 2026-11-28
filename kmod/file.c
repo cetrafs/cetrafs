@@ -1454,8 +1454,10 @@ static ssize_t cetrafs_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
  * writers hold a leaf locked across their journal write by protocol --
  * so calling this from the per-block freshness gate deadlocked the task
  * against a buffer its own stack already held, in D state, with nothing
- * in dmesg. cetrafs_lock_open() is the one caller: open is
- * where a handoff lands, and nothing is locked there.
+ * in dmesg. The callers run where a handoff lands -- the open-time cold
+ * reconcile (cetrafs_lock_reconcile_cold(), and its work item
+ * cetrafs_inode_cold_work()), cetrafs_lock_resume() and the explicit
+ * flock() acquire.
  *
  * The walk must be FRESH (rule 1): a cached interior would enumerate
  * the leaves of the tree we are trying to stop believing in.
@@ -8516,11 +8518,11 @@ static int cetrafs_truncate_shrink(struct inode *inode, loff_t new_size)
  * this project's fallocate(2) support claims; ZERO_RANGE is the two in
  * sequence). COLLAPSE_RANGE and INSERT_RANGE are not implemented.
  *
- * Deliberately reuses cetrafs_truncate_shrink()'s own shape instead of a
- * parallel implementation: the same depth-0/depth-1 dispatch and revert-
- * to-depth-0-when-the-external-leaf-empties logic, and cetrafs_leaf_
- * array_punch() above as the interior-range sibling of _trim()'s tail-
- * only version. The boundary zero-fill can't reuse truncate's own
+ * Punch rebuilds, publishes and frees through the same helpers as
+ * truncate (cetrafs_rebuild_publish(), cetrafs_rebuild_free_old()), with
+ * cetrafs_leaf_array_punch() as the interior-range sibling of
+ * cetrafs_leaf_array_trim()'s tail-only cut. The boundary zero-fill
+ * can't reuse truncate's own
  * block_truncate_page(), though: that helper always zeroes from a given
  * offset *to the end of its block*, which is right for truncate's one
  * (trailing) boundary but wrong for a hole's *second* boundary, which
