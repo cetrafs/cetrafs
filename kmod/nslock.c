@@ -867,8 +867,10 @@ void cetrafs_nslock_release(struct inode *inode)
                 cetrafs_nslock_fd_publish_fail--; /* test-only, see the knob */
                 ret = -EIO;
             } else {
-                /* Every file-sector publisher holds fd_pub_mutex across its
-                 * CAS and its note (BUG-CLASSES class 29): a refresh that
+                /* Every file-sector publisher of a live inode holds
+                 * fd_pub_mutex across its CAS and its note (BUG-CLASSES
+                 * class 29; evict's claimed-free publish is the one that
+                 * cannot, inode.c): a refresh that
                  * read the record before this publish must either finish
                  * before it or see it, never apply the older record after
                  * it. Lock order here is the namespace lock, then fd_pub
