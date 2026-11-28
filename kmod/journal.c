@@ -2760,6 +2760,7 @@ struct cetrafs_journal_replay_entry {
     bool undecided; /* the scan could not judge it: kept, never applied */
     u64 owner_ino, owner_generation; /* whose block the target is (L9) */
     bool live_kept; /* kept only because a live node has its file open */
+    bool recount;   /* redone or found landed: its owner's block count is recounted */
 };
 
 /* Replay's verdict on each entry, per replay call. */
@@ -2889,6 +2890,115 @@ static int cetrafs_journal_owner_holds(struct super_block *sb, const struct cetr
     if (ret)
         return -EIO;
     return held ? 1 : 0;
+}
+
+/* TEST ONLY: replay leaves the block count as the dead node published
+ * it, as before N-298 (tests/kernel/convert_split_no_flush.sh, part 4). */
+static bool cetrafs_journal_recount_off;
+cetrafs_test_param(journal_recount_off, cetrafs_journal_recount_off, bool, 0644);
+MODULE_PARM_DESC(journal_recount_off, "TEST ONLY: journal replay does not recount a replayed file's block count");
+
+static atomic64_t cetrafs_journal_replay_recounted = ATOMIC64_INIT(0);
+
+/*
+ * One regular file a replay redid tree blocks of, or found them landed:
+ * its record's block count from the tree it names now
+ * (cetrafs_inode_replay_recount_blocks(), which also requires the record
+ * to be the dead node's still).
+ *
+ * The record is outside the journal. A held-back batch's blocks reach
+ * the device -- by the batch itself or by this replay -- before the
+ * record that counts them is published, so a crash in between left the
+ * count short of the tree for good: new leaves, and the data a split
+ * moved into them, named by the file and counted nowhere.
+ *
+ * Not while any node but the dead one has the file open for WRITE: a
+ * writer holds tree edits back in core, and a fresh read on this node
+ * returns its own held-back image, so the count would be of a tree no
+ * device holds. An open of a file the dead node had open replays its
+ * journal first and waits for this replay's claim (lock.c), so no writer
+ * can arrive between this check and the swap that the swap itself does
+ * not refuse: any publish or claim moves file_seq off the dead node.
+ *
+ * Failing is said and not fatal: the count is stat's, and fsck.cetra -r
+ * sets it from the extents. Nothing is freed on it.
+ */
+static void cetrafs_journal_recount_owner(struct super_block *sb, u64 ino, u64 generation, u32 dead)
+{
+    cetrafs_inode_t raw;
+    u64 writers, was, now;
+    int ret;
+
+    if (!cetrafs_inode_lba(sb, ino))
+        return;
+    cetrafs_invalidate_raw_inode(sb, ino);
+    if (cetrafs_read_raw_inode(sb, ino, &raw)) {
+        pr_warn("journal replay: node %u: could not read ino %llu to recount its blocks -- stat may report "
+                "fewer than it holds (fsck.cetra -r sets them)\n",
+                dead, (unsigned long long) ino);
+        return;
+    }
+    if (cetrafs_le64(raw.generation) != generation || !S_ISREG(cetrafs_le32(raw.mode)) || !cetrafs_le32(raw.nlink))
+        return; /* another file, a directory (published whole), or a dead record */
+    writers = cetrafs_le64(raw.write_open_nodes) | cetrafs_le64(raw.suspended_writer_nodes);
+    if (cetrafs_lock_mode_held(cetrafs_le32(raw.lock_mode)) &&
+        cetrafs_le32(raw.lock_owner_node) < CETRAFS_MAX_READER_NODES)
+        writers |= 1ULL << cetrafs_le32(raw.lock_owner_node);
+    writers &= ~(1ULL << (dead % CETRAFS_MAX_READER_NODES));
+    if (writers) {
+        pr_info("journal replay: node %u: ino %llu is open for write elsewhere (0x%llx) -- its writer's block "
+                "count stands\n",
+                dead, (unsigned long long) ino, (unsigned long long) writers);
+        return;
+    }
+    ret = cetrafs_inode_replay_recount_blocks(sb, ino, generation, cetrafs_le32(raw.mode), dead, &was, &now);
+    if (ret == -EAGAIN) {
+        pr_info("journal replay: node %u: ino %llu was published since -- its block count stands\n", dead,
+                (unsigned long long) ino);
+        return;
+    }
+    if (ret) {
+        pr_warn("journal replay: node %u: could not recount ino %llu's blocks (%d) -- stat may report fewer "
+                "than it holds (fsck.cetra -r sets them)\n",
+                dead, (unsigned long long) ino, ret);
+        return;
+    }
+    if (was != now) {
+        atomic64_inc(&cetrafs_journal_replay_recounted);
+        pr_info("journal replay: node %u: ino %llu's block count set from its tree: %llu -> %llu sectors\n", dead,
+                (unsigned long long) ino, (unsigned long long) was, (unsigned long long) now);
+    }
+}
+
+/* Every file an entry of this replay was redone or found landed for,
+ * once; none with an entry still kept (its tree is not complete yet --
+ * the next replay of the area recounts it). */
+static void cetrafs_journal_replay_recount(struct super_block *sb, u32 dead,
+                                           const struct cetrafs_journal_replay_entry *entries, const u8 *st,
+                                           u64 count)
+{
+    u64 s, t;
+
+    if (READ_ONCE(cetrafs_journal_recount_off))
+        return;
+    for (s = 0; s < count; s++) {
+        bool first = true, kept = false;
+
+        if (!entries[s].recount || !entries[s].owner_ino || st[s] != CETRAFS_JR_DONE)
+            continue;
+        for (t = 0; t < count && first && !kept; t++) {
+            if (entries[t].owner_ino != entries[s].owner_ino ||
+                entries[t].owner_generation != entries[s].owner_generation)
+                continue;
+            if (st[t] != CETRAFS_JR_DONE)
+                kept = true;
+            else if (t < s && entries[t].recount)
+                first = false; /* counted at t */
+        }
+        if (first && !kept)
+            cetrafs_journal_recount_owner(sb, entries[s].owner_ino, entries[s].owner_generation, dead);
+        cond_resched();
+    }
 }
 
 /* TEST ONLY: redo an entry whatever peer has its file open, as before
@@ -3607,6 +3717,7 @@ static int ___cetrafs_journal_replay_node(struct super_block *sb, u32 node_id, b
         entries[count].undecided = false;
         entries[count].owner_ino = cetrafs_le64(hdr->owner_ino);
         entries[count].owner_generation = cetrafs_le64(hdr->owner_generation);
+        entries[count].recount = false;
         if (!READ_ONCE(cetrafs_journal_replay_live_kept_unset))
             entries[count].live_kept = false;
         count++;
@@ -3885,6 +3996,7 @@ static int ___cetrafs_journal_replay_node(struct super_block *sb, u32 node_id, b
                 break;
             case CETRAFS_JV_LANDED:
                 atomic64_inc(&cetrafs_journal_replay_skipped);
+                entries[s].recount = true; /* landed, the record perhaps not published after it */
                 break;
             case CETRAFS_JV_REUSED:
                 atomic64_inc(&cetrafs_journal_replay_refused);
@@ -4133,6 +4245,7 @@ static int ___cetrafs_journal_replay_node(struct super_block *sb, u32 node_id, b
                 goto keep;
             }
             atomic64_inc(&cetrafs_journal_replay_applied);
+            entries[s].recount = owner_known && !owner_dir;
             if (oi)
                 atomic64_inc(&cetrafs_journal_replay_own_opener);
             applied++;
@@ -4243,6 +4356,8 @@ keep:
         final_pass = true; /* nothing new is reachable: refuse the rest */
     pass++;
     }
+
+    cetrafs_journal_replay_recount(sb, node_id, entries, st, count);
 
     if (kept) {
         bool blocks = false;

@@ -2387,7 +2387,9 @@ done
 # file sector only if it is still, byte for byte, the one judged dead.
 # 6: cetrafs_fd_claim_mutate (F-71) changes only the stamp, and only from
 # the one the caller read (a tree flush's claim, or its undo).
-[ "$(echo $FDM | wc -w)" = 6 ] || fail "class 9: $(echo $FDM | wc -w) file-sector CAS mutators (pinned at 6: $(echo $FDM)) -- review the new one and update the pin"
+# 7: cetrafs_fd_recount_mutate (N-298) sets a replayed file's block count
+# from the tree it names, only while file_seq still names the dead node.
+[ "$(echo $FDM | wc -w)" = 7 ] || fail "class 9: $(echo $FDM | wc -w) file-sector CAS mutators (pinned at 7: $(echo $FDM)) -- review the new one and update the pin"
 [ -z "${FDU// /}" ] && pass "class 9: every file-sector CAS mutator that publishes compares file_seq ($(echo $FDM); stamp-only: $(echo $FDS))" ||
     fail "class 9: a file-sector CAS mutator publishes without comparing file_seq: $FDU"
 SAMPLE="$(ct_tmp fdmut).c"

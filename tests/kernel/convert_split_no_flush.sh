@@ -27,7 +27,11 @@
 #     (journal_batch_crash_before_targets). After the remount's replay
 #     every write the fsync covered reads back. With 16-entry chunks the
 #     stop came after the FIRST chunk, and the writes mapped by the rest
-#     were gone.
+#     were gone. And the record, which the journal does not carry, is
+#     published only after the batch: the replay sets its block count
+#     from the tree it made durable, or the new leaves are counted
+#     nowhere. Control: journal_recount_off=1, and fsck finds the count
+#     short of the extents.
 #
 # The crash orders themselves are leaf_batch_order.sh (entries before
 # targets) and convert_leaf_order.sh (no order leaves the moved blocks
@@ -52,6 +56,7 @@ ct_param_set convert_flush_always 0
 ct_param_set leaf_split_off 1
 ct_param_set journal_slots_max 0
 ct_param_set journal_batch_crash_before_targets 0
+ct_param_set journal_recount_off 0
 info() { sed -n "s/^$1: //p" "$(ct_procdir "$DEV")/info"; }
 flushes() { awk -v d="$(basename "$DEV")" '$3 == d { print $19 + 0 }' /proc/diskstats; }
 
@@ -115,32 +120,41 @@ ct_param_set journal_slots_max 0
 [ "$SRC" = 0 ] && pass "capped: and no split wrote its source (8 slots is still atomic)" ||
     fail "capped: $SRC splits wrote their source"
 
-log "4: a batch larger than 16 blocks is atomic"
-ct_mkfs "$DEV" -s 1G -z 1 -b 512 -J 2 -M 4 -N 1024 -f >/dev/null
-ct_mount "$DEV" "$MNT"
-require_cetrafs_mount "$MNT"
-BAD="$(workload 3000)" # many leaves, all on the device after its fsync
-[ "$BAD" = 0 ] || { fail "4: setup: the first writes did not read back ($BAD)"; ct_exit; }
-exec 7<>"$MNT/img"
-python3 - 7 <<'PY'
+# <recount_off 0|1> -> BAD4, N4, FSCK4 (the ERR lines, empty when clean),
+# RECOUNTED (the replay set a block count from the tree).
+crash4() {
+    local out
+    ct_mkfs "$DEV" -s 1G -z 1 -b 512 -J 2 -M 4 -N 1024 -f >/dev/null
+    ct_mount "$DEV" "$MNT"
+    require_cetrafs_mount "$MNT"
+    BAD4="$(workload 3000)" # many leaves, all on the device after its fsync
+    [ "$BAD4" = 0 ] || { fail "4: setup: the first writes did not read back ($BAD4)"; ct_exit; }
+    exec 7<>"$MNT/img"
+    python3 - 7 <<'PY2'
 import os, sys, random
 fd = int(sys.argv[1])
 random.seed(11)
 for b in random.sample(range(0, (256 << 20) // 4096), 600):
     os.pwrite(fd, (b"%08d" % b) * 512, b * 4096)
-PY
-ct_param_set journal_batch_crash_before_targets 1
-MARK="$(dmesg_mark)"
-python3 -c 'import os,sys; os.fsync(int(sys.argv[1]))' 7 2>/dev/null || true
-ct_param_set journal_batch_crash_before_targets 0
-exec 7>&-
-N="$(dmesg_since "$MARK" | sed -n 's/.*TEST stop after \([0-9]*\) entries, before their targets.*/\1/p' | head -1)"
-[ -n "$N" ] || { fail "4: setup: the batch did not stop between its entries and its targets"; ct_exit; }
-pass "4: setup: the fsync's batch stopped after $N entries, before any target"
-ct_umount "$MNT"
-ct_mount "$DEV" "$MNT"
-require_cetrafs_mount "$MNT"
-BAD="$(python3 - "$MNT/img" <<'PY'
+PY2
+    ct_param_set journal_batch_crash_before_targets 1
+    MARK="$(dmesg_mark)"
+    python3 -c 'import os,sys; os.fsync(int(sys.argv[1]))' 7 2>/dev/null || true
+    ct_param_set journal_batch_crash_before_targets 0
+    exec 7>&-
+    N4="$(dmesg_since "$MARK" | sed -n 's/.*TEST stop after \([0-9]*\) entries, before their targets.*/\1/p' | head -1)"
+    [ -n "$N4" ] || { fail "4: setup: the batch did not stop between its entries and its targets"; ct_exit; }
+    ct_umount "$MNT"
+    ct_param_set journal_recount_off "$1"
+    MARK="$(dmesg_mark)"
+    ct_mount "$DEV" "$MNT"
+    require_cetrafs_mount "$MNT"
+    ct_param_set journal_recount_off 0
+    RECOUNTED=0
+    local log4
+    log4="$(dmesg_since "$MARK")"
+    grep -q "block count set from its tree" <<<"$log4" && RECOUNTED=1
+    BAD4="$(python3 - "$MNT/img" <<'PY2'
 import os, sys, random
 fd = os.open(sys.argv[1], os.O_RDONLY)
 random.seed(7)
@@ -149,10 +163,35 @@ random.seed(11)
 second = random.sample(range(0, (256 << 20) // 4096), 600)
 bad = sum(1 for b in set(first) | set(second) if os.pread(fd, 8, b * 4096) != b"%08d" % b)
 print(bad)
-PY
+PY2
 )"
-[ "$BAD" = 0 ] && pass "4: after the replay every write the fsync covered reads back ($N entries, one batch)" ||
-    fail "4: $BAD writes lost after the replay of a $N-entry batch -- it was not atomic"
-ct_umount "$MNT"
-out="$(ct_fsck "$DEV" 2>&1)" && pass "4: fsck clean" || fail "4: fsck: $(grep -m3 ERR <<<"$out" | tr '\n' ' ')"
+    ct_umount "$MNT"
+    FSCK4=""
+    local rc=0
+    out="$(ct_fsck "$DEV" 2>&1)" || rc=$?
+    if [ "$rc" != 0 ]; then
+        FSCK4="$(grep -m3 ERR <<<"$out" | tr '\n' ' ' || true)"
+        [ -n "$FSCK4" ] || FSCK4="exit $rc"
+    fi
+}
+
+log "4: a batch larger than 16 blocks is atomic"
+log "4: control -- the replay leaves the block count as the dead batch's record had it"
+crash4 1
+pass "4: control setup: the fsync's batch stopped after $N4 entries, before any target"
+[ "$BAD4" = 0 ] && pass "4: control: every write the fsync covered reads back" ||
+    fail "4: control: $BAD4 writes lost after the replay"
+[ "$RECOUNTED" = 0 ] || fail "4: control: the replay recounted with journal_recount_off set"
+grep -q "blocks=[0-9]* but its extents hold" <<<"$FSCK4" &&
+    pass "4: control: fsck finds the count short of the replayed tree ($FSCK4)" ||
+    fail "4: control: fsck is ${FSCK4:+not clean for another reason: $FSCK4}${FSCK4:-clean} -- the round does not reach the lag"
+
+log "4: fixed -- the replay recounts the file it redid"
+crash4 0
+pass "4: setup: the fsync's batch stopped after $N4 entries, before any target"
+[ "$BAD4" = 0 ] && pass "4: after the replay every write the fsync covered reads back ($N4 entries, one batch)" ||
+    fail "4: $BAD4 writes lost after the replay of a $N4-entry batch -- it was not atomic"
+[ "$RECOUNTED" = 1 ] && pass "4: the replay set the block count from the tree it made durable" ||
+    fail "4: the replay did not recount the file"
+[ -z "$FSCK4" ] && pass "4: fsck clean" || fail "4: fsck: $FSCK4"
 ct_exit

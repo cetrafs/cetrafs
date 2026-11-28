@@ -1472,6 +1472,99 @@ int cetrafs_inode_advance_change_stamp(struct super_block *sb, u64 ino, u64 gene
 }
 
 /*
+ * After a journal replay made a dead node's tree blocks durable: set the
+ * record's block count from the tree it now names. The record is outside
+ * the journal, so a crash between a held-back batch and the record's
+ * publish left a tree grown by leaves the count never saw -- stat and
+ * fsck disagreeing with the extents for good (N-298).
+ *
+ * Only while the record is still the dead node's: its file_seq must name
+ * 'dead', checked inside the swap that writes the count. Any publish or
+ * boundary claim since names its own node (or none), and then that
+ * writer's count is the authority -- a recount from the device tree
+ * would miss what it holds back (rules 9, 15). The tree is walked inside
+ * the mutator, forced fresh, from the very root being swapped (rule 1),
+ * so the count is of that record and no other. The new stamp names the
+ * dead node, as the replay's own advance does.
+ *
+ * '*was'/'*now' (sectors) report a change; equal when nothing moved.
+ * -EAGAIN: the record is no longer the dead node's -- left alone.
+ */
+struct cetrafs_fd_recount_ctx {
+    struct super_block *sb;
+    u64 ino, generation;
+    u32 mode, dead;
+    u64 was, now;
+    bool moved;
+};
+
+static void cetrafs_fd_recount_cb(void *p, u64 phys, u32 len)
+{
+    (void) phys;
+    *(u64 *) p += len;
+}
+
+static int cetrafs_fd_recount_mutate(void *image, unsigned int len, void *priv)
+{
+    struct cetrafs_fd_recount_ctx *ctx = priv;
+    cetrafs_inode_t rec;
+    u64 n = 0;
+    int ret;
+
+    if (len < CETRAFS_INODE_FD_BYTES)
+        return -EINVAL;
+    memset(&rec, 0, sizeof(rec));
+    cetrafs_inode_fd_from_image(&rec, image);
+    if (cetrafs_le64(rec.fd_ino) != ctx->ino || cetrafs_le64(rec.fd_generation) != ctx->generation)
+        return -ESTALE;
+    if (cetrafs_inode_crc_fd(&rec) != (u32) cetrafs_le64(rec.fd_checksum))
+        return -EUCLEAN;
+    if (CETRAFS_FILE_SEQ_NODE(cetrafs_le64(rec.file_seq)) != (ctx->dead & 0xFFFFu)) {
+        ctx->moved = true;
+        return -EAGAIN; /* published or claimed since: that writer's count stands */
+    }
+    rec.ino = rec.fd_ino;
+    rec.generation = rec.fd_generation;
+    rec.mode = cetrafs_cpu_to_le32(ctx->mode); /* the walk's type; fixed per generation (rule 2) */
+    rec.xattr_block = cetrafs_cpu_to_le64(0);  /* owned, but not counted in blocks */
+    ret = cetrafs_raw_inode_for_each_owned_block(ctx->sb, &rec, cetrafs_fd_recount_cb, &n, /*fresh=*/true);
+    if (ret)
+        return ret < 0 ? ret : -EIO; /* not known: the count stays as it is */
+    n *= CETRAFS_BLOCK_SIZE / 512;
+    ctx->was = cetrafs_le64(rec.blocks);
+    ctx->now = n;
+    if (n == ctx->was)
+        return 1; /* nothing to change (the verdict is in ctx, not the return) */
+    rec.blocks = cetrafs_cpu_to_le64(n);
+    cetrafs_inode_stamp_crc_fd_as(ctx->sb, &rec, ctx->dead);
+    cetrafs_inode_fd_to_image(image, &rec);
+    return 0;
+}
+
+int cetrafs_inode_replay_recount_blocks(struct super_block *sb, u64 ino, u64 generation, u32 mode, u32 dead,
+                                        u64 *was, u64 *now)
+{
+    struct cetrafs_fd_recount_ctx ctx = {
+        .sb = sb, .ino = ino, .generation = generation, .mode = mode, .dead = dead};
+    u64 lba = cetrafs_inode_lba(sb, ino);
+    int ret;
+
+    *was = *now = 0;
+    if (!lba)
+        return -EINVAL;
+    if (cetrafs_sb_is_fenced(sb))
+        return -EIO;
+    ret = cetrafs_cas_record_fd_seeded(sb, lba, NULL, 0, cetrafs_fd_recount_mutate, &ctx);
+    if (ret == -EAGAIN && !ctx.moved)
+        ret = -EIO; /* a path refused the command: not a change of the file */
+    if (!ret) {
+        *was = ctx.was;
+        *now = ctx.now;
+    }
+    return ret;
+}
+
+/*
  * A tree flush's claim on the file (leafdefer.c, audit F-71): move the
  * record's file_seq from 'expect' -- the stamp read before the flush
  * looked at its blocks -- to a new one of this node's, in one CAS,

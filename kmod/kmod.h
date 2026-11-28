@@ -593,6 +593,9 @@ void cetrafs_ns_stamp_advance(cetrafs_inode_t *rec);
 /* as_node: whose change the new file_seq says it is (the replayed node). */
 int cetrafs_inode_advance_change_stamp(struct super_block *sb, u64 ino, u64 generation, bool dir, u32 as_node,
                                        u64 expect, u64 *stamped);
+/* inode.c: a replayed file's block count, from its tree, while the record is still 'dead''s */
+int cetrafs_inode_replay_recount_blocks(struct super_block *sb, u64 ino, u64 generation, u32 mode, u32 dead,
+                                        u64 *was, u64 *now);
 u64 cetrafs_inode_seq_unwrap(struct inode *inode, u64 seq);
 #define CETRAFS_CLAIM_RING 8
 /* A file_seq writer id no node holds (ids are row indices, far below):
