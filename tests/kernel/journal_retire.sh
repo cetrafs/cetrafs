@@ -18,7 +18,9 @@
 #   3. v then opens, the area does not come back, fsck clean.
 #
 # DISCRIMINATION: step 3's open of v is refused before the retirement
-# (the same open, the same mount).
+# (the same open, the same mount). Step 1b: a retire with the fence failing
+# must be refused; without the fence in the retire it would give node 1's
+# entry up.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -81,6 +83,15 @@ echo "retire_journal=1:6" >"$CTL" 2>/dev/null && fail "1: a wrong incarnation wa
     pass "1: a wrong incarnation is refused"
 echo "retire_journal=2:9" >"$CTL" 2>/dev/null && fail "1: a live row's journal was retired" ||
     pass "1: a live row is refused"
+# The lease is revoked before the area is redone or given up: with the
+# revocation failing, the retire is refused and the entry stays kept.
+ct_param_set fence_peer_fail 1
+echo "retire_journal=1:7" >"$CTL" 2>/dev/null && fail "1b: retired while node 1's lease could not be revoked" ||
+    pass "1b: a retire is refused while node 1's lease cannot be revoked"
+cat "$MNT/v" >/dev/null 2>&1 && fail "1b: v opened -- the refused retire gave up node 1's entry" ||
+    pass "1b: the entry is still kept after the refused retire"
+ct_param_set fence_peer_fail 0
+
 MARK="$(dmesg_mark)"
 if echo "retire_journal=1:7" >"$CTL" 2>/dev/null; then
     dmesg_since "$MARK" | grep -q "retiring node 1's entry txn .*: block $p of ino $INO" &&

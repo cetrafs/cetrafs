@@ -4391,6 +4391,13 @@ int cetrafs_journal_retire_node(struct super_block *sb, u32 node_id, u32 incarna
     if (ret || !area_start)
         return ret;
 
+    /* The peer's lease is revoked before its journal is redone, as for every
+     * other replay of a peer's journal: a row that is only stale may be a
+     * slow node still writing under it. A row that came back is refused. */
+    ret = cetrafs_node_fence_peer(sb, node_id, "an operator's journal retire");
+    if (ret)
+        return ret;
+
     /* What can be redone, is. Its failure is what is left to retire. */
     ret = cetrafs_journal_replay_node(sb, node_id, true);
     if (ret == -EINTR || cetrafs_sb_is_fenced(sb))
