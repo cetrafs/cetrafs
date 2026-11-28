@@ -369,6 +369,96 @@ reschedule:
     return;
 }
 
+/*
+ * Step 4 of the maintenance tick: sweep for stale peers whose per-node
+ * journal flag still reads dirty and replay them -- the catch-all for a crashed
+ * node that owned no ZG and held no lock anyone has since asked
+ * about (the ZG-claim and lock-reclaim paths already replay a stale
+ * node's journal themselves, promptly, at the moment it matters;
+ * this sweep just makes sure nobody is missed entirely). The cheap
+ * flag read gates the expensive mutex+scan, so a quiet cluster pays
+ * one uncached block read per registered peer per tick.
+ */
+static void cetrafs_hb_sweep_stale_peers(struct super_block *sb, u32 my_node_id)
+{
+    const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
+    u32 count = raw_sb ? le32_to_cpu(raw_sb->node_table_count) : 0;
+    /* One batch for the registry, then each row judged from it: 64
+     * serial reads per tick, and each registered row read again to
+     * judge it (audit P13). A row the batch shows stale
+     * is judged again from a fresh read before anything acts on it
+     * -- a fence is destructive, and the batch is older by every
+     * row before it (rule 15). */
+    bool batched = !READ_ONCE(cetrafs_hb_rows_serial) && cetrafs_node_prefetch_rows(sb);
+    u32 n;
+    int ret;
+
+    if (batched)
+        atomic64_inc(&cetrafs_hb_row_reads); /* the one batch */
+
+    for (n = 0; n < count; n++) {
+        cetrafs_node_entry_t ne;
+        bool stale = false, dirty = false;
+
+        if (n == my_node_id)
+            continue;
+        ret = batched ? cetrafs_node_get_entry_prefetched(sb, n, &ne) : cetrafs_node_get_entry(sb, n, &ne);
+        if (!batched)
+            atomic64_inc(&cetrafs_hb_row_reads);
+        /* A device error means every remaining row will fail the
+         * same way, so stop rather than grinding through all 64 --
+         * each costs a full retry budget against a device that is
+         * simply not there. Measured as the bulk of a ~500-line
+         * log flood in eight seconds when the LUN went away. A
+         * per-row error (a bad checksum on one row) is different
+         * and still just skips that row. */
+        if (ret == -EIO)
+            break;
+        /* Only a NODE can have crashed mid-operation. A row in
+         * CETRAFS_NODE_STATE_REPAIR belongs to an offline tool that
+         * owns no journal slice; treating it as a dead peer would
+         * mean fencing and replaying on behalf of something that
+         * was never writing through the journal at all. */
+        if (ret || cetrafs_le32(ne.state) != CETRAFS_NODE_STATE_REGISTERED)
+            continue;
+        if (batched && (cetrafs_node_is_stale_entry(sb, n, &ne, &stale) || !stale))
+            continue;
+        atomic64_inc(&cetrafs_hb_row_reads);
+        if (cetrafs_node_is_stale(sb, n, &stale) || !stale)
+            continue;
+        if (cetrafs_journal_node_is_dirty(sb, n, &dirty) || !dirty)
+            continue;
+        if (READ_ONCE(cetrafs_hb_replay_sweep_off))
+            continue; /* TEST ONLY: see the parameter */
+
+        /* Revoke its lease BEFORE replaying, exactly as the ZG-steal
+         * and lock-reclaim paths do (zonegroup.c, lock.c). This was
+         * the one replay site that did not, and it is the site where
+         * nothing else has fenced the peer -- it exists precisely
+         * for a node nobody has taken a ZG or a lock from.
+         *
+         * A dirty journal on a node that is merely SLOW rather than
+         * dead means it is mid-operation, still holding that
+         * operation's lock. Replaying blind-writes its recorded
+         * block images over blocks it is still working, and zeroes
+         * the slot headers it is still writing into -- destroying
+         * the write-ahead protection of the very operation in
+         * flight. That is the hazard journal.c's attach path
+         * already names and waits out for our OWN area; here the
+         * fence is what makes the peer stop.
+         *
+         * Only on the dirty path: fencing a stale-but-clean peer
+         * every tick would force a remount on a node that is slow
+         * and doing nothing wrong. We fence when we take its state,
+         * which is what the other callers do too. */
+        if (cetrafs_node_fence_peer(sb, n, "a stale node's dirty journal"))
+            continue; /* not revoked: replaying now is the hazard above; next tick tries again */
+
+        ret = cetrafs_journal_replay_node_scoped(sb, n, /*wait_for_claim=*/false, 0);
+        if (ret && ret != -EEXIST) /* -EEXIST: another replay is at it; next tick */
+            pr_warn("heartbeat: replay of stale node %u's journal failed: %d\n", n, ret);
+    }
+}
 
 /*
  * Everything the tick does that is NOT the lease renewal: claim and
@@ -500,92 +590,8 @@ static void cetrafs_heartbeat_maint(struct work_struct *work)
     if (ret)
         pr_warn("heartbeat: surplus ZG release pass failed: %d\n", ret);
 
-    /* 4. sweep for stale peers whose per-node journal flag
-     * still reads dirty and replay them -- the catch-all for a crashed
-     * node that owned no ZG and held no lock anyone has since asked
-     * about (the ZG-claim and lock-reclaim paths already replay a stale
-     * node's journal themselves, promptly, at the moment it matters;
-     * this sweep just makes sure nobody is missed entirely). The cheap
-     * flag read gates the expensive mutex+scan, so a quiet cluster pays
-     * one uncached block read per registered peer per tick. */
-    {
-        const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
-        u32 count = raw_sb ? le32_to_cpu(raw_sb->node_table_count) : 0;
-        /* One batch for the registry, then each row judged from it: 64
-         * serial reads per tick, and each registered row read again to
-         * judge it (audit P13). A row the batch shows stale
-         * is judged again from a fresh read before anything acts on it
-         * -- a fence is destructive, and the batch is older by every
-         * row before it (rule 15). */
-        bool batched = !READ_ONCE(cetrafs_hb_rows_serial) && cetrafs_node_prefetch_rows(sb);
-        u32 n;
-
-        if (batched)
-            atomic64_inc(&cetrafs_hb_row_reads); /* the one batch */
-
-        for (n = 0; n < count; n++) {
-            cetrafs_node_entry_t ne;
-            bool stale = false, dirty = false;
-
-            if (n == my_node_id)
-                continue;
-            ret = batched ? cetrafs_node_get_entry_prefetched(sb, n, &ne) : cetrafs_node_get_entry(sb, n, &ne);
-            if (!batched)
-                atomic64_inc(&cetrafs_hb_row_reads);
-            /* A device error means every remaining row will fail the
-             * same way, so stop rather than grinding through all 64 --
-             * each costs a full retry budget against a device that is
-             * simply not there. Measured as the bulk of a ~500-line
-             * log flood in eight seconds when the LUN went away. A
-             * per-row error (a bad checksum on one row) is different
-             * and still just skips that row. */
-            if (ret == -EIO)
-                break;
-            /* Only a NODE can have crashed mid-operation. A row in
-             * CETRAFS_NODE_STATE_REPAIR belongs to an offline tool that
-             * owns no journal slice; treating it as a dead peer would
-             * mean fencing and replaying on behalf of something that
-             * was never writing through the journal at all. */
-            if (ret || cetrafs_le32(ne.state) != CETRAFS_NODE_STATE_REGISTERED)
-                continue;
-            if (batched && (cetrafs_node_is_stale_entry(sb, n, &ne, &stale) || !stale))
-                continue;
-            atomic64_inc(&cetrafs_hb_row_reads);
-            if (cetrafs_node_is_stale(sb, n, &stale) || !stale)
-                continue;
-            if (cetrafs_journal_node_is_dirty(sb, n, &dirty) || !dirty)
-                continue;
-            if (READ_ONCE(cetrafs_hb_replay_sweep_off))
-                continue; /* TEST ONLY: see the parameter */
-
-            /* Revoke its lease BEFORE replaying, exactly as the ZG-steal
-             * and lock-reclaim paths do (zonegroup.c, lock.c). This was
-             * the one replay site that did not, and it is the site where
-             * nothing else has fenced the peer -- it exists precisely
-             * for a node nobody has taken a ZG or a lock from.
-             *
-             * A dirty journal on a node that is merely SLOW rather than
-             * dead means it is mid-operation, still holding that
-             * operation's lock. Replaying blind-writes its recorded
-             * block images over blocks it is still working, and zeroes
-             * the slot headers it is still writing into -- destroying
-             * the write-ahead protection of the very operation in
-             * flight. That is the hazard journal.c's attach path
-             * already names and waits out for our OWN area; here the
-             * fence is what makes the peer stop.
-             *
-             * Only on the dirty path: fencing a stale-but-clean peer
-             * every tick would force a remount on a node that is slow
-             * and doing nothing wrong. We fence when we take its state,
-             * which is what the other callers do too. */
-            if (cetrafs_node_fence_peer(sb, n, "a stale node's dirty journal"))
-                continue; /* not revoked: replaying now is the hazard above; next tick tries again */
-
-            ret = cetrafs_journal_replay_node_scoped(sb, n, /*wait_for_claim=*/false, 0);
-            if (ret && ret != -EEXIST) /* -EEXIST: another replay is at it; next tick */
-                pr_warn("heartbeat: replay of stale node %u's journal failed: %d\n", n, ret);
-        }
-    }
+    /* 4. stale peers with a dirty journal: fence, then replay. */
+    cetrafs_hb_sweep_stale_peers(sb, my_node_id);
     atomic64_inc(&cetrafs_hb_sweeps);
 }
 

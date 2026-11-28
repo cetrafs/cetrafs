@@ -3013,7 +3013,7 @@ node.c:cetrafs_node_nocaw_peer_exists:the walk
 node.c:cetrafs_node_single_mounter_conflict:the walk
 node.c:cetrafs_node_seed_peer_watch:seeds the watch, decides nothing
 node.c:cetrafs_node_frees_snapshot:alive -> frees in flight, the scrub skips its cycle (keep)
-heartbeat.c:cetrafs_heartbeat_maint:alive -> leave its journal alone (keep)
+heartbeat.c:cetrafs_hb_sweep_stale_peers:alive -> leave its journal alone (keep)
 inode.c:cetrafs_write_vfs_inode:alive -> drop our own dirt (keep the record)
 journal.c:cetrafs_journal_claim_replay:alive -> leave the replay to it (keep)
 lock.c:cetrafs_foreign_claim_from_raw:alive -> a live claim (keep)
