@@ -276,6 +276,21 @@ B0="$(python3 "$B0S" "$K"/*.c)"
 [ -z "$B0" ] && pass "block 0: every read of its buffer is a copy under the buffer lock" ||
     fail "block 0: read out of its buffer without cetrafs_bh_copy_stable(): $(echo $B0)"
 
+# The scrub copies a live data bitmap only under the buffer lock: the
+# allocator patches it in place under that lock (audit 2026-11-22 N-170).
+scrub_raw_copies() { # <files...>: file:line of a memcpy out of a buffer's b_data
+    awk '/^[[:space:]]*\*/ || /^[[:space:]]*\/\*/ { next } /memcpy\([^;]*->b_data/ { print FILENAME ":" FNR }' "$@"
+}
+SCP="$(mktemp -d)"
+printf 'static int planted_copy(u8 *dst, struct buffer_head *bh)\n{\n    memcpy(dst, bh->b_data, CETRAFS_BLOCK_SIZE);\n    return 0;\n}\n' >"$SCP/planted.c"
+[ "$(scrub_raw_copies "$SCP/planted.c" | wc -l)" = 1 ] &&
+    pass "scrub bitmap: control -- a planted unlocked copy is found" ||
+    fail "scrub bitmap: control -- the planted copy was not found"
+rm -rf "$SCP"
+SC="$(scrub_raw_copies "$K/scrub.c")"
+[ -z "$SC" ] && pass "scrub bitmap: the scrub copies a bitmap block only under its buffer lock" ||
+    fail "scrub bitmap: an unlocked copy of a buffer in scrub.c: $(echo $SC) -- use cetrafs_bh_copy_stable()"
+
 # An edited extent-tree block leaves its update through
 # cetrafs_tree_edit_end() alone, which stamps its tail for its level and
 # then holds it back: ten open-coded stamp-then-hold pairs, where one

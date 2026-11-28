@@ -649,7 +649,13 @@ static int scrub_read_bitmap_blk(u64 blk, struct buffer_head *bh, u64 off, u64 n
                             c->b->bg_id, (unsigned long long) (c->b->bmap_lba + blk));
         return READ_ONCE(cetrafs_scrub_damaged_aborts) ? -EIO : -EUCLEAN;
     }
-    memcpy(c->buf + blk * CETRAFS_BLOCK_SIZE, bh->b_data, CETRAFS_BLOCK_SIZE);
+    /* Under the buffer lock: the allocator sets and clears bits in this
+     * buffer under it (and alloc_mutex, which the scrub does not hold
+     * here). The free asks again under alloc_mutex -- the group's
+     * allocation count since the evidence, its reservations, its owner
+     * (cetrafs_free_data_extent_unless_reserved()) -- so a torn copy cost
+     * a candidate at most; it is still not a copy to reason from. */
+    cetrafs_bh_copy_stable(bh, c->buf + blk * CETRAFS_BLOCK_SIZE, CETRAFS_BLOCK_SIZE);
     return 0;
 }
 
