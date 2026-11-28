@@ -4868,11 +4868,6 @@ bool cetrafs_free_sb_info(struct super_block *sb)
      * for it (audit 2026-11-15 BM-52). */
     WRITE_ONCE(sbi->proc_closing, true);
     cetrafs_proc_mount_exit(sbi->proc_mount);
-    /* Stop the heartbeat *before* our own final flush work below, not
-     * after: each tick runs claim scans, renewals and reclaims
-     * (heartbeat.c), and cancel_delayed_work_sync() guarantees no further
-     * tick runs once this returns -- so none contends with the flush below
-     * or uses what it tears down. */
     /* Drain background defrag FIRST: its worker uses the journal, CAS
      * claims and this node's registration -- all torn down
      * below. destroy_workqueue() inside flushes queued+running work;
@@ -4891,6 +4886,11 @@ bool cetrafs_free_sb_info(struct super_block *sb)
      * runs' bits stay set on the device (cetrafs_trim_quarantine_add()). */
     cetrafs_trim_quarantine_drop(sb, true);
 
+    /* Stop the heartbeat (after defrag and the scrub, above) *before*
+     * our own final flush work below, not after: each tick runs claim
+     * scans, renewals and reclaims (heartbeat.c), and once
+     * cetrafs_heartbeat_stop() returns no further tick runs -- so none
+     * contends with the flush below or uses what it tears down. */
     /* Unpublish the heartbeat before it is freed: cetrafs_heartbeat_stop()
      * frees it, and sbi->hb must not name the freed object afterwards.
      * The readers (cetrafs_sb_zg_adopt_wait, cetrafs_sb_has_heartbeat)
