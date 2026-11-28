@@ -62,10 +62,12 @@
  *     node's row, had frees in flight, or began some, frees nothing
  *     (cetrafs_frees_quiet(); tests/kernel/scrub_spares_inflight_free.sh).
  *
- * The reference set is built from ALLOCATED inodes only. cetrafs_free_
- * inode() leaves a freed record's extents in place, so a deleted file's
- * stale record still names the blocks its delete leaked; walking only
- * allocated inodes is what makes them visible.
+ * The reference set is built from ALLOCATED inodes only. A freed record
+ * can still name blocks -- cetrafs_free_inode() leaves its extents in
+ * place; the evict and orphan frees empty the tree first
+ * (cetrafs_inode_forget_tree()) -- so a deleted file's stale record may
+ * name the blocks its delete leaked; walking only allocated inodes is
+ * what makes them visible.
  *
  * THE DECIDING PASS READS FRESH. Staleness here means FEWER references,
  * never more: a stale inode-bitmap block that still reads "free" for an
