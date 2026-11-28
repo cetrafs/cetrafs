@@ -2632,8 +2632,11 @@ cetrafs_test_param(alloc_pause_before_lock_ms, cetrafs_alloc_pause_before_lock_m
 MODULE_PARM_DESC(alloc_pause_before_lock_ms, "TEST ONLY: one-shot pause between an allocation's ownership check and alloc_mutex");
 
 /*
- * Called with alloc_mutex held, before any bit is set: has this Block
- * Group left owned_bgs since the caller chose it?
+ * Has this Block Group left owned_bgs since the caller chose it? One
+ * lockless bit test. The allocators ask it with alloc_mutex held,
+ * before any bit is set -- that is the answer that counts.
+ * cetrafs_alloc_check_owned() also asks it before the mutex, only to
+ * turn a release it can already see into -EAGAIN rather than -EPERM.
  *
  * The choice (cetrafs_alloc_pick_bg() and friends) and the ownership
  * check above both run BEFORE alloc_mutex, so they are a verdict, not a

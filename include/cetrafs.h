@@ -177,7 +177,7 @@
  *
  * Which records this applies to, and why the others don't need it:
  *  - inode record (1024 B on disk, a 652 B struct) and Node Registry row
- *    (128 B): already alone
+ *    (144 B): already alone
  *    at offset 0 of their own block since v0x0007, with a zero-filled
  *    remainder, so their first sector is already a deterministic,
  *    self-checksummed CAS unit. No layout change was needed.
@@ -1793,7 +1793,8 @@ typedef struct {
      * NO TRAILING PAD -- deliberately. The FILE sector's on-disk tail
      * (everything past fd_checksum, out to 1024) is dead space that is
      * always written as ZERO, so carrying it in the struct bought
-     * nothing and cost 380 bytes on every stack frame holding a record.
+     * nothing and cost 372 bytes (1024 - sizeof, 652) on every stack
+     * frame holding a record.
      *
      * That was not cosmetic: v0x0005 grew this struct from 204 to 1024
      * bytes, which put 49 functions over the kernel's 1 KiB

@@ -1816,8 +1816,10 @@ u32 cetrafs_inode_take_reserved_run(struct inode *inode, u64 at_lba, u32 max);
 void cetrafs_inode_set_reservation(struct inode *inode, u64 next, u32 count, u32 bg);
 u32 cetrafs_inode_next_run_len(struct inode *inode, u32 base, u32 max);
 int cetrafs_lock_foreign_reader_exists(struct super_block *sb, u64 ino, u32 my_node_id, bool *out_exists);
-/* Both of the above from ONE forced-fresh read, for the three sites
- * that ask both before destroying a file. */
+/* Both of the above from ONE forced-fresh read, for the callers that ask
+ * both before destroying a file or its blocks: evict, the orphan
+ * scrub's dead-record check and the claim sweep in lock.c, and a
+ * truncate/punch/fallocate rebuild's peer check in file.c. */
 int cetrafs_lock_foreign_user_exists(struct super_block *sb,
                                      u64 ino,
                                      u32 my_node_id,

@@ -127,8 +127,9 @@ static bool cetrafs_lba_ranges_hit(const struct cetrafs_lba_range *r, u32 n, u64
  * earlier. Their readers hold no reference and many sleep while they
  * hold the pointer (a loop over block_group_count reading descriptors),
  * so there is no grace period to wait for -- RCU would need them not to
- * sleep, and a reference count would need every one of ~80 callers to
- * pair a get with a put. A layout without its chunks is a few hundred
+ * sleep, and a reference count would need every reader -- every user
+ * of the accessors built on cetrafs_sb_layout_of() -- to pair a get
+ * with a put. A layout without its chunks is a few hundred
  * bytes plus one pointer per chunk, and only a grow makes one.
  *
  * The per-Block-Group state lives in fixed-size CHUNKS that are never
@@ -2772,7 +2773,8 @@ MODULE_PARM_DESC(sb_first_read_cached, "TEST ONLY: the mount reads block 0 throu
  * that keeps the current layout and returns the error -- this node then
  * goes on refusing what lies past its end, which is the safe direction.
  *
- * Called by cetrafs_sb_layout_refresh() with layout_mutex held.
+ * Called with layout_mutex held, by cetrafs_sb_layout_refresh() and by
+ * cetrafs_sb_layout_grow() before it builds on the current layout.
  * Returns 1 when a new layout was published, 0 when there was nothing
  * to do, negative on error.
  */
