@@ -523,17 +523,17 @@ struct cetrafs_zg_delta_ctx {
 
 static int cetrafs_zg_delta_mutate(void *image, unsigned int len, void *priv)
 {
+    struct cetrafs_zg_delta_ctx *ctx = priv;
+    cetrafs_zone_group_t *zg = (cetrafs_zone_group_t *) image; /* hot fields only */
+    s64 cur, want;
+
+    (void) len;
     if (!cetrafs_zg_image_ok(image)) {
         pr_warn_ratelimited("ZG CAS: the record on the device fails its checksum -- refusing to stamp a fresh one\n");
         return -EUCLEAN;
     }
-
-    struct cetrafs_zg_delta_ctx *ctx = priv;
-    cetrafs_zone_group_t *zg = (cetrafs_zone_group_t *) image; /* hot fields only */
-    s64 cur = (s64) le64_to_cpu(zg->free_data_blocks);
-    s64 want = cur + ctx->delta;
-
-    (void) len;
+    cur = (s64) le64_to_cpu(zg->free_data_blocks);
+    want = cur + ctx->delta;
 
     ctx->refused = false;
     if (!ctx->delta)
