@@ -1856,6 +1856,16 @@ static void fsck_scan_pending_journals(int fd, const cetrafs_superblock_t *sb)
     }
 }
 
+/* Is a pending-free entry in Zone Group z's queue, stamped 'stamp', for a
+ * Block Group whose descriptor says owner 'owner' at 'free_gen', a late
+ * copy the drain drops? The kernel's own test
+ * (cetrafs_apply_pending_free()): the group left z -- released (it had no
+ * bit set) or claimed again (the claim raised free_gen past the stamp). */
+static int fsck_pf_late_copy(uint32_t owner, uint32_t z, uint64_t stamp, uint64_t free_gen)
+{
+    return owner != z && (owner == CETRAFS_BG_OWNER_FREE || stamp != free_gen);
+}
+
 /* Does the device take discards (UNMAP)? From the block layer's queue
  * limits: 1 yes, 0 no, -1 cannot tell -- the limit unreadable or
  * unparsable, or a plain file, which a mount reaches only through a
@@ -5577,16 +5587,38 @@ int main(int argc, char **argv)
                             FSCK_PF_DROP();
                             continue;
                         }
-                        if (bg_owner_expected[fbg] == CETRAFS_BG_OWNER_FREE) {
+                        /* Another Zone Group's group, or nobody's, with a
+                         * stamp from before it left: a late copy, which the
+                         * drain drops as one (cetrafs_apply_pending_free():
+                         * released, the group had no bit set; claimed
+                         * again, the claim raised free_gen past the stamp).
+                         * Benign, so a WARN, not damage (audit 2026-11-22
+                         * N-204); -r drops it the drain's way, which frees
+                         * nothing. Only a copy carrying the current
+                         * owner's own tenure stays an ERR below. */
+                        if (fsck_pf_late_copy(bg_owner_expected[fbg], z, cetrafs_le64(pe.free_gen),
+                                              bg_free_gen[fbg])) {
+                            fprintf(stderr,
+                                    "WARN: ZG%u pending-free entry %u names blocks in BG%" PRId64
+                                    ", now %s (stamp %" PRIu64 ", group at %" PRIu64
+                                    "): a late copy from before it left, which the drain drops\n",
+                                    z, e, fbg,
+                                    bg_owner_expected[fbg] == CETRAFS_BG_OWNER_FREE ? "unowned"
+                                                                                    : "another Zone Group's",
+                                    (uint64_t) cetrafs_le64(pe.free_gen), bg_free_gen[fbg]);
+                            /* class 45: keep -- dropping a late copy frees nothing, as the drain's drop */
+                            if (repair_mode && !repair_blocked) {
+                                memset(qblk + e * sizeof(pe), 0, sizeof(pe));
+                                q_dirty = 1;
+                                repairs_made++;
+                                printf("  dropped it\n");
+                            }
+                            continue;
+                        }
+                        if (bg_owner_expected[fbg] != z) {
                             fprintf(stderr,
                                     "ERR: ZG%u pending-free entry %u names blocks in BG%" PRId64
-                                    ", which is owned by nobody\n",
-                                    z, e, fbg);
-                            FSCK_PF_DROP();
-                        } else if (bg_owner_expected[fbg] != z) {
-                            fprintf(stderr,
-                                    "ERR: ZG%u pending-free entry %u names blocks in BG%" PRId64
-                                    ", which belongs to ZG%u\n",
+                                    ", which belongs to ZG%u, under its current stamp\n",
                                     z, e, fbg, bg_owner_expected[fbg]);
                             FSCK_PF_DROP();
                         }
@@ -6204,6 +6236,13 @@ int main(int argc, char **argv)
                                 }
                                 continue;
                             }
+                            /* A late copy of a group that left this Zone
+                             * Group: WARNed by the queue pass, dropped by
+                             * the drain, so not a free to come either
+                             * (N-204); -r dropped it there. */
+                            if (sbg >= 0 && fsck_pf_late_copy(bg_owner_expected[sbg], z,
+                                                              cetrafs_le64(pe.free_gen), bg_free_gen[sbg]))
+                                continue;
                         }
                         /* One group lookup per entry, not per block (a
                          * count is up to 2^32): an entry that leaves
