@@ -1341,7 +1341,8 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
     struct cetrafs_journal *j = cetrafs_sb_get_journal(sb);
 
     /* The device's word too, not only the clock's (F-8): one small read
-     * beside the three cache flushes this write costs. */
+     * beside the two cache flushes this write costs (before and after
+     * the target). */
     if (cetrafs_sb_fence_witnessed_f8(sb)) {
         /* Self-fenced: no metadata may be written at all. Abort rather
          * than end the update -- publishing a change this node is no

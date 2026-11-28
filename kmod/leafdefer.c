@@ -620,7 +620,8 @@ u64 cetrafs_deferred_stale_set_count(void)
  * rule 9). Read from the device itself, not the cache, which holds
  * our image. A peer's write in flight reads as a change too: either way
  * the set is no longer the file's. One 4 KiB read per held-back block
- * per boundary, beside the batch's three cache flushes.
+ * per boundary, beside the batch's two cache flushes (three when it
+ * spends its entries at once: cetrafs_journal_batch_chunk()).
  * 0: unchanged. -ESTALE: block *bad changed. Other: the read failed.
  */
 static int cetrafs_deferred_set_current(struct buffer_head **bhs, const u32 *crcs, unsigned int n, unsigned int *bad)
