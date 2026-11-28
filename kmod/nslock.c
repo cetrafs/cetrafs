@@ -895,11 +895,12 @@ void cetrafs_nslock_release(struct inode *inode)
 
     /*
      * Retry the delta-CAS until it COMMITS. The lock is ours, so the
-     * only reasons the swap does not land are transient -- a concurrent
-     * writeback rewriting size/mtime on this same record (a miscompare)
-     * or a device hiccup -- and re-reading fresh and re-applying the
-     * DELTA to whatever the device now holds converges on the right
-     * value.
+     * only reasons the swap does not land are transient -- another
+     * field of the namespace sector changed meanwhile (a read-presence
+     * or open bit, the file lock: a miscompare; size and mtime live in
+     * the file sector and cannot cause one) or a device hiccup -- and
+     * re-reading fresh and re-applying the DELTA to whatever the device
+     * now holds converges on the right value.
      *
      * There is deliberately NO blind-absolute-write fallback. The old
      * one wrote the staged record whole on CAS failure, which was two
