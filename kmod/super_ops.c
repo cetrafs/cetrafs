@@ -51,10 +51,10 @@ static void cetrafs_put_super(struct super_block *sb)
     bool stopped = cetrafs_sb_is_fenced(sb);
 
     fs_debug(info, "cetrafs_put_super");
-    /* cetrafs_free_sb_info() stops the heartbeat tick synchronously
-     * before freeing anything -- deliberately done
-     * *before* sync/invalidate below, so no tick can race with tearing
-     * down the backing device. */
+    /* cetrafs_free_sb_info() stops defrag, the scrub and the heartbeat
+     * tick synchronously before its final flush and the teardown of what
+     * they use -- and all of it runs *before* sync/invalidate below, so
+     * no tick can race with tearing down the backing device. */
     /* ...or stopped during it: a lease that ran out in its flushes
      * leaves dirt the sync below would write (B-30). */
     if (cetrafs_free_sb_info(sb) && !READ_ONCE(cetrafs_sync_regate_off))
@@ -134,10 +134,15 @@ static int cetrafs_write_inode(struct inode *inode, struct writeback_control *wb
  * This was a stub whose comment -- "nothing persistent yet" -- stopped
  * being true a long time ago. Free-space accounting is ACCRUED in
  * memory (alloc.c's per-BG dirty set, zonegroup.c's per-ZG delta) and
- * applied at four durability boundaries: a file-lock close, a namespace
- * lock release, evict_inode, and unmount. A file that is simply held
- * open and written hits none of them, so its allocations sat in memory
- * with nothing an administrator could do to force them out.
+ * applied by cetrafs_flush_dirty_free_counts(): at the durability
+ * boundaries (a file-lock close, a namespace lock release, evict_inode,
+ * unmount), by a Block Group or Zone Group release, by a pending-free
+ * drain that applied something, and by the heartbeat's surplus pass on
+ * a tick where this node owns more than one Zone Group and no group
+ * release was deferred (cetrafs_zg_release_surplus()). A file that is
+ * simply held open and written on a node owning one Zone Group hits
+ * none of them, so its allocations sat in memory with nothing an
+ * administrator could do to force them out.
  *
  * Unmount was unaffected (generic_shutdown_super() syncs and then calls
  * ->put_super, which flushes). What was affected is sync(2)/syncfs(2):
@@ -277,23 +282,16 @@ static int cetrafs_sync_fs(struct super_block *sb, int wait)
 }
 
 /*
- * Real statfs: reports actual totals/free counts instead of the previous
- * all-zero stub. free_blocks comes from each BG descriptor's cached
- * free_data_blocks (one block read per BG, not a bitmap scan);
- * free_inodes from the in-memory cache in cetrafs_sb_info -- both kept in
- * sync by alloc.c on every alloc/free.
+ * statfs: free_blocks from the Zone Group aggregates plus this node's
+ * accrued delta (below) -- no longer a sweep of every Block Group
+ * descriptor; free_inodes from the in-memory cache in cetrafs_sb_info.
  *
- * Found via real two-node testing: a BG's cached descriptor
- * is only ever kept in sync by the *owning* node's own writes
- * (cetrafs_bg_adjust_free_blocks()) -- a node reading another node's BG
- * here has no such guarantee, so its statfs() kept reporting the exact
- * same free-block count forever, never reflecting a peer's writes at
- * all. Forcing each BG descriptor block fresh before reading it fixes
- * cross-node visibility; the per-BG cost here is acceptable (statfs is
- * nowhere near as hot as zonegroup.c's per-block cetrafs_alloc_pick_bg(),
- * which deliberately keeps trusting its own cached ownership instead --
- * see that function's own comment for why forcing freshness there was
- * the actual "extremely slow" bug).
+ * Found via real two-node testing: a cached record is only ever kept in
+ * sync by this node's own writes, so a node reading a peer's kept
+ * reporting the same free count forever, never reflecting the peer's
+ * writes. The records are read from a batch made at most once a second
+ * (cetrafs_sb_statfs_fill_begin()), not from a cache nothing
+ * invalidates.
  */
 static int cetrafs_statfs(struct dentry *dentry, struct kstatfs *stat)
 {
@@ -562,12 +560,13 @@ static int cetrafs_evict_reread_claimed(struct inode *inode, cetrafs_inode_t *ra
  * final deletion before -- only xattr.c's "last xattr removed" path did
  * -- so deleting a file with user.* xattrs leaked its block.
  *
- * NOT a full fix for unlink-while-open in a CLUSTER: it defers only
- * until this node's last local reference. A read-only open takes no
- * cross-node lock, so a peer can unlink a file this node has open for
- * read and free the blocks under it. Solving that needs silly-rename or
- * cross-node open counting; neither exists here, and it is documented
- * as a limitation rather than left looking more fixed than it is.
+ * In a CLUSTER the deferral alone covers only this node's last local
+ * reference. A peer's opens are asked about below, forced-fresh, at the
+ * moment of the free: a peer's read presence (read_open_nodes) or file
+ * lock refuses it (cetrafs_lock_foreign_user_exists()), and the number
+ * and blocks stay allocated for the orphan scrub. What that does not
+ * see is a user that leaves no mark -- under nofilelock a path-based
+ * truncate or setxattr holds no open file (audit F-42).
  */
 static void cetrafs_evict_inode(struct inode *inode)
 {
@@ -739,8 +738,9 @@ static void cetrafs_evict_inode(struct inode *inode)
         /*
          * If the raw read failed, free NEITHER. Freeing the inode number
          * while this file's data blocks were never freed is a permanent,
-         * untraceable leak: cetrafs_free_inode() clears only the bitmap
-         * bit and leaves the stale table record naming those extents, so
+         * untraceable leak: cetrafs_free_inode() clears the bitmap bit
+         * (and the record's nlink) and leaves the stale table record
+         * naming those extents, so
          * the only evidence of which blocks leaked disappears the moment
          * some later file reuses the number. That showed up on live
          * hardware as an empty root directory beside a 128 MiB run of
@@ -752,7 +752,7 @@ static void cetrafs_evict_inode(struct inode *inode)
          */
         if (!ret) {
             /*
-             * The NUMBER first, and only its winner frees the BLOCKS.
+             * Only the winner of the free's claim frees the BLOCKS.
              *
              * Two nodes can evict the same dead inode concurrently --
              * both cached it, both saw nlink reach 0, both pass every
@@ -762,19 +762,17 @@ static void cetrafs_evict_inode(struct inode *inode)
              * the bit and may reallocate it, and the second entry then
              * frees a LIVE file's block.
              *
-             * cetrafs_free_inode()'s bitmap CAS is the arbiter: exactly
-             * one caller sees "freed by me" (0) and everyone else
-             * "already free" (1). That includes the scrub's orphan
-             * reclaim, which frees only numbers.
+             * The claim on the dead record is the arbiter
+             * (cetrafs_free_inode_begin()): exactly one caller gets 0
+             * and owns the free; a second evict, the scrub's orphan
+             * reclaim and a create refuse a claimed record. The number
+             * stays allocated until the blocks are freed, and goes last
+             * (cetrafs_free_inode_finish()).
              *
-             * "Exactly one" depends on the CAS layer NOT flattening a
-             * mutate's "already clear" into plain success -- do that and
-             * every evict is told it won (see
-             * cetrafs_bmap_cas_ctx.cleared).
-             *
-             * A crash between the number-free and the block frees leaves
-             * blocks set and referenced by no allocated record: the leak
-             * the scrub reclaims, which is the safe direction (rule 8).
+             * A crash with the claim held leaves an allocated, dead,
+             * claimed record: the orphan scrub frees the number only,
+             * and the block scrub reclaims what was still set -- a leak,
+             * the safe direction (rule 8).
              */
             /*
              * Guarded, not plain. The generation and nlink checks above
@@ -797,13 +795,12 @@ static void cetrafs_evict_inode(struct inode *inode)
             struct cetrafs_inode_extents ex;
 
             /*
-             * Fetch the extent list BEFORE the arbitration, because the
-             * arbitration is what hands the number back.
+             * Fetch the extent list BEFORE the claim, so a tree that
+             * cannot be read stops the free before anything is claimed.
              *
-             * The order is forced: the bitmap CAS decides which of two
-             * evicts (or the scrub) owns this inode, so it has to come
-             * first. What must not happen is reaching it without
-             * knowing the blocks can still be found -- a tree that
+             * The claim decides which of two evicts (or the scrub) owns
+             * this inode. What must not happen is the number going back
+             * without knowing the blocks can still be found -- a tree that
              * cannot be read at that point leaves them allocated while
              * the number is already reusable, and the next file to take
              * it overwrites the only record naming them. This file's
