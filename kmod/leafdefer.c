@@ -144,6 +144,10 @@ int cetrafs_bh_defer_update(struct inode *inode, struct buffer_head *bh, u32 pre
 
     if (!xa)
         return -EINVAL;
+    /* Not the device's image: declined, so the journal write refuses it
+     * and stops the mount (cetrafs_bh_refuse_unread()). */
+    if (buffer_cetra_unread(bh))
+        return -EIO;
     if (READ_ONCE(cetrafs_leaf_defer_off) && !buffer_cetra_deferred(bh))
         return -EAGAIN; /* test-only; see the parameter */
     if (buffer_cetra_deferred(bh)) {

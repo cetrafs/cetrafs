@@ -1341,6 +1341,10 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
 {
     struct cetrafs_journal *j = cetrafs_sb_get_journal(sb);
 
+    /* An image that could not be read from the device is neither
+     * journaled nor written (cetrafs_bh_refuse_unread()). */
+    if (cetrafs_bh_refuse_unread(sb, bh))
+        return -EIO;
     /* The device's word too, not only the clock's (F-8): one small read
      * beside the two cache flushes this write costs (before and after
      * the target). */

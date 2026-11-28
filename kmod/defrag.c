@@ -1341,7 +1341,7 @@ int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_s
                     ret = -ECANCELED;
                     break;
                 }
-                dbh = sb_getblk(sb, cetrafs_defrag_dst_of(&dst, moved + copy_off[i]));
+                dbh = cetrafs_getblk_overwrite(sb, cetrafs_defrag_dst_of(&dst, moved + copy_off[i]));
                 copy_dst[i] = dbh;
                 if (!dbh) {
                     ret = -EIO;
@@ -1352,7 +1352,6 @@ int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_s
                  * reader could take the lock on a clean, uptodate buffer
                  * and re-read the destination's OLD content over the
                  * copy we just made. */
-                cetrafs_bh_begin_update(dbh);
                 memcpy(dbh->b_data, copy_src[i]->b_data, CETRAFS_BLOCK_SIZE);
                 cetrafs_bh_end_update(sb, dbh);
                 cetrafs_write_pending_buffer(sb, dbh, REQ_SYNC);

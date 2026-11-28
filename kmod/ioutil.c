@@ -368,9 +368,95 @@ fail:
  * caller, which would dirty it before its entry commits and let
  * writeback flush the target ahead of the journal.
  */
+/* TEST ONLY: the next update of block begin_update_torn_lba finds it as
+ * a concurrent forced-fresh read whose I/O failed leaves it -- uptodate
+ * cleared, the bytes overwritten -- and begin_update_reread_fail makes
+ * the update's own re-read fail too; begin_update_trust_cleared is the
+ * old begin, which re-read nothing (tests/kernel/update_after_failed_read.sh). */
+static unsigned long long cetrafs_begin_update_torn_lba;
+cetrafs_test_param(begin_update_torn_lba, cetrafs_begin_update_torn_lba, ullong, 0644);
+MODULE_PARM_DESC(begin_update_torn_lba, "TEST ONLY: the next update of this block finds it as a failed re-read left it");
+static bool cetrafs_begin_update_reread_fail;
+cetrafs_test_param(begin_update_reread_fail, cetrafs_begin_update_reread_fail, bool, 0644);
+MODULE_PARM_DESC(begin_update_reread_fail, "TEST ONLY: the next update's re-read of a cleared buffer fails");
+static bool cetrafs_begin_update_trust_cleared;
+cetrafs_test_param(begin_update_trust_cleared, cetrafs_begin_update_trust_cleared, bool, 0644);
+MODULE_PARM_DESC(begin_update_trust_cleared, "TEST ONLY: an update of a cleared buffer modifies it as it stands");
+
+static atomic64_t cetrafs_update_rereads = ATOMIC64_INIT(0);
+
+u64 cetrafs_update_reread_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_update_rereads);
+}
+
+/* Read the block into the buffer's own memory, the caller holding the
+ * buffer lock: bh_read() would take the lock and wait for ourselves. */
+static int cetrafs_bh_reread_locked(struct buffer_head *bh)
+{
+    struct bio *bio = bio_alloc(bh->b_bdev, 1, REQ_OP_READ | REQ_SYNC | REQ_META, GFP_NOIO);
+    int ret;
+
+    bio->bi_iter.bi_sector = bh->b_blocknr * (bh->b_size >> 9);
+    bio_add_folio_nofail(bio, bh->b_folio, bh->b_size, offset_in_folio(bh->b_folio, bh->b_data));
+    ret = submit_bio_wait(bio);
+    bio_put(bio);
+    return ret;
+}
+
+/*
+ * An update of part of a block: the bytes it does not touch are
+ * published as they stand, so they must be the block's. A buffer this
+ * caller read and has held since can still have lost its uptodate bit:
+ * a forced-fresh reader clears it and re-reads into the same memory,
+ * and when that read fails the bytes are whatever the failed I/O left
+ * (audit 2026-11-22 N-137). So a cleared buffer is read again here,
+ * under the lock, before anything is modified; a re-read that fails
+ * marks it, and every publish refuses it (cetrafs_bh_refuse_unread()).
+ * A complete overwrite never needs the bytes and takes
+ * cetrafs_bh_begin_update_was_uptodate() instead.
+ */
 void cetrafs_bh_begin_update(struct buffer_head *bh)
 {
-    (void) cetrafs_bh_begin_update_was_uptodate(bh);
+    bool was;
+
+    lock_buffer(bh);
+    if (unlikely(READ_ONCE(cetrafs_begin_update_torn_lba)) && bh->b_blocknr == cetrafs_begin_update_torn_lba &&
+        !cetrafs_bh_pending(bh) && xchg(&cetrafs_begin_update_torn_lba, 0)) {
+        memset(bh->b_data, 0xa5, bh->b_size); /* TEST ONLY, one-shot */
+        clear_buffer_uptodate(bh);
+    }
+    was = buffer_uptodate(bh);
+    clear_buffer_cetra_unread(bh);
+    if (!was && !cetrafs_bh_pending(bh) && !READ_ONCE(cetrafs_begin_update_trust_cleared)) {
+        atomic64_inc(&cetrafs_update_rereads);
+        if (xchg(&cetrafs_begin_update_reread_fail, false) || cetrafs_bh_reread_locked(bh)) {
+            pr_err_ratelimited("block %llu: cleared under an update and could not be read again -- it will "
+                               "not be published\n",
+                               (unsigned long long) bh->b_blocknr);
+            set_buffer_cetra_unread(bh);
+        }
+    }
+    set_buffer_uptodate(bh);
+}
+
+/*
+ * Every publish of an update asks this first: a buffer whose image could
+ * not be re-read (BH_CetraUnread) is released unpublished and the mount
+ * stops -- the state a crash before the write leaves: the device keeps
+ * its image and this node writes no more (docs/internal/ERRORS.md).
+ * True when it refused; the buffer is then unlocked.
+ */
+bool cetrafs_bh_refuse_unread(struct super_block *sb, struct buffer_head *bh)
+{
+    if (likely(!buffer_cetra_unread(bh)))
+        return false;
+    clear_buffer_uptodate(bh); /* not the device's: no cached read may hand it out */
+    unlock_buffer(bh);
+    if (sb)
+        cetrafs_sb_fatal(sb, "block %llu: an update's image could not be read from the device -- not published",
+                         (unsigned long long) bh->b_blocknr);
+    return true;
 }
 
 /*
@@ -388,11 +474,9 @@ void cetrafs_bh_begin_update(struct buffer_head *bh)
  *    into it -- so the bit must be set again before any modification;
  *  - a complete overwrite (cetrafs_getblk_overwrite(), the whole-record
  *    write), which never reads what it is about to destroy.
- * What it is NOT honest for is a buffer whose re-read failed: its bytes
- * are whatever the failed I/O left, and a partial update would publish
- * them as the bytes it did not touch. Nothing here detects that case; a
- * caller holding a buffer across another thread's forced-fresh read is
- * relying on that read having succeeded (N-137, open).
+ * A partial update takes cetrafs_bh_begin_update(), which re-reads a
+ * buffer it finds cleared rather than trust bytes a failed read may have
+ * left (N-137).
  */
 bool cetrafs_bh_begin_update_was_uptodate(struct buffer_head *bh)
 {
@@ -400,6 +484,7 @@ bool cetrafs_bh_begin_update_was_uptodate(struct buffer_head *bh)
 
     lock_buffer(bh);
     was = buffer_uptodate(bh);
+    clear_buffer_cetra_unread(bh); /* a complete overwrite replaces whatever the bytes were */
     set_buffer_uptodate(bh);
     return was;
 }
@@ -476,6 +561,8 @@ void cetrafs_bh_read_unlock(struct buffer_head *bh)
  * no sb_info (no mount, no lease; it WARNs). */
 void cetrafs_bh_end_update_dirty(struct buffer_head *bh)
 {
+    if (cetrafs_bh_refuse_unread(NULL, bh))
+        return;
     cetrafs_blk_tail_settle(bh); /* dirty means writeback may write it: never with a stale tail */
     mark_buffer_dirty(bh);
     unlock_buffer(bh);
@@ -503,6 +590,8 @@ MODULE_PARM_DESC(meta_writeback, "TEST ONLY: in-place metadata updates are left 
  */
 void cetrafs_bh_end_update(struct super_block *sb, struct buffer_head *bh)
 {
+    if (cetrafs_bh_refuse_unread(sb, bh))
+        return;
     if (READ_ONCE(cetrafs_meta_writeback)) {
         cetrafs_bh_end_update_dirty(bh); /* test-only; see the parameter */
         return;
@@ -565,6 +654,8 @@ void cetrafs_bh_end_update_held(struct super_block *sb, struct buffer_head *bh, 
     struct xarray *xa = cetrafs_sb_held(sb);
     void *old;
 
+    if (cetrafs_bh_refuse_unread(sb, bh))
+        return;
     if (!changed) {
         unlock_buffer(bh);
         return;
@@ -2110,6 +2201,10 @@ static int __cetrafs_sync_buffers_keep(struct super_block *sb, struct buffer_hea
  */
 void cetrafs_bh_end_update_deferred(struct buffer_head *bh)
 {
+    /* cetrafs_bh_defer_update() declines an unread buffer before it
+     * lists it; this is the backstop. */
+    if (cetrafs_bh_refuse_unread(NULL, bh))
+        return;
     if (!buffer_cetra_deferred(bh)) {
         get_bh(bh); /* the pin, dropped when the block is unlisted */
         set_buffer_cetra_deferred(bh);
@@ -2400,7 +2495,8 @@ struct buffer_head *cetrafs_getblk_overwrite(struct super_block *sb, sector_t bl
     if (!bh)
         return NULL;
 
-    cetrafs_bh_begin_update(bh);
+    /* Never read, and about to be overwritten whole: nothing to re-read. */
+    (void) cetrafs_bh_begin_update_was_uptodate(bh);
     return bh;
 }
 

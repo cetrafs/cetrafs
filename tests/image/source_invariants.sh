@@ -1490,7 +1490,6 @@ rm -rf "$C54G"
 # listed. Negative control: a planted unlocked reader.
 log "checking every unlocked reader of a cached tree or xattr block names why no in-place edit can tear it (class 27)"
 C27_ALLOW="
-file.c:cetrafs_write_new_node a-new-block,-unreachable-until-published
 file.c:cetrafs_tree_convert_inner the-editor,-under-invalidate_lock-exclusive
 file.c:cetrafs_tree_append_inner the-editor,-under-invalidate_lock-exclusive
 file.c:cetrafs_tpath_cover the-editor,-the-append's-path,-under-invalidate_lock-exclusive
@@ -1502,7 +1501,6 @@ file.c:cetrafs_tree_insert_any_leaf the-editor,-under-invalidate_lock-exclusive-
 file.c:cetrafs_idx_insert_keep_last the-editor,-reads-only-after-cetrafs_bh_begin_update_crc-takes-the-buffer-lock
 file.c:cetrafs_tree_block_identity via-cetrafs_tree_identity
 file.c:cetrafs_patch_open the-editor,-under-invalidate_lock-exclusive-(asserted-in-cetrafs_tree_patch,-its-only-entry);-what-it-writes-new-blocks
-xattr.c:cetrafs_xattr_write_new its-own-new-block,-named-by-nothing
 xattr.c:cetrafs_xattr_set_locked the-in-place-edit,-only-after-cetrafs_bh_begin_update_crc-takes-the-buffer-lock
 leafdefer.c:cetrafs_deferred_settle_locked its-caller-holds-lock_buffer
 "
@@ -1518,7 +1516,7 @@ c27_scan() { # <dir>: prints file:function for every unlocked b_data user
             /^[a-z].*\(/ && !/;$/ { out(); fn = $0; sub(/\(.*/, "", fn); sub(/.* \**/, "", fn); bd = 0; lk = 0 }
             /^[[:space:]]*(\*|\/\*)/ { next }
             /b_data/ { bd = 1 }
-            /lock_buffer\(|cetrafs_bh_read_lock\(|cetrafs_bh_begin_update\(|cetrafs_bh_snapshot\(/ { lk = 1 }
+            /lock_buffer\(|cetrafs_bh_read_lock\(|cetrafs_bh_begin_update\(|cetrafs_getblk_overwrite\(|cetrafs_bh_snapshot\(/ { lk = 1 }
             END { out() }' "$f"
     done | sort -u
 }

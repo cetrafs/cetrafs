@@ -2274,7 +2274,7 @@ static __always_inline int cetrafs_bmap_walk(struct super_block *sb, u64 bmap_lb
     }
     return 0;
 }
-enum { BH_CetraDeferred = BH_PrivateStart, BH_CetraTailStale, BH_CetraHeld, BH_CetraBmap };
+enum { BH_CetraDeferred = BH_PrivateStart, BH_CetraTailStale, BH_CetraHeld, BH_CetraBmap, BH_CetraUnread };
 BUFFER_FNS(CetraDeferred, cetra_deferred)
 /* ioutil.c: an allocation-bitmap block modified in cache and HELD from
  * the device until cetrafs writes it at one of its own gated points
@@ -2288,6 +2288,15 @@ TAS_BUFFER_FNS(CetraHeld, cetra_held)
  * owns -- the one held block whose refused write may wait for a retry
  * (cetrafs_keep_refusal_survivable(), A-4). Set by every update. */
 BUFFER_FNS(CetraBmap, cetra_bmap)
+/* ioutil.c: an update began on a buffer whose image is not the device's
+ * -- a forced-fresh read cleared it and its re-read failed, so b_data
+ * holds whatever the failed I/O left -- and the update's own re-read
+ * failed too. Every publish refuses it (cetrafs_bh_refuse_unread()): the
+ * restamped bytes would be a valid checksum over an image nobody wrote
+ * (audit 2026-11-22 N-137). */
+BUFFER_FNS(CetraUnread, cetra_unread)
+bool cetrafs_bh_refuse_unread(struct super_block *sb, struct buffer_head *bh);
+u64 cetrafs_update_reread_count(void);
 u64 cetrafs_bmap_refusal_count(void);
 u64 cetrafs_held_refusal_count(void);
 u64 cetrafs_space_wait_count(void);
