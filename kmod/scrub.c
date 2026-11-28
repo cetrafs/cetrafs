@@ -177,6 +177,19 @@ cetrafs_test_param(scrub_ignore_shadow, cetrafs_scrub_ignore_shadow, bool, 0644)
 MODULE_PARM_DESC(scrub_ignore_shadow,
                  "TEST ONLY: build the scrub reference set from the on-disk records only (frees live blocks)");
 
+/* TEST ONLY: the shadow is laid over whatever record holds the number,
+ * of any identity, as before audit 2026-11-22 N-146 -- the control of
+ * tests/kernel/scrub_shadow_identity.sh. */
+static bool cetrafs_scrub_shadow_any_identity;
+cetrafs_test_param(scrub_shadow_any_identity, cetrafs_scrub_shadow_any_identity, bool, 0644);
+MODULE_PARM_DESC(scrub_shadow_any_identity, "TEST ONLY: the scrub overlays an in-core shadow onto a record of another generation");
+static atomic64_t cetrafs_scrub_shadow_foreign = ATOMIC64_INIT(0);
+
+u64 cetrafs_scrub_shadow_foreign_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_scrub_shadow_foreign);
+}
+
 /* TEST ONLY: act on the verdict even though the Block Group has been
  * allocated from since the evidence was gathered -- the negative control
  * for cetrafs_bg_chunk.bg_alloc_seq. With it, a concurrent workload gets
@@ -546,6 +559,23 @@ static int scrub_build_refset(struct cetrafs_scrub *s, struct scrub_ctx *ctx, bo
         }
         if (!ret)
             ret = cetrafs_raw_inode_for_each_owned_block(sb, &raw, scrub_mark_ref, ctx, fresh);
+        /*
+         * The in-core object is the number's, not necessarily the
+         * record's: the shadow belongs to the generation the object was
+         * read as. Laid over a record of another generation it replaces
+         * that file's extents with the old one's, and the blocks the
+         * record names look unreferenced -- the verdict that frees
+         * (rule 6). Both are marked, then: the record's blocks are live,
+         * the shadow's at worst leaked (audit 2026-11-22 N-146).
+         */
+        if (!ret && vfs_inode && cetrafs_inode_get_generation(vfs_inode) &&
+            cetrafs_le64(raw.generation) != cetrafs_inode_get_generation(vfs_inode) &&
+            !READ_ONCE(cetrafs_scrub_shadow_any_identity)) {
+            atomic64_inc(&cetrafs_scrub_shadow_foreign);
+            ret = cetrafs_read_raw_inode(sb, ino, &raw);
+            if (!ret)
+                ret = cetrafs_raw_inode_for_each_owned_block(sb, &raw, scrub_mark_ref, ctx, fresh);
+        }
         /* One exit for the ilookup() reference: the record-read failure
          * below returns too, and dropping it only on the success path
          * pinned an inode for the life of the mount. */
