@@ -1150,13 +1150,6 @@ static bool cetrafs_tree_flush_fail_once;
 cetrafs_test_param(tree_flush_fail_once, cetrafs_tree_flush_fail_once, bool, 0644);
 MODULE_PARM_DESC(tree_flush_fail_once, "TEST ONLY: the next extent-tree block flush fails with -EIO");
 
-/*
- * The boundary: write every deferred tree block of this inode, through
- * the journal, in one batch. Nothing may modify them meanwhile: the
- * caller holds invalidate_lock (mapping_locked) or this takes it shared
- * -- every tree mutator holds it exclusively (CLAUDE.md rule 18), the
- * O_DIRECT completion's conversion included.
- */
 /* Does this inode have tree blocks held back right now? */
 bool cetrafs_deferred_inode_pending(struct inode *inode)
 {
@@ -1171,6 +1164,13 @@ bool cetrafs_deferred_inode_pending(struct inode *inode)
     return pending;
 }
 
+/*
+ * The boundary: write every deferred tree block of this inode, through
+ * the journal, in one batch. Nothing may modify them meanwhile: the
+ * caller holds invalidate_lock (mapping_locked) or this takes it shared
+ * -- every tree mutator holds it exclusively (CLAUDE.md rule 18), the
+ * O_DIRECT completion's conversion included.
+ */
 int cetrafs_deferred_flush_inode(struct inode *inode, bool mapping_locked)
 {
     struct super_block *sb = inode->i_sb;

@@ -1321,7 +1321,9 @@ static int cetrafs_convert_flush(struct super_block *sb, struct inode *inode)
     return ret;
 }
 
-/* Lock-held callers (lock.c's suspension): the flush is under their lock. */
+/* For callers that already hold inode_lock and invalidate_lock
+ * (exclusively): the lock suspension's fsync (cetrafs_fsync_meta() with
+ * `locked`) and a defrag step. The flush is under their locks. */
 int cetrafs_convert_pending_locked(struct inode *inode)
 {
     bool flipped = false;
@@ -1374,12 +1376,14 @@ static void cetrafs_convert_prewrite(struct inode *inode)
  * is converted, the set is dropped, and those blocks keep reading as
  * zeros -- a loss the caller reports, never a disclosure.
  *
- * Caller holds invalidate_lock EXCLUSIVELY (the set's writers, and the
- * tree's mutators, rule 18) and keeps write(2) out -- inode_lock, or by
- * construction (the last writer's close). A write between its
- * write_begin and write_end holds neither invalidate_lock nor a dirty
- * page, so the writeback below would miss it and the conversion would
- * declare a block whose data has not even been copied yet.
+ * Takes inode_lock and invalidate_lock (exclusively) itself, around the
+ * conversion core; the caller holds neither. invalidate_lock excludes the
+ * set's writers and the tree's mutators (rule 18); inode_lock keeps
+ * write(2) out: a write between its write_begin and write_end holds
+ * neither invalidate_lock nor a dirty page, so the writeback would miss
+ * it and the conversion would declare a block whose data has not even
+ * been copied yet. Callers that already hold both use
+ * cetrafs_convert_pending_locked().
  */
 int cetrafs_convert_pending(struct inode *inode)
 {
@@ -1691,8 +1695,11 @@ int cetrafs_tree_flatten_max(struct inode *inode, const cetrafs_inode_t *raw, u3
  * So every such edit runs bracketed: cetrafs_tree_move_begin() makes the
  * inode's move sequence odd before the first edit, cetrafs_tree_move_end()
  * even again once the destination is reachable (after the record is
- * staged). Both are under invalidate_lock held exclusively, which every
- * tree writer holds, so the moves of one inode are serialised. A lookup
+ * staged). Both run under invalidate_lock held exclusively, which every
+ * writer of a regular file's tree holds; a directory's tree is written
+ * only by a namespace operation, under the directory's inode_lock (the
+ * VFS's) instead of invalidate_lock. Either way the moves of one inode
+ * are serialised. A lookup
  * samples the sequence before it reads the record, and a MISS with the
  * sequence odd then or changed since is not believed: it reads the
  * record again and re-walks (__cetrafs_get_block()), a bounded number of
@@ -5391,6 +5398,23 @@ static int cetrafs_tree_edit_end(struct inode *inode, struct buffer_head *bh, u3
     return cetrafs_tree_hold_back(inode, bh, prev, outer);
 }
 
+/* Batch slots below which a split's source is written at once
+ * (cetrafs_convert_source_durable()). */
+#define CETRAFS_CONVERT_ATOMIC_MIN CETRAFS_JOURNAL_MIN_SLOTS
+
+/* TEST ONLY: write a split's source now even when the boundary is atomic
+ * -- the old cost, for measuring against (convert_split_no_flush.sh). */
+static bool cetrafs_convert_flush_always;
+cetrafs_test_param(convert_flush_always, cetrafs_convert_flush_always, bool, 0644);
+MODULE_PARM_DESC(convert_flush_always, "TEST ONLY: a split of a full leaf writes its source at once, as before");
+
+static atomic64_t cetrafs_convert_source_flushes = ATOMIC64_INIT(0);
+
+u64 cetrafs_convert_source_flush_count(void)
+{
+    return (u64) atomic64_read(&cetrafs_convert_source_flushes);
+}
+
 /*
  * A split that hands part of an extent to ANOTHER leaf (the converted
  * block, the preallocated tail) shrank this leaf first. The destination
@@ -5407,13 +5431,10 @@ static int cetrafs_tree_edit_end(struct inode *inode, struct buffer_head *bh, u3
  * under half the journal so it is always one batch
  * (cetrafs_deferred_capped()). The source and the destination of a
  * split are in the same set, so they land together or not at all, and
- * nothing need be written here. It was not always so: a batch went in
- * chunks of 16, atomic only within each, the destination could land a
- * chunk ahead of this leaf, and every split of a FULL leaf paid a whole
- * extra batch -- three cache flushes -- here to prevent it. Random
- * writes into a fallocated file fill the leaf holding the preallocated
- * extent and nothing empties it, so that was close to one batch per
- * guest write (docs/PERFORMANCE.md 14).
+ * nothing need be written here. Writing it here anyway costs a whole
+ * extra batch per split of a full leaf, and random writes into a
+ * fallocated file fill the leaf holding the preallocated extent, so that
+ * is close to one batch per guest write (docs/PERFORMANCE.md 14).
  *
  * Still written here when a batch cannot be atomic: no journal (mkfs
  * -J 0), whose boundary writes targets in place one by one, or one too
@@ -5427,21 +5448,6 @@ static int cetrafs_tree_edit_end(struct inode *inode, struct buffer_head *bh, u3
  * back -- the cached leaf is the only copy of the shrunk state -- and
  * the caller appends nothing.
  */
-#define CETRAFS_CONVERT_ATOMIC_MIN CETRAFS_JOURNAL_MIN_SLOTS
-
-/* TEST ONLY: write a split's source now even when the boundary is atomic
- * -- the old cost, for measuring against (convert_split_no_flush.sh). */
-static bool cetrafs_convert_flush_always;
-cetrafs_test_param(convert_flush_always, cetrafs_convert_flush_always, bool, 0644);
-MODULE_PARM_DESC(convert_flush_always, "TEST ONLY: a split of a full leaf writes its source at once, as before");
-
-static atomic64_t cetrafs_convert_source_flushes = ATOMIC64_INIT(0);
-
-u64 cetrafs_convert_source_flush_count(void)
-{
-    return (u64) atomic64_read(&cetrafs_convert_source_flushes);
-}
-
 static int cetrafs_convert_source_durable(struct inode *inode, struct buffer_head *lbh)
 {
     int ret;
@@ -6663,24 +6669,13 @@ static int cetrafs_tree_append(struct inode *inode,
 }
 
 /*
- * Map logical block 'iblock' of a regular file's data to its physical LBA.
- * Depth-0 inodes keep up to 4 extents inline; once those fill up, 'create'
- * spills them into one external leaf block (an on-disk cetrafs_extent_hdr_t
- * + array, holding up to CETRAFS_EXT_BLOCK_MAX_LEAVES entries) referenced
- * by the inode's single et.idx[0], bumping eh_depth to 1. Only ever one
- * such leaf block is used -- a file needing more than
- * 4 + CETRAFS_EXT_BLOCK_MAX_LEAVES extents (i.e. this fragmented) returns
- * -ENOSPC; chaining further leaf/index blocks is a later increment if ever
- * needed. Depths beyond 1 aren't supported.
- */
-/*
  * Map (or allocate) one logical block of an inode, returning its LBA --
  * cetrafs_get_block() for callers that want the block number rather than
  * a mapped buffer_head. dir.c uses it so directories grow through the
  * same extent machinery regular files do: contiguous blocks merge into
- * the previous extent, and a 5th extent spills into an external leaf
- * block instead of failing (the 58-entries-per-directory
- * cap). Returns -ENOENT if the block isn't mapped and create is false.
+ * the previous extent, and a 5th extent spills the tree out of the
+ * record into leaf blocks, at any depth the tree allows. Returns -ENOENT
+ * if the block isn't mapped and create is false.
  */
 int cetrafs_inode_map_block(struct inode *inode, u64 iblock, bool create, u64 *out_lba)
 {
@@ -7909,13 +7904,10 @@ static void cetrafs_readahead(struct readahead_control *rac)
  *
  * invalidate_lock is not recursive, and cetrafs_zero_range() reaches
  * this from inside the punch path, which holds it for the whole
- * operation -- so routing that through the locking wrapper deadlocked
- * the caller against itself. Four fallocate(ZERO_RANGE) actors wedged
- * in D state, unkillable, taking the mount with them (churn_oracle.sh,
- * on the gate run of the commit that introduced it).
- *
- * The split is the fix and the documentation: a path that holds the
- * lock calls this, a path that does not calls cetrafs_write_begin().
+ * operation: through the locking wrapper it would wait on itself, in D
+ * state and unkillable (tests/kernel/churn_oracle.sh's concurrent
+ * actors reach it). A path that holds the lock
+ * calls this, a path that does not calls cetrafs_write_begin().
  */
 static int cetrafs_write_begin_held(struct address_space *mapping, loff_t pos, unsigned len, struct folio **foliop)
 {
@@ -7940,9 +7932,11 @@ static int cetrafs_write_begin(const struct kiocb *iocb,
         atomic64_inc(&cetrafs_dio_fallbacks);
 
     /* block_write_begin() allocates through cetrafs_get_block(). The
-     * caller holds inode_lock, which excludes the other write paths but
-     * NOT a page fault -- see cetrafs_page_mkwrite(), which takes this
-     * same lock for the same reason. Held across this call only: the
+     * caller holds inode_lock (generic_perform_write()) or owns an inode
+     * nothing else can reach yet (page_symlink() on a new symlink);
+     * either excludes the other write paths but NOT a page fault -- see
+     * cetrafs_page_mkwrite(), which takes invalidate_lock for the same
+     * reason. invalidate_lock is held across this call only: the
      * copy_from_user() that follows happens in the VFS, after we
      * return, and may itself fault. */
     filemap_invalidate_lock(mapping);
@@ -7951,12 +7945,6 @@ static int cetrafs_write_begin(const struct kiocb *iocb,
     return ret;
 }
 
-/*
- * Flush dirty page-cache pages to their already-allocated blocks. Without
- * this, dirtied pages from write_begin/write_end are never written back --
- * do_writepages() silently no-ops when .writepages is unset -- so data
- * would vanish on umount despite looking fine within the same mount.
- */
 /*
  * Writeback maps with create=1 and holds neither inode_lock nor
  * invalidate_lock -- so it must never be the one that allocates or
