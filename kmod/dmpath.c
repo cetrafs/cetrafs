@@ -434,6 +434,7 @@ struct cetrafs_dmpath_entry {
     struct file *file;         /* the path, held open NON-exclusively */
     struct scsi_device *sdev;  /* reference held; NULL = needs (re)resolution */
     bool resolving;            /* a resolution is in flight; the slot is claimed but empty */
+    u64 claim;                 /* while resolving: which resolution claimed the slot */
     u8 rank;                   /* the path's ALUA rank when resolved (cetrafs_dmpath_rank()) */
     unsigned long resolved_at; /* jiffies of that resolution, or of the last upgrade look */
     unsigned int upgrade_backoff; /* seconds to the next upgrade look after one that failed; 0 = dmpath_upgrade_secs */
@@ -441,6 +442,9 @@ struct cetrafs_dmpath_entry {
 };
 
 static struct cetrafs_dmpath_entry cetrafs_dmpath_cache[CETRAFS_DM_CACHE_SLOTS];
+/* Under cetrafs_dmpath_mutex: numbers each claim, so a resolver can tell
+ * its own claim from a later one of the same device (cetrafs_dmpath_sdev()). */
+static u64 cetrafs_dmpath_claims;
 /*
  * Protects the cache ARRAY -- never a resolution.
  *
@@ -1145,6 +1149,7 @@ struct scsi_device *cetrafs_dmpath_sdev(struct block_device *bdev, bool killable
     struct cetrafs_dmpath_entry *slot = NULL, *free_slot = NULL, tmp = {0};
     struct scsi_device *sdev = NULL;
     dev_t avoid = 0;
+    u64 my_claim = 0;
     bool resolved, waited = false;
     unsigned int i;
 
@@ -1281,6 +1286,7 @@ retry:
         slot->dm_dev = bdev->bd_dev;
         slot->avoid = avoid;
         slot->resolving = true;
+        slot->claim = my_claim = ++cetrafs_dmpath_claims;
     }
     mutex_unlock(&cetrafs_dmpath_mutex);
 
@@ -1311,10 +1317,13 @@ resolve:
         goto out;
     }
 
-    if (slot->dm_dev != bdev->bd_dev || !slot->resolving) {
+    if (slot->dm_dev != bdev->bd_dev || !slot->resolving || slot->claim != my_claim) {
         /* The slot was taken from us while unlocked -- an unmount
-         * (cetrafs_dmpath_forget) is the only way that happens. Do not
-         * write into it; hand this resolution to the caller once. */
+         * (cetrafs_dmpath_forget) cleared it, and possibly a new
+         * resolution of the same device claimed it again since: the
+         * device and the flag alone cannot tell that claim from ours,
+         * the claim number can. Do not write into it; hand this
+         * resolution to the caller once. */
         if (resolved) {
             if (scsi_device_get(tmp.sdev) == 0)
                 sdev = tmp.sdev;
@@ -1399,8 +1408,9 @@ restart:
          * for as long as the resolution ran, and a resolution stuck on
          * a dead path held the unmount in D state with it.
          * Clearing the slot under it is safe -- the resolver re-checks
-         * the slot when it finishes, finds it taken, and releases what
-         * it opened instead of writing it in (cetrafs_dmpath_sdev()). */
+         * its claim number when it finishes, finds the slot cleared or
+         * claimed by a later resolution, and hands what it opened to its
+         * caller once instead of writing it in (cetrafs_dmpath_sdev()). */
         if (e->resolving && !waited) {
             mutex_unlock(&cetrafs_dmpath_mutex);
             wait_event_timeout(cetrafs_dmpath_wq, !READ_ONCE(e->resolving), CETRAFS_DMPATH_RESOLVE_WAIT);
