@@ -484,6 +484,10 @@ read only from a superblock that passed its checksum.
 - `-b`: BG size in MiB, min 512, default 1024 (auto-shrunk to 512 when omitted on a small device — see below)
 - `-N`: total inodes, default 1 per 4 MiB capped at 65536, bounded by what the superblock's `__le32` can hold
 - `-J`: per-**node** journal size in MiB, default 2, 0 disables (capped so the total across all `-M` node slots stays ~5% of the device; an auto-sized journal that would fall under 8 slots is formatted as no journal, and mkfs says so)
+  A volume with no journal has no redo for a crash in the middle of a
+  batched tree edit: after a crash a file's recorded block count can be short
+  of its extents. That is expected there, not a fault in the journal, and
+  `fsck.cetra -r` repairs it from the extents, as it repairs a torn leaf.
 - `-M`: Node Registry capacity (max cluster nodes), default 64, ≤ `CETRAFS_MAX_READER_NODES` (the read-presence mask width)
 - `-A`: data alignment in KiB, a power of two from 4 to 65536 dividing the BG size, default 1024: the first Block Group starts on it (so every one does) and each data region on the next multiple past its header and bitmap. Set it to the array's UNMAP granularity or stripe; 4 is no alignment. Costs up to one alignment unit per group (1 MiB of 1 GiB by default)
 - `-n`: dry-run (compute & print layout only)

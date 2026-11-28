@@ -3599,16 +3599,24 @@ static void repair_set_blocks(int fd, uint64_t ino, uint64_t sectors)
 }
 
 static void fsck_check_block_count(int fd, uint64_t ino, cetrafs_inode_t *in, uint64_t held, int whole,
-                                   uint64_t *problems)
+                                   int no_journal, uint64_t *problems)
 {
     uint64_t want = held * (CETRAFS_BLOCK_SIZE / 512), have = cetrafs_le64(in->blocks);
 
     if (fsck_dead_walk || !whole || live_mode || have == want || cetrafs_test_env("CETRAFS_FSCK_TEST_BLOCKS_UNCHECKED"))
         return;
+    /* A journal-less volume (mkfs -J 0) has nothing that replays the count
+     * after a crash, so a short count there is expected and -r repairs it
+     * like a torn leaf (docs/ARCHITECTURE.md, the -J option). Still an error. */
     fprintf(stderr,
             "ERR: inode %" PRIu64 " blocks=%" PRIu64 " but its extents hold %" PRIu64 " (%" PRIu64
             " block(s))%s\n",
-            ino, have, want, held, repair_mode ? "" : "; fsck.cetra -r sets the count from the extents");
+            ino, have, want, held,
+            repair_mode ? ""
+            : no_journal
+                ? "; this volume has no journal (mkfs -J 0), so after a crash a short count is expected: "
+                  "fsck.cetra -r sets it from the extents"
+                : "; fsck.cetra -r sets the count from the extents");
     (*problems)++;
     if (repair_mode && !repair_blocked) {
         repair_set_blocks(fd, ino, want);
@@ -6056,7 +6064,9 @@ int main(int argc, char **argv)
             if (salvaging)
                 fsck_salvage_set_base(ino, held, whole && !live_mode);
             else
-                fsck_check_block_count(fd, ino, &in, held, whole, &problems);
+                fsck_check_block_count(fd, ino, &in, held, whole,
+                                       !cetrafs_le64(sb.node_journal_start) || !cetrafs_le32(sb.node_journal_blocks),
+                                       &problems);
             problems += fsck_lruns_overlap(ino) && !fsck_dead_walk;
             fsck_salvage_attach_lruns(ino);
 
