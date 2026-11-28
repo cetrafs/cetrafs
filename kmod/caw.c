@@ -170,6 +170,28 @@ cetrafs_test_param(caw_timeout_lost_once, cetrafs_caw_timeout_lost_once, bool, 0
 MODULE_PARM_DESC(caw_timeout_lost_once, "TEST ONLY: next CAW does not execute and reports a timeout");
 
 /*
+ * TEST ONLY (tests/kernel/cas_fresh_stamp_timeout.sh): the next
+ * inode-bitmap swap reports a timeout, and a peer's swap is faked with
+ * the real primitive -- a CAW of the image ours compared, restamped as
+ * the peer's first swap from it would be (another node's token, the
+ * same low half ours carried), bits unchanged:
+ *   1  ours not issued          2  ours issued (landed)
+ *   3  ours not issued; the peer's lands before the timeout re-read
+ *   4  ours not issued; the peer's lands after that re-read, before
+ *      the retry reads the region
+ * Only the inode bitmap, so a heartbeat swap cannot take it.
+ */
+static int cetrafs_cas_fresh_timeout_once;
+cetrafs_test_param(cas_fresh_timeout_once, cetrafs_cas_fresh_timeout_once, int, 0644);
+MODULE_PARM_DESC(cas_fresh_timeout_once, "TEST ONLY: next ibmap swap times out: 1 lost, 2 landed, 3/4 a peer's wins");
+
+/* TEST ONLY: the stamp judge before N-131 -- a zero stamp on either side
+ * is undecidable (tests/kernel/cas_fresh_stamp_timeout.sh). */
+static bool cetrafs_cas_stamp_zero_undecidable;
+cetrafs_test_param(cas_stamp_zero_undecidable, cetrafs_cas_stamp_zero_undecidable, bool, 0644);
+MODULE_PARM_DESC(cas_stamp_zero_undecidable, "TEST ONLY: the old stamp judge, a zero stamp is undecidable");
+
+/*
  * The re-read that settles a command whose outcome is UNKNOWN. It has to
  * be the DEVICE talking: the whole verdict is "is our image on the
  * platter?". cetrafs_bread_uncached() deliberately keeps a DIRTY
@@ -1366,6 +1388,8 @@ static enum cetrafs_stamp_verdict cetrafs_cas_stamp_judge(u64 dev, u64 pre, cons
     unsigned int i;
     u32 next = (u32) pre + 1;
 
+    if (unlikely(READ_ONCE(cetrafs_cas_stamp_zero_undecidable)) && (!dev || !pre))
+        return CETRAFS_SV_UNDECIDABLE; /* TEST ONLY: the judge before N-131 */
     /* A zero pre-image stamp is a sector no swap has written yet -- mkfs
      * leaves every one at 0 -- and it is judged like any other: no swap
      * ever writes 0 (cetrafs_cas_stamp_next()), so a device still at 0
@@ -1615,6 +1639,29 @@ MODULE_PARM_DESC(cas_stall_ms, "TEST ONLY: how long cas_stall_ino pauses (ms)");
 
 #define CETRAFS_CAS_ISSUED_MAX 32
 
+/* TEST ONLY (cas_fresh_timeout_once): a peer's first swap from 'pre',
+ * issued with the real primitive. Its stamp is one this node never
+ * writes: our next one with the writer's node field flipped. */
+static void cetrafs_cas_fake_peer_swap(struct super_block *sb, u64 dev_lba, const u8 *pre, enum cetrafs_stamp_kind k,
+                                       unsigned int region_idx, unsigned int region, int soff)
+{
+    u8 *peer = kmemdup(pre, region, GFP_NOIO);
+    u64 st;
+    int ret;
+
+    if (!peer || soff < 0) {
+        kfree(peer);
+        pr_warn("CAS: TEST cas_fresh_timeout_once -- no peer swap (unstamped region)\n");
+        return;
+    }
+    st = cetrafs_cas_stamp_next(sb, cetrafs_cas_stamp_get(pre, soff)) ^ (0x7FULL << 56);
+    cetrafs_cas_stamp_set(k, peer, region_idx, region, st);
+    ret = cetrafs_caw(sb->s_bdev, dev_lba, 1, pre, peer, false);
+    pr_warn("CAS dev_lba=%llu: TEST cas_fresh_timeout_once -- a peer's swap, stamp %#llx: %d\n",
+            (unsigned long long) dev_lba, (unsigned long long) st, ret);
+    kfree(peer);
+}
+
 static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
                                           u64 fs_lba,
                                           unsigned int region_idx,
@@ -1642,6 +1689,8 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
     bool issued_over = false; /* a swap went out unremembered: no NEVER verdict */
     bool undecided = false; /* 'unknown' holds a swap that may still land */
     bool seeded = false; /* this attempt's image is the caller's seed, not the device's */
+    bool fresh_peer_after_reread = false; /* TEST ONLY: cas_fresh_timeout_once=4 */
+    int fresh_mode;                       /* TEST ONLY: cas_fresh_timeout_once */
     unsigned long undecided_until = 0;
     int attempt, ret, extra = 0, naps = 0;
 
@@ -1913,7 +1962,26 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
          * the mount (M-21). */
         if (image_only && READ_ONCE(cetrafs_cas_late_image_once) && cetrafs_test_take(cetrafs_cas_late_image_once))
             WRITE_ONCE(cetrafs_caw_timeout_late_preread_once, true); /* TEST ONLY: see the parameter */
-        ret = cetrafs_caw(sb->s_bdev, dev_lba, 1, old, new, killable && !undecided);
+        fresh_mode = 0;
+        if (unlikely(READ_ONCE(cetrafs_cas_fresh_timeout_once)) && cetrafs_lba_in_ibmap(sb, fs_lba))
+            fresh_mode = xchg(&cetrafs_cas_fresh_timeout_once, 0);
+        if (unlikely(fresh_mode)) {
+            /* TEST ONLY: see the parameter */
+            int mode = fresh_mode;
+
+            pr_warn("CAS lba=%llu: TEST cas_fresh_timeout_once=%d -- pre stamp %#llx, ours %#llx\n",
+                    (unsigned long long) fs_lba, mode, (unsigned long long) cetrafs_cas_stamp_get(old, soff),
+                    (unsigned long long) cetrafs_cas_stamp_get(new, soff));
+            ret = mode == 2 ? cetrafs_caw(sb->s_bdev, dev_lba, 1, old, new, false) : 0;
+            if (mode == 3)
+                cetrafs_cas_fake_peer_swap(sb, dev_lba, old, sk, region_idx, region, soff);
+            if (mode == 4)
+                fresh_peer_after_reread = true;
+            if (!ret)
+                ret = -ETIMEDOUT;
+        } else {
+            ret = cetrafs_caw(sb->s_bdev, dev_lba, 1, old, new, killable && !undecided);
+        }
         if (image_only && ret == 0 && READ_ONCE(cetrafs_cas_judged_timeout_once) &&
             cetrafs_test_take(cetrafs_cas_judged_timeout_once))
             ret = -ETIMEDOUT; /* TEST ONLY: landed, reported timed out -- see the parameter */
@@ -2017,6 +2085,10 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
                 if (!undecided)
                     undecided_until = jiffies + cetrafs_cas_undecided_window(sb);
                 undecided = true;
+                if (unlikely(fresh_peer_after_reread)) { /* TEST ONLY: cas_fresh_timeout_once=4 */
+                    fresh_peer_after_reread = false;
+                    cetrafs_cas_fake_peer_swap(sb, dev_lba, old, sk, region_idx, region, soff);
+                }
                 continue;
             }
             {
