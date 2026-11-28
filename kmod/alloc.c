@@ -5564,6 +5564,13 @@ static unsigned int cetrafs_bg_release_drain_stall_ms;
 cetrafs_test_param(bg_release_drain_stall_ms, cetrafs_bg_release_drain_stall_ms, uint, 0644);
 MODULE_PARM_DESC(bg_release_drain_stall_ms, "test-only: pause one Block Group release while it is drained");
 
+/* TEST ONLY: one release re-derives its Zone Group's owned groups right
+ * after the drain, as a re-cache of that Zone Group landing in the drain
+ * window does (tests/kernel/fitrim_pool_rederive.sh). */
+static bool cetrafs_release_rederive_once;
+cetrafs_test_param(release_rederive_once, cetrafs_release_rederive_once, bool, 0644);
+MODULE_PARM_DESC(release_rederive_once, "TEST ONLY: one Block Group release re-derives its Zone Group's owned groups after the drain");
+
 /* TEST ONLY: the hand-back flags its group only after a discard failed,
  * as before (tests/kernel/discard_hold_durable_first.sh's control). */
 static bool cetrafs_handback_flag_first_off;
@@ -5711,6 +5718,10 @@ static int cetrafs_bg_release_one(struct super_block *sb, u32 zg_id, u32 b, unsi
             pr_info("BG %u release: drained, pausing %u ms (test)\n", b, pause);
             msleep(pause); /* test-only; see the parameter */
         }
+    }
+    if (cetrafs_test_take(cetrafs_release_rederive_once)) {
+        pr_info("BG %u release: drained, owned groups of ZG %u re-derived (test)\n", b, zg_id);
+        cetrafs_sb_cache_zg_ownership(sb, zg_id); /* test-only; see the parameter */
     }
 
     /* Our own accrued delta has to reach the descriptor before its

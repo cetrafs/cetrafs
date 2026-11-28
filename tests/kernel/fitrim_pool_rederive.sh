@@ -11,23 +11,27 @@
 # published FREE with the file still naming them.
 #
 # Staged on FITRIM's pool pass, which claims a pool group and releases
-# it under release_rwsem while the heartbeat runs: the hand-back discard
-# is held (discard_issue_stall_ms), the heartbeat is made to forget and
-# re-attach Zone Group 0 (test_uncache_zg -- the trigger is test-only; in
-# production a re-cache during a drain needs a second claim of the same
-# Zone Group to land between a claimer's cache test and its claim), and
-# an O_DIRECT write is sent while the group is held.
+# it under release_rwsem: right after the drain the release re-derives
+# its Zone Group's owned groups (release_rederive_once -- the same derive
+# a re-cache of the Zone Group runs; in production a claim pass already
+# under way when the release starts can land it there), the hand-back
+# discard is held (discard_issue_stall_ms), and an O_DIRECT write is sent
+# while the group is held. (Forgetting the Zone Group from the heartbeat
+# cannot stage it: the tick that would re-attach it waits behind the
+# release's lock for the whole hold.)
 #
-# DISCRIMINATION: drain_rederive_ignored=1, the old derivers: the write
-# lands in the drained group during the hold, and fsck finds the group
-# holding blocks it was releasing. Fixed: the write waits for the release, and
-# fsck is clean.
+# DISCRIMINATION: drain_rederive_ignored=1, the old derivers: the
+# re-derive makes the drained group allocatable, the write lands in it
+# during the hold, and the discard zeroes it -- fsck finds the group
+# holding blocks it was releasing, or the file reads back zeros. Fixed:
+# the write waits for the release, its data reads back, and fsck is
+# clean.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
 command -v fstrim >/dev/null || { skip "no fstrim(8)"; ct_exit; }
-for k in discard_issue_stall_ms test_uncache_zg drain_rederive_ignored fitrim_pool_stall_ms; do
+for k in discard_issue_stall_ms release_rederive_once drain_rederive_ignored fitrim_pool_stall_ms; do
     [ -w "/sys/module/cetrafs/parameters/$k" ] || { skip "$k is missing"; ct_exit; }
 done
 BGPOKE="$(ct_helper bg_poke)"
@@ -67,6 +71,7 @@ round() {
     ct_param_set drain_rederive_ignored "$ctl"
     ct_param_set fitrim_pool_stall_ms 1 # only for its "claimed" line
     ct_param_set discard_issue_stall_ms 12000
+    ct_param_set release_rederive_once 1
     mark="$(dmesg_mark)"
     fstrim "$mnt" >/dev/null 2>&1 &
     ft=$!
@@ -77,15 +82,11 @@ round() {
     wait_for 30 "dmesg_since '$mark' | grep -q 'of BG $pb: pausing'" ||
         { fail "setup $ctl: the hand-back discard of BG $pb was never held"; wait "$ft" || true; ct_exit; }
     t0="$(date +%s)"
-    ct_param_set test_uncache_zg 0
-    wait_for 5 "dmesg_since '$mark' | grep -q 'forgetting ownership of ZG 0'" ||
-        { fail "setup $ctl: the heartbeat never forgot Zone Group 0"; wait "$ft" || true; ct_exit; }
-    # The same tick's claim pass re-attaches it. Waited for, not slept
-    # for: a tick slowed by the rest of its work left the write to find
-    # no owned Zone Group, and its ENOSPC said nothing about the derive.
-    wait_for 15 "dmesg_since '$mark' | sed -n '/forgetting ownership of ZG 0/,\$p' | grep -q 'ZG claim: own 1 of'" ||
-        { fail "setup $ctl: Zone Group 0 was never re-attached after it was forgotten"; wait "$ft" || true; ct_exit; }
-    dd if=/dev/urandom of="$mnt/victim" bs=1M count=8 oflag=direct status=none &
+    grep -q "BG $pb release: drained, owned groups of ZG [0-9]* re-derived" <<<"$(dmesg_since "$mark")" ||
+        { fail "setup $ctl: the release of BG $pb did not re-derive its owned groups after the drain"; ct_param_set release_rederive_once 0; wait "$ft" || true; ct_exit; }
+    src="$(ct_tmp fprd-src$ctl)"
+    dd if=/dev/urandom of="$src" bs=1M count=8 status=none
+    dd if="$src" of="$mnt/victim" bs=1M count=8 oflag=direct status=none &
     dd=$!
     LANDED_EARLY=0
     wait_for 4 "! kill -0 $dd 2>/dev/null" && LANDED_EARLY=1
@@ -95,16 +96,23 @@ round() {
     [ "$DD_OK" = 1 ] || LANDED_EARLY=0 # an error inside the hold is not a write that landed
     ct_param_set discard_issue_stall_ms 0
     ct_param_set fitrim_pool_stall_ms 0
+    ct_param_set release_rederive_once 0
     log="$(dmesg_since "$mark")"
-    # The re-attach ran while the group was held: the hold ended after it.
+    # The write went out inside the hold: the hold ended after it.
     [ $(($(date +%s) - t0)) -ge 2 ] && grep -q "of BG $pb: pausing" <<<"$log" ||
-        { fail "setup $ctl: the hold of BG $pb did not span the re-attach"; ct_exit; }
+        { fail "setup $ctl: the hold of BG $pb did not span the write"; ct_exit; }
     ct_param_set drain_rederive_ignored 0
     sync
     # Where the write landed: the control's verdict means something only
     # if it went into the group being released (on a slow run it can go
     # elsewhere, and fsck is then clean for a reason that is not the fix).
     VICTIM_PHYS="$(filefrag -v "$mnt/victim" 2>/dev/null | awk -F: '$1 ~ /^ *[0-9]+$/ { split($3, a, "[.][.]"); print a[1] + 0 }' | tr '\n' ' ')"
+    # What the file holds, from the device (the discard zeroed it there).
+    DATA_LOST=0
+    if [ "$DD_OK" = 1 ]; then
+        echo 3 >/proc/sys/vm/drop_caches
+        cmp -s "$src" <(dd if="$mnt/victim" bs=1M iflag=direct status=none) || DATA_LOST=1
+    fi
     ct_umount "$mnt"
     PB_IN=0 PB_ID="$pb"
     if [ "$DD_OK" = 1 ]; then
@@ -129,13 +137,19 @@ round 1
     { fail "control setup: the write did not complete inside the hold -- the round cannot see the race"; ct_exit; }
 [ "$PB_IN" = 1 ] && pass "control setup: the write's blocks are in the group being released (BG $PB_ID)" ||
     { fail "control setup: the write landed outside the group being released (blocks: $VICTIM_PHYS) -- the round cannot see the race"; ct_exit; }
-[ -n "$FSCK_ERR" ] && pass "control: the write landed in the group being released, and fsck finds it ($FSCK_ERR)" ||
-    fail "control: fsck is clean with the old derivers -- the round does not reach the race"
+if [ -n "$FSCK_ERR" ]; then
+    pass "control: the write landed in the group being released, and fsck finds it ($FSCK_ERR)"
+elif [ "$DATA_LOST" = 1 ]; then
+    pass "control: the write landed in the group being released, and the discard zeroed it (fsck clean: the release was refused)"
+else
+    fail "control: fsck is clean and the data reads back with the old derivers -- the round does not reach the race"
+fi
 
 log "fixed: a drained group stays drained"
 round 0
 [ "$LANDED_EARLY" = 0 ] && pass "fixed: the write waited for the release" ||
     fail "fixed: the write completed inside the hold -- it allocated somewhere it may not"
 [ "$DD_OK" = 1 ] && pass "fixed: and then completed" || fail "fixed: the write failed after the release"
+[ "$DATA_LOST" = 0 ] && pass "fixed: the file reads back what was written" || fail "fixed: the file does not read back what was written"
 [ -z "$FSCK_ERR" ] && pass "fixed: fsck clean" || fail "fixed: fsck: $FSCK_ERR"
 ct_exit
