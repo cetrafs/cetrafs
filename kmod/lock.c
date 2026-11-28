@@ -4388,7 +4388,9 @@ static int cetrafs_lock_publish_and_clear(struct inode *inode, cetrafs_inode_t *
          * 2026-11-05, class 21; tests/kernel/close_publish_retry.sh). */
         return pub_ret;
     } else if (pub_ret) {
-        /* What this writer did is not on the device. Handing the
+        /* (A record read that failed lands here too: it is tree_ret,
+         * and so pub_ret -- past this point the record read worked.)
+         * What this writer did is not on the device. Handing the
          * file over now would give the next opener a record without
          * it, and leave our unpublished state to land over theirs
          * later. Fail loudly instead: the lock stays ours, and the
@@ -4418,15 +4420,12 @@ static int cetrafs_lock_publish_and_clear(struct inode *inode, cetrafs_inode_t *
             int dret;
 
             dctx.my_node_id = me;
-            dret = cetrafs_lock_cas(inode, &dctx, ret ? NULL : raw);
+            dret = cetrafs_lock_cas(inode, &dctx, raw);
             if (dret)
                 pr_warn_ratelimited("lock release: ino=%llu could not mark the defrag pin relocating (%d) -- "
                                     "peers wait for the pass\n",
                                     (unsigned long long) inode->i_ino, dret);
         }
-    } else if (ret) {
-        pr_err("lock release: failed to read ino=%llu raw inode: %d\n", (unsigned long long) inode->i_ino, ret);
-        return ret;
     } else if (!cetrafs_lock_mode_held(cetrafs_le32(raw->lock_mode))) {
         pr_err("lock release: ino=%llu lock_mode=%u, expected EXCLUSIVE -- leaving as-is\n",
                (unsigned long long) inode->i_ino, cetrafs_le32(raw->lock_mode));
