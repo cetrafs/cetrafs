@@ -5,6 +5,7 @@
 /* Self-contained: everything used below, so the include order of the
  * file that pulls this in does not matter. */
 #include <stddef.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
