@@ -18,10 +18,11 @@
  *   setattr / setxattr                     -> the FILE ITSELF
  * i.e. always the inode whose on-disk state the operation changes.
  *
- * Deadlock freedom: the only multi-lock operation is rename, and
- * cetrafs_nslock_acquire_two() always takes the lower inode number
- * first, so no two nodes (or threads) can hold one and want the other in
- * opposite order. Lock ordering against the other cluster primitives is
+ * Deadlock freedom: an operation that needs several namespace locks
+ * (the directory operations, setattr, setxattr: up to
+ * CETRAFS_NSLOCK_MAX_SET) takes them as one set, and
+ * cetrafs_nslock_order_set() orders every set by inode number, so no two
+ * nodes (or threads) can hold one and want the other in opposite order. Lock ordering against the other cluster primitives is
  * simple because the others are not held across one: journal replay
  * serialises on its per-area claim and the pending-free drain on the
  * queue region's CAS, neither while holding a namespace lock, and
@@ -607,7 +608,7 @@ static int cetrafs_nslock_acquire_tries(struct inode *inode, int max_tries, bool
              * inside an operation, and every operation writes its entry
              * before the release that publishes the count of it. Recount
              * before building on that count. Held, so the recount is
-             * exact (cetrafs_dir_reconcile_counts()).
+             * exact (cetrafs_nslock_recount()).
              */
             if (READ_ONCE(cetrafs_nslock_unverified_ignore))
                 owed = false; /* test-only, see the knob */

@@ -225,7 +225,7 @@ struct cetrafs_inode_info {
      * one tracker per DIO, from its mapping to its completion (file.c,
      * cetrafs_dio_end_io()). Their data may be on the device before the
      * completion converts it, so a unit convert must not zero those
-     * blocks (cetrafs_unit_busy(), G-1). Under dio_track_lock. */
+     * blocks (cetrafs_unit_dio_busy(), G-1). Under dio_track_lock. */
     struct list_head dio_tracks;
     spinlock_t dio_track_lock;
     errseq_t pending_wb_err;

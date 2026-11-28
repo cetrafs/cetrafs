@@ -207,8 +207,7 @@ u64 cetrafs_node_row_lba(struct super_block *sb, u32 idx)
 /* Stamp 'ne' and write it back as the CAS image: checksum, copy, and
  * zero-fill the rest of the region, so every row writer produces the
  * byte-identical image -- which is what lets any one writer's output
- * serve as another's compare image (cetrafs_write_node_entry()
- * blind-writes the whole block zero-filled for the same reason). */
+ * serve as another's compare image. */
 static void cetrafs_node_image_commit(void *image, unsigned int len, cetrafs_node_entry_t *ne)
 {
     ne->checksum = cetrafs_cpu_to_le64(cetrafs_node_crc(ne));

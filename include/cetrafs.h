@@ -1505,8 +1505,8 @@ typedef struct {
 } CETRA_PACKED cetrafs_bg_header_t;
 
 /* ---- Extents: ext4‑style tree ---- */
-/*  Header is followed by either leaves (cetrafs_extent) when eh_depth == 0,
- *  or index entries (cetrafs_extent_idx) when eh_depth > 0. On‑disk extent
+/*  Header is followed by either leaves (cetrafs_extent_t) when eh_depth == 0,
+ *  or index entries (cetrafs_extent_idx_t) when eh_depth > 0. On‑disk extent
  *  blocks start with the same header.
  */
 
