@@ -488,6 +488,10 @@ read only from a superblock that passed its checksum.
   batched tree edit: after a crash a file's recorded block count can be short
   of its extents. That is expected there, not a fault in the journal, and
   `fsck.cetra -r` repairs it from the extents, as it repairs a torn leaf.
+  A journaled volume replays and recounts every file it holds an entry for;
+  a crash after one file's batch had its entries retired by another file's
+  batch, and before the first file's record was published, leaves the same
+  short count, repaired the same way.
 - `-M`: Node Registry capacity (max cluster nodes), default 64, ≤ `CETRAFS_MAX_READER_NODES` (the read-presence mask width)
 - `-A`: data alignment in KiB, a power of two from 4 to 65536 dividing the BG size, default 1024: the first Block Group starts on it (so every one does) and each data region on the next multiple past its header and bitmap. Set it to the array's UNMAP granularity or stripe; 4 is no alignment. Costs up to one alignment unit per group (1 MiB of 1 GiB by default)
 - `-n`: dry-run (compute & print layout only)
