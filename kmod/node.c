@@ -358,7 +358,7 @@ struct cetrafs_node_reattach_ctx {
     bool twin;         /* out: the row beat since -- another machine took it */
     u64 fence_epoch;   /* out: the epoch in the image the swap committed */
     u64 hb_seq;        /* out: for the caller's log line */
-    u32 incarnation;   /* out: the one this re-attach drew */
+    u32 incarnation;   /* the one this re-attach writes, drawn before the swap */
 };
 
 static int cetrafs_node_reattach_mutate(void *image, unsigned int len, void *priv)
@@ -393,8 +393,10 @@ static int cetrafs_node_reattach_mutate(void *image, unsigned int len, void *pri
     ne.departure = cetrafs_cpu_to_le32(CETRAFS_NODE_DEPART_NONE); /* mounted again */
     /* A new mount is a new incarnation: claims the previous one left
      * carry the old value, and a reclaim may take them while this one's
-     * own claims stay out of its reach (F10). */
-    ctx->incarnation = cetrafs_node_new_incarnation(cetrafs_le32(ne.incarnation));
+     * own claims stay out of its reach (F10). Drawn once by the caller,
+     * from the incarnation the row was judged with -- the mark above
+     * proves it is still the row's -- so every attempt of this swap
+     * writes the same value, the one the caller records. */
     ne.incarnation = cetrafs_cpu_to_le32(ctx->incarnation);
     ne.hb_interval_secs = cetrafs_cpu_to_le32(ctx->hb_interval);
     ne.stale_secs = cetrafs_cpu_to_le32(ctx->stale_secs);
@@ -1403,6 +1405,7 @@ int cetrafs_node_register(struct super_block *sb,
                                                     .caps = cetrafs_node_my_caps(sb)};
 
             cetrafs_row_mark_of(&ctx.expect, &ne);
+            ctx.incarnation = cetrafs_node_new_incarnation(ctx.expect.incarnation);
 
             /* Is the row ours because we LEFT it, or because another
              * machine with our identity is using it right now? A clean

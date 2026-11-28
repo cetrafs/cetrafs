@@ -291,6 +291,25 @@ SC="$(scrub_raw_copies "$K/scrub.c")"
 [ -z "$SC" ] && pass "scrub bitmap: the scrub copies a bitmap block only under its buffer lock" ||
     fail "scrub bitmap: an unlocked copy of a buffer in scrub.c: $(echo $SC) -- use cetrafs_bh_copy_stable()"
 
+# A CAS mutator runs once per attempt: a value it draws at random is a
+# different value each retry, and the caller records only the last
+# (audit 2026-11-22 N-198, the re-attach incarnation). Draw before the swap.
+mutator_draws() { # <files...>: file:mutator drawing a random value
+    awk '/^static int [a-z_0-9]+\(void \*image, unsigned int len, void \*priv\)/ { f = $3; sub(/\(.*/, "", f); m = 1 }
+         m && /^[[:space:]]*\*/ { next }
+         m && /get_random_|new_incarnation\(/ { print FILENAME ":" f }
+         /^}/ { m = 0 }' "$@" | sort -u
+}
+MDP="$(mktemp -d)"
+printf 'static int planted_mutate(void *image, unsigned int len, void *priv)\n{\n    struct ctx *c = priv;\n\n    c->incarnation = cetrafs_node_new_incarnation(0);\n    return 0;\n}\n' >"$MDP/planted.c"
+[ "$(mutator_draws "$MDP/planted.c")" = "$MDP/planted.c:planted_mutate" ] &&
+    pass "CAS mutators: control -- a planted random draw in a mutator is found" ||
+    fail "CAS mutators: control -- the planted draw gave '$(mutator_draws "$MDP/planted.c")'"
+rm -rf "$MDP"
+MD="$(mutator_draws "$K"/*.c)"
+[ -z "$MD" ] && pass "CAS mutators: none draws a random value per attempt" ||
+    fail "CAS mutators: a random draw inside a mutator: $(echo $MD) -- draw it once before the swap"
+
 # An edited extent-tree block leaves its update through
 # cetrafs_tree_edit_end() alone, which stamps its tail for its level and
 # then holds it back: ten open-coded stamp-then-hold pairs, where one
