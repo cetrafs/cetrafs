@@ -37,10 +37,15 @@
 #     error, the state a crash leaves -- and is never adopted (L5: it
 #     used to be logged and the mount carried on); put back, the volume
 #     mounts again.
+#  F. the same, with layout_gen NOT moved -- what mkfs under a mount
+#     leaves, since a fresh volume starts at the generation a never-grown
+#     one has: the heartbeat must still see block 0 is another layout and
+#     stop the mount (audit 2026-11-22 N-210). Control first:
+#     layout_gen_only=1, the old gen-only compare, and the mount runs on.
 #
 # DISCRIMINATION: D passes a bg_data_end past the volume without
 # cetrafs_layout_bounds_check(); E leaves the mount running with the
-# refresh's fatal call removed (2026-11-08).
+# refresh's fatal call removed (2026-11-08); F's control runs on.
 # ct-timeout: 600
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
@@ -194,6 +199,26 @@ ct_mount "$DEV" "$MNT"
 [ "$(info stopped)" = none ] && [ "$(info layout_gen)" = "$gen4" ] &&
     pass "E: with block 0 put back, the volume mounts again at layout_gen $gen4" ||
     fail "E: the volume did not come back after block 0 was put back"
+
+# ------------------------------- F: the same rewrite, layout_gen unmoved
+log "F: a block 0 that changed the inode table at the same layout_gen stops the mount"
+ct_param_set layout_gen_only 1
+"$SBPOKE" "$IMG" inode_table_start "$((ITS + 1))" >/dev/null
+sleep 6 # three beats
+[ "$(info stopped)" = none ] && pass "F: control: comparing layout_gen alone, the mount runs on over another layout" ||
+    fail "F: control: the gen-only compare stopped the mount too ($(info stopped)) -- F cannot tell"
+mark="$(dmesg_mark)"
+ct_param_set layout_gen_only 0
+for _ in $(seq 1 40); do [ "$(info stopped)" != none ] && break; sleep 0.25; done
+said="$(dmesg_since "$mark")"
+[ "$(info stopped)" = error ] && grep -q 'changed at layout_gen [0-9]* without a grow' <<<"$said" &&
+    pass "F: the mount stopped (a fatal error) on a block 0 rewritten at layout_gen $gen4" ||
+    fail "F: a block 0 with a moved inode table at the same layout_gen did not stop the mount (stopped $(info stopped))"
+"$SBPOKE" "$IMG" inode_table_start "$ITS" >/dev/null
+ct_umount "$MNT"
+ct_mount "$DEV" "$MNT"
+[ "$(info stopped)" = none ] && pass "F: with block 0 put back, the volume mounts again" ||
+    fail "F: the volume did not come back after block 0 was put back"
 
 ct_umount "$MNT"
 "$PPOKE" "$IMG" "$INO1" "$WAS1" >/dev/null && "$PPOKE" "$IMG" "$INO2" "$WAS2" >/dev/null ||

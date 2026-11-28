@@ -2547,6 +2547,13 @@ static bool cetrafs_sb_same_layout(const cetrafs_superblock_t *a, const cetrafs_
     return !memcmp(&x, &y, sizeof(x));
 }
 
+/* TEST ONLY: a block 0 at this node's layout_gen is taken as its layout
+ * whatever else it says, as before audit 2026-11-22 N-210 -- the control
+ * of tests/kernel/grow_live_refresh.sh case F. */
+static bool cetrafs_layout_gen_only;
+cetrafs_test_param(layout_gen_only, cetrafs_layout_gen_only, bool, 0644);
+MODULE_PARM_DESC(layout_gen_only, "TEST ONLY: the layout refresh compares layout_gen alone");
+
 /*
  * The copy of block 0 (CETRAFS_SB_REPLICA_NR, A-7), read off the device.
  * 0 and *out filled: a superblock that verifies. -EUCLEAN: anything else
@@ -2793,8 +2800,24 @@ static int cetrafs_layout_refresh_locked(struct super_block *sb)
         if (raw->layout_gen == cur->raw.layout_gen) {
             /* The mark only from a read that verifies: a torn one is
              * re-read on the next beat. */
-            if (!cetrafs_check_sb_crc(raw, sizeof(*raw), raw->checksum))
-                cetrafs_sb_note_status(sbi, raw);
+            if (!cetrafs_check_sb_crc(raw, sizeof(*raw), raw->checksum)) {
+                /* The same layout_gen is not the same layout: a block 0
+                 * that verifies and says something else -- mkfs under a
+                 * mount starts at the generation a never-grown volume
+                 * has -- is the volume changed under us, which only a
+                 * grow may do and a grow moves the generation
+                 * (audit 2026-11-22 N-210). Status and the CAS stamp
+                 * aside: those move at the same generation. */
+                if (READ_ONCE(cetrafs_layout_gen_only) ||
+                    (le32_to_cpu(raw->magic) == CETRAFS_MAGIC && cetrafs_sb_same_layout(raw, &cur->raw))) {
+                    cetrafs_sb_note_status(sbi, raw);
+                } else {
+                    cetrafs_sb_fatal(sb, "the superblock changed at layout_gen %llu without a grow",
+                                     (unsigned long long) le64_to_cpu(raw->layout_gen));
+                    rc = -EUCLEAN;
+                    goto refused;
+                }
+            }
             rc = 0; /* even after a torn read: what is there now is ours */
             goto up_to_date; /* the common case: nothing moved */
         }
@@ -2913,9 +2936,16 @@ static bool cetrafs_layout_current_unlocked(struct super_block *sb)
         brelse(bh);
         if (raw->layout_gen == cur->raw.layout_gen) {
             same = true;
-            /* As the locked path: the mark only from a read that verifies. */
-            if (!cetrafs_check_sb_crc(raw, sizeof(*raw), raw->checksum))
-                cetrafs_sb_note_status(sbi, raw);
+            /* As the locked path: the mark only from a read that
+             * verifies, and a verified block 0 that names another layout
+             * at this generation is the locked path's to judge (N-210). */
+            if (!cetrafs_check_sb_crc(raw, sizeof(*raw), raw->checksum)) {
+                if (READ_ONCE(cetrafs_layout_gen_only) ||
+                    (le32_to_cpu(raw->magic) == CETRAFS_MAGIC && cetrafs_sb_same_layout(raw, &cur->raw)))
+                    cetrafs_sb_note_status(sbi, raw);
+                else
+                    same = false;
+            }
         }
     }
     kfree(raw);
