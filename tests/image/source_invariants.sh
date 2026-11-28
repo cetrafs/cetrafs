@@ -401,6 +401,26 @@ OS="$(owned_sets "$K"/*.c)"
 [ -z "$OS" ] && pass "owned_bgs: every set of a group's owned bit leaves a drained group out" ||
     fail "owned_bgs: set with no drained test: $(echo $OS) -- see cetrafs_bgc_drained()"
 
+# A Zone Group release drops the Zone Group from the cache before it
+# clears its members' drained marks: in between, an owner-map refresh
+# re-marked a member of the still-cached Zone Group allocatable after its
+# swap to FREE had landed.
+uncache_before_clear() { # <file>: "ok" when the release's uncache precedes its drain_clear
+    awk '/^static int cetrafs_zg_try_release_one\(|^int cetrafs_zg_try_release_one\(/ { f = 1 }
+         f && /^}/ { f = 0 }
+         f && /^[[:space:]]*(\*|\/\*)/ { next }
+         f && /cetrafs_sb_uncache_zg_ownership\(/ && !u { u = NR }
+         f && /cetrafs_sb_bg_drain_clear\(/ && !c { c = NR }
+         END { print (u && c && u < c) ? "ok" : "bad" }' "$1"
+}
+UBP="$(mktemp -d)"
+printf 'static int cetrafs_zg_try_release_one(void)\n{\n    cetrafs_sb_bg_drain_clear(sb, b);\n    cetrafs_sb_uncache_zg_ownership(sb, z);\n}\n' >"$UBP/planted.c"
+[ "$(uncache_before_clear "$UBP/planted.c")" = bad ] && pass "ZG release order: control -- a planted clear-before-uncache is found" ||
+    fail "ZG release order: control -- the planted order was not found"
+rm -rf "$UBP"
+[ "$(uncache_before_clear "$K"/zonegroup.c)" = ok ] && pass "ZG release order: the Zone Group leaves the cache before its drained marks clear" ||
+    fail "ZG release order: cetrafs_zg_try_release_one() clears drained marks before uncaching the Zone Group"
+
 # An edited extent-tree block leaves its update through
 # cetrafs_tree_edit_end() alone, which stamps its tail for its level and
 # then holds it back: ten open-coded stamp-then-hold pairs, where one

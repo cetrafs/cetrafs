@@ -2369,7 +2369,15 @@ static int cetrafs_zg_try_release_one(struct super_block *sb, u32 zg_id, u32 my_
     /* Landed either way: it is not ours now. But a swap that found it
      * already someone else's (reclaimed from us meanwhile) gave nothing
      * back, and used to be reported -- and counted -- as a release
-     * (audit N-121). */
+     * (audit N-121).
+     * Out of the cache FIRST, drained marks cleared after: the drained
+     * mark is what keeps a member out of owned_bgs while the Zone Group
+     * is still cached, and an owner-map refresh (a claim's
+     * cetrafs_bg_refresh_owner_map(), which does not take release_rwsem)
+     * re-marks any member of a cached Zone Group that is not drained.
+     * Cleared first, that refresh made allocatable a group whose swap
+     * to FREE had landed. */
+    cetrafs_sb_uncache_zg_ownership(sb, zg_id);
     for (b = 0; b < nbg; b++)
         if (cetrafs_sb_bg_owner(sb, b) == zg_id) {
             cetrafs_bg_release_drop_bitmap(sb, b);
@@ -2380,7 +2388,6 @@ static int cetrafs_zg_try_release_one(struct super_block *sb, u32 zg_id, u32 my_
         pr_info("ZG release: gave back ZG %u (empty, surplus to this node's needs)\n", zg_id);
     else
         pr_warn("ZG release: ZG %u was no longer ours at the swap -- nothing given back\n", zg_id);
-    cetrafs_sb_uncache_zg_ownership(sb, zg_id);
     goto out_unlock;
 
 out_undrain:
