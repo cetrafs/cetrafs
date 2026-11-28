@@ -1857,24 +1857,36 @@ static void fsck_scan_pending_journals(int fd, const cetrafs_superblock_t *sb)
 }
 
 /* Does the device take discards (UNMAP)? From the block layer's queue
- * limits; a plain file or an unreadable answer is no. */
+ * limits: 1 yes, 0 no, -1 cannot tell -- the limit unreadable or
+ * unparsable, or a plain file, which a mount reaches only through a
+ * loop device whose answer this cannot see. Cannot tell is not no
+ * (audit 2026-11-22 N-161): the consumer takes its conservative branch.
+ * TEST ONLY: CETRAFS_TEST_FSCK_DISCARD_LIMIT names a file read in place
+ * of the sysfs limit (a loop device or an image only, as every knob that
+ * can take a safety gate away; tests/image/fsck_rebuild_discard_unknown.sh). */
 static int fsck_device_discards(int fd)
 {
-    char path[96], val[32] = {0};
+    char path[96], val[32] = {0}, *end;
+    const char *alt = fsck_gate_knob("CETRAFS_TEST_FSCK_DISCARD_LIMIT");
+    unsigned long long v;
     struct stat st;
     FILE *f;
 
     if (fstat(fd, &st) || !S_ISBLK(st.st_mode))
-        return 0;
+        return -1;
     snprintf(path, sizeof(path), "/sys/dev/block/%u:%u/queue/discard_max_bytes", major(st.st_rdev),
              minor(st.st_rdev));
-    f = fopen(path, "r");
+    f = fopen(alt ? alt : path, "r");
     if (!f)
-        return 0;
+        return -1;
     if (!fgets(val, sizeof(val), f))
         val[0] = 0;
     fclose(f);
-    return strtoull(val, NULL, 10) > 0;
+    errno = 0;
+    v = strtoull(val, &end, 10);
+    if (errno || end == val || (*end && *end != '\n'))
+        return -1;
+    return v > 0;
 }
 
 static int fsck_rebuild_bg_desc(int fd, const cetrafs_superblock_t *sb, uint64_t desc_lba, uint32_t b,
@@ -1993,11 +2005,26 @@ static int fsck_rebuild_bg_desc(int fd, const cetrafs_superblock_t *sb, uint64_t
      * and only then releases it -- one more discard, at worst. Never in
      * the pool (a pooled group with the flag is refused as damage), and
      * never on a device that takes no discards, where nothing could ever
-     * settle it. */
-    if (!used && fsck_device_discards(fd)) {
-        if (owner == CETRAFS_BG_OWNER_FREE)
-            owner = shard;
-        flags |= CETRAFS_BG_FLAG_DISCARD_PENDING;
+     * settle it. A device whose answer cannot be read is taken as one
+     * that discards (audit 2026-11-22 N-161): pending only keeps the
+     * group out of use, which leaks and never shares, and if the device
+     * really takes none release_discards=now settles it (the mount loads
+     * the mark and the waiver covers it); the pool would hand out a group
+     * an UNMAP of its old life may still land on. */
+    if (!used) {
+        int d = fsck_device_discards(fd);
+
+        if (d < 0)
+            fprintf(stderr,
+                    "WARN: BG%u: cannot tell whether the device takes discards -- rebuilt with a discard "
+                    "pending, out of use until its owner discards it (release_discards=now waives it on a "
+                    "device that takes none)\n",
+                    b);
+        if (d) {
+            if (owner == CETRAFS_BG_OWNER_FREE)
+                owner = shard;
+            flags |= CETRAFS_BG_FLAG_DISCARD_PENDING;
+        }
     }
 
     memset(&bg, 0, sizeof(bg));
@@ -4008,6 +4035,7 @@ int main(int argc, char **argv)
             "CETRAFS_TEST_FSCK_DEAD_DAMAGED_OK",   "CETRAFS_TEST_FSCK_DEAD_SHARE_OK",
             "CETRAFS_TEST_FSCK_CLEAR_OVER_JOURNAL", "CETRAFS_TEST_FSCK_PENDING_JOURNAL_OK",
             "CETRAFS_FSCK_RESTAMP_UNVERIFIED",     "CETRAFS_FSCK_TEST_REBUILD_TRUST_BAD_SECTOR",
+            "CETRAFS_TEST_FSCK_DISCARD_LIMIT",
         };
 
         for (size_t i = 0; i < sizeof(gate_knobs) / sizeof(gate_knobs[0]); i++)
