@@ -3143,11 +3143,12 @@ static void cetrafs_lock_presence_withdraw(struct inode *inode)
  * exactly the part that needs cross-node mutual exclusion, below.
  *
  * Every open (read or write) counts toward lock_local_open_count, and
- * the first one back to zero local openers refreshes this node's in-core
- * stat fields + page cache from the fresh 'raw' read below (inode.c's
- * cetrafs_apply_raw_to_vfs_inode(), gated by raw.mtime actually being
- * newer than what's cached -- see its own comment for why "first local
- * open" alone isn't a safe enough condition on its own).
+ * the first one after zero local openers refreshes this node's in-core
+ * stat fields + page cache from the fresh 'raw' read below
+ * (cetrafs_apply_raw_to_vfs_inode_sure()) when the record's file_seq was
+ * stamped by another node -- a change stamp, not an mtime comparison,
+ * which missed a peer's close within the same second (see the comment
+ * at that call).
  */
 /*
  * Test-only: make the reader-set publish CAS fail, so the path taken

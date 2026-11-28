@@ -1681,10 +1681,14 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
          * covers lock.c and nslock.c, but not the inode bitmap, the ZG
          * record, the pending-free queue or the journal replay claim.
          *
-         * So: one node-local mutex across read-decide-write. It is a
-         * leaf (no CAS mutator takes any lock), and it never runs on
-         * CAW-capable hardware, where the device does this for us and
-         * serialising would throw away the whole point.
+         * So: one node-local mutex across read-decide-write. Under it
+         * run the region's own read and write (its buffer lock) and the
+         * mutator, and some mutators take a spinlock (a file_seq unwrap
+         * or claim note, a free-count flight image); none takes a
+         * mutex or an rwsem, so nothing sleeps on another lock while
+         * holding this one. It never runs on CAW-capable hardware,
+         * where the device does this for us and serialising would throw
+         * away the whole point.
          *
          * The read is still forced-fresh and still retries: a NULL from
          * it usually means another thread cleared the uptodate bit

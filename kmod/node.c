@@ -142,21 +142,20 @@ static int __cetrafs_read_node_entry(struct super_block *sb, u32 idx, cetrafs_no
     if (idx >= le32_to_cpu(raw_sb->node_table_count))
         return -EINVAL;
 
-    /* v0x0007: one row per block. Packed rows shared a
-     * block across nodes, and even though each row has exactly one
-     * legitimate writer (its own node), the un-mutexed heartbeat
-     * renewals' whole-block RMWs could revert a block-mate's concurrent
-     * update -- including a PR-locked row CLAIM, after its verify
-     * readback had already passed. Uncached read as before: this row may
-     * have been written by any peer at any moment.
+    /* One row per block: rows sharing a block let one row's write
+     * revert a block-mate's concurrent update. Uncached: this row may
+     * have been written by any peer at any moment (a renewal, a fence
+     * bump, a reclaim, a declaration).
      *
-     * Checksum-mismatch retries: a peer renews its own row
-     * every heartbeat tick with a blind 4 KiB row write, and readers
-     * (staleness checks, procfs's cluster dump, this very function) are
-     * deliberately lockless -- so a reader can observe that write torn.
-     * The writer always syncs, so a torn observation converges on
-     * re-read; only a persistent mismatch is real corruption
-     * (cetrafs_read_stable(), the loop every such reader shares).
+     * Checksum-mismatch retries: every writer of a row swaps its sector
+     * (cetrafs_cas_record(): the renewal, the fence bump, a re-attach),
+     * and readers (staleness checks, procfs's cluster dump, this very
+     * function) are deliberately lockless. On a device without atomic
+     * compare-and-write the swap is a read and a plain write, which a
+     * reader can observe torn; the writer always syncs, so a torn
+     * observation converges on re-read and only a persistent mismatch
+     * is real corruption (cetrafs_read_stable(), the loop every such
+     * reader shares).
      *
      * Retrying read: a NULL is usually not an I/O error but a
      * concurrent forced-fresh read of the same block clearing uptodate
