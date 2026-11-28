@@ -780,11 +780,11 @@ static void cetrafs_evict_inode(struct inode *inode)
              * are real, but they are not ADJACENT to this: the foreign
              * -opener check between them is another forced-fresh read,
              * so the verdict is at least one device round trip old by
-             * the time the bitmap CAS runs. The scrub lost exactly that
-             * race with 378 microseconds to play with (2026-10-29), and
-             * the fix there was to re-read immediately before the free
-             * and require the record to still be the dead one it judged
-             * -- same nlink, same generation. The same reasoning
+             * the time the claim on the record runs. The scrub lost
+             * exactly that race with 378 microseconds to play with, and
+             * the fix there was to re-read immediately before acting and
+             * require the record to still be the dead one it judged --
+             * same nlink, same generation. The same reasoning
              * applies here, so use the same primitive rather than a
              * second copy of the argument.
              *
