@@ -4556,12 +4556,14 @@ MODULE_PARM_DESC(pf_apply_uncounted, "TEST ONLY: pending-free applies count neit
 /*
  * Apply one pending-free queue entry to this node's OWN bitmaps -- the
  * drain-side half of the delegation above, called by zonegroup.c for a
- * ZG this node owns. Idempotent by construction: each block's bit is
- * tested first and only a genuinely-set bit is cleared and counted, so
- * a crash between applying and consuming the queue entry just means the
- * next drain re-applies it as a no-op instead of double-incrementing
- * the free counters. expect_zg guards against a corrupted/garbage queue
- * entry naming a block outside the queue's own ZG.
+ * ZG this node owns. NOT idempotent: it clears every bit of the range
+ * that is set, and by a second apply a block may belong to a new file.
+ * So the drain consumes an entry (CAS) before it applies it, and an
+ * entry is applied at most once (cetrafs_zg_drain_one() in zonegroup.c);
+ * a crash between the two leaks the blocks, which the scrub
+ * reclaims. Each bit is still tested first, so only set bits are cleared
+ * and counted. expect_zg guards against a corrupted/garbage queue entry
+ * naming a block outside the queue's own ZG.
  *
  * stamp: the entry's free_gen. The entry is applied only while it equals
  * the group's, compared under alloc_mutex together with the bit clears:

@@ -2675,18 +2675,14 @@ static int cetrafs_zg_queue_span(struct super_block *sb, u32 zg_id, u64 *out_sta
  * A pending-free entry is a fixed-size {lba, count, magic} record in a
  * fixed slot array, which is precisely the shape a compare-and-swap
  * wants: appending is "swap an empty slot for a filled one" and
- * consuming is "swap a filled slot back to empty". So neither side needs
- * the device-wide mutex any more.
- *
- * That mutex was the last PR consumer on a hot path, and it was an
- * expensive one: dir-storm has each node unlink the PEER's files, whose
- * blocks live in the peer's ZG, so EVERY free is a foreign free. On the
- * real LUN that measured ~48 ms to lock plus ~48 ms to unlock per
- * extent -- about 96 ms per unlink, which was essentially the whole
- * teardown phase.
+ * consuming is "swap a filled slot back to empty". So neither side takes
+ * a lock: a foreign free -- every free of a peer's file, whose blocks
+ * live in the peer's Zone Group -- costs one swap, not a device-wide
+ * exclusion.
  *
  * A CAS covers one region (cetrafs_cas_region_size(), a logical block --
- * 512 B on the real LUN, so 16 slots of 32 bytes), not the whole 4 KiB block, so the
+ * 512 B on a LUN with 512-byte logical blocks, so 16 slots of 32 bytes,
+ * the last a trailer), not the whole 4 KiB block, so the
  * queue is walked region by region.
  */
 #define CETRAFS_PF_PER_REGION(sb) (cetrafs_cas_region_size(sb) / sizeof(cetrafs_pending_free_t))
@@ -3176,30 +3172,6 @@ static int cetrafs_pf_drain_mutate(void *image, unsigned int len, void *priv)
     return changed ? 0 : 1; /* 1 = nothing to do, not an error */
 }
 
-/*
- * Drain one ZG's queue: CAS the entries OUT of the queue first, then
- * apply exactly what that swap consumed. Lock-free -- see the append
- * path's comment.
- *
- * The CONSUME-before-apply order is deliberate, and it REVERSES the
- * original design. Apply-first rested on "applying is idempotent
- * (the apply tests each bit before clearing it), so a crash between the
- * two just re-applies" -- which is true per drain and FALSE across a
- * reallocation: when the consume CAS loses its race (concurrent
- * appenders rewriting the same 512-byte region kept it -EBUSY under
- * load), the already-applied entries survived in the queue, the owner
- * reallocated the freed block to a live file, and the next drain's
- * "idempotent" re-apply cleared a LIVE block's bit. Caught by ns-fuzz
- * on the 3-node cluster: fsck's "block referenced by an
- * inode but marked FREE" was exactly one applied-but-unconsumed entry.
- *
- * Consume-first makes the failure mode a LEAK instead: a crash (or a
- * lost CAS) between consuming and applying leaves the blocks bitmap-set
- * and referenced by nothing, which the background scrub reclaims --
- * rule 8's safe direction. A consume that keeps losing applies nothing
- * from its region, and the ranges it still holds are held back from
- * every other copy this drain consumed (cetrafs_zg_drain_one()).
- */
 /* TEST ONLY: pause between two applies of one drain batch
  * (tests/kernel/pf_duplicate_applied_once.sh). */
 static unsigned int cetrafs_pf_apply_stall_ms;
@@ -3329,9 +3301,13 @@ static int cetrafs_pf_hold_range(struct maple_tree *mt, u64 lba, u32 count)
  *
  * Consume before apply, never the reverse: a crash (or a lost CAS)
  * between the two leaves blocks set and unreferenced, a leak the scrub
- * reclaims -- rule 8's safe direction; applied-but-unconsumed entries
- * survived into the next drain and freed reallocated blocks (ns-fuzz on
- * three nodes). And one drain at a time (pf_drain_mutex), or two would
+ * reclaims -- rule 8's safe direction. The reverse rested on the apply
+ * being idempotent (it tests each bit before clearing it), which holds
+ * within a drain and not across a reallocation: an applied entry whose
+ * consume CAS kept losing (appenders rewriting its region) survived into
+ * the next drain after the owner had handed the block to a live file,
+ * and its re-apply freed that file's block (ns-fuzz on three nodes). A
+ * consume that keeps losing therefore applies nothing from its region. And one drain at a time (pf_drain_mutex), or two would
  * split the queue and each apply its half blind to the other's.
  *
  * A copy APPENDED after the re-read in 3b is applied by a later drain.

@@ -1782,7 +1782,9 @@ typedef struct {
  *
  * Still unique per write, which is the requirement dirent_seq's comment
  * explains: two nodes can never collide (different high bits), and one
- * node's clock does not repeat. Only equality is ever asked of it. */
+ * node's stamps strictly increase within a mount (cetrafs_sb_stamp_ns()
+ * says what a remount and the 48-bit wrap leave). Only equality is ever
+ * asked of it. */
 #define CETRAFS_FILE_SEQ_NODE_SHIFT 48
 #define CETRAFS_FILE_SEQ_VAL_MASK   ((1ULL << CETRAFS_FILE_SEQ_NODE_SHIFT) - 1)
 #define CETRAFS_FILE_SEQ_NODE(seq)  ((u32) ((seq) >> CETRAFS_FILE_SEQ_NODE_SHIFT))

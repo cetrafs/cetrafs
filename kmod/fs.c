@@ -2053,14 +2053,15 @@ u64 cetrafs_owned_derive_overlap_count(void)
 
 /*
  * Set or clear owned_bgs for every Block Group zg_id owns, after
- * owned_zgs changed. Under owned_lock, against the layout as it stands
+ * owned_zgs changed or was re-asserted. Under owned_lock, against the layout as it stands
  * INSIDE the lock: a refresh publishes a longer layout and derives the
  * new Block Groups' bits under the same lock, so of the two one runs
  * second and sees what the other did. Without it a release that walked
  * the old layout would leave a just-added Block Group of the released
  * Zone Group marked ours -- the allocator then writing into a group this
- * node has given away. O(bg_count) in memory, on a path taken only when
- * ownership changes.
+ * node has given away. O(bg_count) in memory: on a claim or release,
+ * and on every heartbeat tick's re-attach of each Zone Group already
+ * owned (cetrafs_sb_cache_zg_ownership()).
  */
 static void cetrafs_sb_owned_bgs_derive(struct cetrafs_sb_info *sbi, u32 zg_id, bool own)
 {
@@ -7998,10 +7999,9 @@ void cetrafs_sb_set_stale_secs(struct super_block *sb, unsigned int v)
  * claim path (a fresh claim, a stale-peer reclaim, or a plain re-attach
  * to a ZG it already owned) -- see the cetrafs_sb_info field comment
  * for why this is safe to cache rather than re-derive from disk on
- * every call. first_bg_id/bg_count are mkfs-time-fixed and never change
- * post-format, so caching them alongside costs nothing in correctness.
- * Idempotent: safe to call again for a ZG already marked owned (the
- * re-attach-at-every-mount/heartbeat-tick path does exactly that).
+ * every call. Idempotent for owned_zgs: called again for a ZG already
+ * marked owned (every heartbeat tick's re-attach does exactly that), it
+ * leaves the grace alone and re-derives the Block Groups' owned bits.
  */
 void cetrafs_sb_cache_zg_ownership(struct super_block *sb, u32 zg_id)
 {
@@ -8022,8 +8022,8 @@ void cetrafs_sb_cache_zg_ownership(struct super_block *sb, u32 zg_id)
      * but it is the Block Group that will still be able to answer once
      * the range is gone (docs/internal/BG-OWNERSHIP-DESIGN.md), and it
      * stays correct when membership is no longer a contiguous run.
-     * O(bg_count) in memory, on a path taken only when ownership
-     * changes. */
+     * O(bg_count) in memory under owned_lock -- on a claim, and again on
+     * every heartbeat tick's re-attach of a Zone Group already owned. */
     cetrafs_sb_owned_bgs_derive(sbi, zg_id, true);
 }
 
