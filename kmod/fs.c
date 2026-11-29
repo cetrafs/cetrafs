@@ -9220,32 +9220,70 @@ static void cetrafs_sb_defer_overflow(struct super_block *sb, const char *what, 
                      (unsigned long long) ino, max);
 }
 
+/*
+ * The heartbeat's retry queues -- nsrel, flrel, rdrel, prrel, rcrel --
+ * are one shape: a small array whose entries start with the inode
+ * number, one entry per inode, under the queue's own spinlock. What
+ * differs is said where it differs: a full reader-reclaim queue drops
+ * the entry (the next verdict fill asks again), every other one stops
+ * the mount (cetrafs_sb_defer_overflow()); and the namespace-lock take
+ * also marks its pass in flight.
+ *
+ * Put: an inode already queued takes the newer entry (its identity);
+ * false when the queue is full.
+ */
+static bool cetrafs_defq_put_locked(void *q, u32 *count, u32 max, size_t esz, const void *e)
+{
+    u8 *a = q;
+    u32 i;
+
+    for (i = 0; i < *count; i++)
+        if (*(const u64 *) (a + i * esz) == *(const u64 *) e) {
+            memcpy(a + i * esz, e, esz);
+            return true;
+        }
+    if (*count == max)
+        return false;
+    memcpy(a + (size_t) (*count)++ * esz, e, esz);
+    return true;
+}
+
+/* Take up to max entries from the front, for one pass; what was not
+ * taken stays queued (audit 2026-11-06 L26: zeroing the count dropped
+ * every entry past 'max'). */
+static u32 cetrafs_defq_take_locked(void *q, u32 *count, size_t esz, void *out, u32 max)
+{
+    u32 n = min(*count, max);
+
+    memcpy(out, q, n * esz);
+    memmove(q, (u8 *) q + n * esz, (*count - n) * esz);
+    *count -= n;
+    return n;
+}
+
+static void cetrafs_sb_defer_pair(struct super_block *sb, spinlock_t *lock, struct cetrafs_nsrel_pending *q,
+                                  u32 *count, u32 max, u64 ino, u64 generation, const char *what)
+{
+    struct cetrafs_nsrel_pending e = {.ino = ino, .generation = generation};
+    bool ok;
+
+    BUILD_BUG_ON(offsetof(struct cetrafs_nsrel_pending, ino) != 0);
+    spin_lock(lock);
+    ok = cetrafs_defq_put_locked(q, count, max, sizeof(e), &e);
+    spin_unlock(lock);
+    if (!ok)
+        cetrafs_sb_defer_overflow(sb, what, ino, max);
+}
+
 /* Remember a namespace lock whose release did not commit, for the
  * heartbeat to retry. See cetrafs_sb_info.nsrel. */
 void cetrafs_sb_nslock_defer(struct super_block *sb, u64 ino, u64 generation)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
-    u32 i;
 
-    if (!sbi)
-        return;
-
-    spin_lock(&sbi->nsrel_lock);
-    for (i = 0; i < sbi->nsrel_count; i++)
-        if (sbi->nsrel[i].ino == ino) { /* already queued; keep the newer identity */
-            sbi->nsrel[i].generation = generation;
-            spin_unlock(&sbi->nsrel_lock);
-            return;
-        }
-    if (sbi->nsrel_count == CETRAFS_NSLOCK_DEFERRED_MAX) {
-        spin_unlock(&sbi->nsrel_lock);
-        cetrafs_sb_defer_overflow(sb, "namespace lock", ino, CETRAFS_NSLOCK_DEFERRED_MAX);
-        return;
-    }
-    sbi->nsrel[sbi->nsrel_count].ino = ino;
-    sbi->nsrel[sbi->nsrel_count].generation = generation;
-    sbi->nsrel_count++;
-    spin_unlock(&sbi->nsrel_lock);
+    if (sbi)
+        cetrafs_sb_defer_pair(sb, &sbi->nsrel_lock, sbi->nsrel, &sbi->nsrel_count, CETRAFS_NSLOCK_DEFERRED_MAX, ino,
+                              generation, "namespace lock");
 }
 
 /* Remember a file lock whose last close did not finish, for the
@@ -9253,26 +9291,21 @@ void cetrafs_sb_nslock_defer(struct super_block *sb, u64 ino, u64 generation)
 void cetrafs_sb_flock_defer(struct super_block *sb, u64 ino, u64 generation)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
-    u32 i;
 
-    if (!sbi)
-        return;
-    spin_lock(&sbi->flrel_lock);
-    for (i = 0; i < sbi->flrel_count; i++)
-        if (sbi->flrel[i].ino == ino) {
-            sbi->flrel[i].generation = generation;
-            spin_unlock(&sbi->flrel_lock);
-            return;
-        }
-    if (sbi->flrel_count == CETRAFS_FLOCK_DEFERRED_MAX) {
-        spin_unlock(&sbi->flrel_lock);
-        cetrafs_sb_defer_overflow(sb, "file lock", ino, CETRAFS_FLOCK_DEFERRED_MAX);
-        return;
-    }
-    sbi->flrel[sbi->flrel_count].ino = ino;
-    sbi->flrel[sbi->flrel_count].generation = generation;
-    sbi->flrel_count++;
-    spin_unlock(&sbi->flrel_lock);
+    if (sbi)
+        cetrafs_sb_defer_pair(sb, &sbi->flrel_lock, sbi->flrel, &sbi->flrel_count, CETRAFS_FLOCK_DEFERRED_MAX, ino,
+                              generation, "file lock");
+}
+
+/* Remember a presence bit whose withdraw did not land, for the heartbeat.
+ * See cetrafs_lock_retry_presence(). */
+void cetrafs_sb_presence_defer(struct super_block *sb, u64 ino, u64 generation)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    if (sbi)
+        cetrafs_sb_defer_pair(sb, &sbi->prrel_lock, sbi->prrel, &sbi->prrel_count, CETRAFS_PRESENCE_DEFERRED_MAX,
+                              ino, generation, "presence");
 }
 
 /* Remember a stale reader bit the data path left for the heartbeat. Queued
@@ -9281,139 +9314,70 @@ void cetrafs_sb_flock_defer(struct super_block *sb, u64 ino, u64 generation)
 void cetrafs_sb_reader_reclaim_defer(struct super_block *sb, u64 ino)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
-    u32 i;
+    bool ok;
 
     if (!sbi)
         return;
     spin_lock(&sbi->rdrel_lock);
-    for (i = 0; i < sbi->rdrel_count; i++)
-        if (sbi->rdrel[i] == ino) {
-            spin_unlock(&sbi->rdrel_lock);
-            return;
-        }
-    if (sbi->rdrel_count == CETRAFS_RDRECLAIM_MAX) {
-        spin_unlock(&sbi->rdrel_lock);
+    ok = cetrafs_defq_put_locked(sbi->rdrel, &sbi->rdrel_count, CETRAFS_RDRECLAIM_MAX, sizeof(ino), &ino);
+    spin_unlock(&sbi->rdrel_lock);
+    if (!ok)
         pr_warn_ratelimited("%s: reader reclaim for ino=%llu dropped, %u already queued; the next verdict fill asks again\n",
                             sb->s_id, (unsigned long long) ino, CETRAFS_RDRECLAIM_MAX);
-        return;
-    }
-    sbi->rdrel[sbi->rdrel_count++] = ino;
-    spin_unlock(&sbi->rdrel_lock);
-}
-
-/* Take up to max queued inode numbers, for one heartbeat pass. */
-u32 cetrafs_sb_reader_reclaim_take(struct super_block *sb, u64 *out, u32 max)
-{
-    struct cetrafs_sb_info *sbi = sb->s_fs_info;
-    u32 n;
-
-    if (!sbi)
-        return 0;
-    spin_lock(&sbi->rdrel_lock);
-    n = min(sbi->rdrel_count, max);
-    memcpy(out, sbi->rdrel, n * sizeof(*out));
-    memmove(sbi->rdrel, sbi->rdrel + n, (sbi->rdrel_count - n) * sizeof(*out));
-    sbi->rdrel_count -= n;
-    spin_unlock(&sbi->rdrel_lock);
-    return n;
-}
-
-/* Remember a presence bit whose withdraw did not land, for the heartbeat.
- * See cetrafs_lock_retry_presence(). */
-void cetrafs_sb_presence_defer(struct super_block *sb, u64 ino, u64 generation)
-{
-    struct cetrafs_sb_info *sbi = sb->s_fs_info;
-    u32 i;
-
-    if (!sbi)
-        return;
-    spin_lock(&sbi->prrel_lock);
-    for (i = 0; i < sbi->prrel_count; i++)
-        if (sbi->prrel[i].ino == ino) {
-            sbi->prrel[i].generation = generation;
-            spin_unlock(&sbi->prrel_lock);
-            return;
-        }
-    if (sbi->prrel_count == CETRAFS_PRESENCE_DEFERRED_MAX) {
-        spin_unlock(&sbi->prrel_lock);
-        cetrafs_sb_defer_overflow(sb, "presence", ino, CETRAFS_PRESENCE_DEFERRED_MAX);
-        return;
-    }
-    sbi->prrel[sbi->prrel_count].ino = ino;
-    sbi->prrel[sbi->prrel_count].generation = generation;
-    sbi->prrel_count++;
-    spin_unlock(&sbi->prrel_lock);
-}
-
-u32 cetrafs_sb_presence_take_deferred(struct super_block *sb, struct cetrafs_nsrel_pending *out, u32 max)
-{
-    struct cetrafs_sb_info *sbi = sb->s_fs_info;
-    u32 n;
-
-    if (!sbi)
-        return 0;
-    spin_lock(&sbi->prrel_lock);
-    n = min(sbi->prrel_count, max);
-    memcpy(out, sbi->prrel, n * sizeof(*out));
-    memmove(sbi->prrel, sbi->prrel + n, (sbi->prrel_count - n) * sizeof(*out));
-    sbi->prrel_count -= n;
-    spin_unlock(&sbi->prrel_lock);
-    return n;
 }
 
 void cetrafs_sb_reclaim_defer(struct super_block *sb, const struct cetrafs_reclaim_pending *p)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
-    u32 i;
+    bool ok;
 
+    BUILD_BUG_ON(offsetof(struct cetrafs_reclaim_pending, ino) != 0);
     if (!sbi)
         return;
     spin_lock(&sbi->rcrel_lock);
-    for (i = 0; i < sbi->rcrel_count; i++)
-        if (sbi->rcrel[i].ino == p->ino) {
-            sbi->rcrel[i] = *p;
-            spin_unlock(&sbi->rcrel_lock);
-            return;
-        }
-    if (sbi->rcrel_count == CETRAFS_RECLAIM_DEFERRED_MAX) {
-        spin_unlock(&sbi->rcrel_lock);
-        cetrafs_sb_defer_overflow(sb, "inode reclaim claim", p->ino, CETRAFS_RECLAIM_DEFERRED_MAX);
-        return;
-    }
-    sbi->rcrel[sbi->rcrel_count++] = *p;
+    ok = cetrafs_defq_put_locked(sbi->rcrel, &sbi->rcrel_count, CETRAFS_RECLAIM_DEFERRED_MAX, sizeof(*p), p);
     spin_unlock(&sbi->rcrel_lock);
+    if (!ok)
+        cetrafs_sb_defer_overflow(sb, "inode reclaim claim", p->ino, CETRAFS_RECLAIM_DEFERRED_MAX);
+}
+
+/* The takes: up to max entries, for one heartbeat pass. */
+static u32 cetrafs_defq_take(spinlock_t *lock, void *q, u32 *count, size_t esz, void *out, u32 max)
+{
+    u32 n;
+
+    spin_lock(lock);
+    n = cetrafs_defq_take_locked(q, count, esz, out, max);
+    spin_unlock(lock);
+    return n;
+}
+
+u32 cetrafs_sb_reader_reclaim_take(struct super_block *sb, u64 *out, u32 max)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    return sbi ? cetrafs_defq_take(&sbi->rdrel_lock, sbi->rdrel, &sbi->rdrel_count, sizeof(*out), out, max) : 0;
+}
+
+u32 cetrafs_sb_presence_take_deferred(struct super_block *sb, struct cetrafs_nsrel_pending *out, u32 max)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    return sbi ? cetrafs_defq_take(&sbi->prrel_lock, sbi->prrel, &sbi->prrel_count, sizeof(*out), out, max) : 0;
 }
 
 u32 cetrafs_sb_reclaim_take_deferred(struct super_block *sb, struct cetrafs_reclaim_pending *out, u32 max)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
-    u32 n;
 
-    if (!sbi)
-        return 0;
-    spin_lock(&sbi->rcrel_lock);
-    n = min(sbi->rcrel_count, max);
-    memcpy(out, sbi->rcrel, n * sizeof(*out));
-    memmove(sbi->rcrel, sbi->rcrel + n, (sbi->rcrel_count - n) * sizeof(*out));
-    sbi->rcrel_count -= n;
-    spin_unlock(&sbi->rcrel_lock);
-    return n;
+    return sbi ? cetrafs_defq_take(&sbi->rcrel_lock, sbi->rcrel, &sbi->rcrel_count, sizeof(*out), out, max) : 0;
 }
 
 u32 cetrafs_sb_flock_take_deferred(struct super_block *sb, struct cetrafs_nsrel_pending *out, u32 max)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
-    u32 n;
 
-    if (!sbi)
-        return 0;
-    spin_lock(&sbi->flrel_lock);
-    n = min(sbi->flrel_count, max);
-    memcpy(out, sbi->flrel, n * sizeof(*out));
-    memmove(sbi->flrel, sbi->flrel + n, (sbi->flrel_count - n) * sizeof(*out));
-    sbi->flrel_count -= n;
-    spin_unlock(&sbi->flrel_lock);
-    return n;
+    return sbi ? cetrafs_defq_take(&sbi->flrel_lock, sbi->flrel, &sbi->flrel_count, sizeof(*out), out, max) : 0;
 }
 
 /* Take the whole pending set, for one retry pass. Entries the pass
@@ -9426,17 +9390,8 @@ u32 cetrafs_sb_nslock_take_deferred(struct super_block *sb, struct cetrafs_nsrel
 
     if (!sbi)
         return 0;
-
     spin_lock(&sbi->nsrel_lock);
-    n = min(sbi->nsrel_count, max);
-    memcpy(out, sbi->nsrel, n * sizeof(*out));
-    /* What was not taken stays queued, as the flock and rcrel takes
-     * keep it: zeroing the count dropped every entry past 'max' -- a
-     * namespace lock nobody would ever release. Unreachable while the
-     * one caller's buffer is CETRAFS_NSLOCK_DEFERRED_MAX long (audit
-     * 2026-11-06 L26). */
-    memmove(sbi->nsrel, sbi->nsrel + n, (sbi->nsrel_count - n) * sizeof(*out));
-    sbi->nsrel_count -= n;
+    n = cetrafs_defq_take_locked(sbi->nsrel, &sbi->nsrel_count, sizeof(*out), out, max);
     sbi->nsrel_active = n != 0;
     spin_unlock(&sbi->nsrel_lock);
     return n;
