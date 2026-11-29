@@ -596,6 +596,23 @@ atomic64_t cetrafs_deferred_stale_sets = ATOMIC64_INIT(0);
 atomic64_t cetrafs_deferred_window_losses = ATOMIC64_INIT(0); /* F-71: a peer's write inside the window */
 
 /*
+ * One block as the DEVICE has it, past the buffer cache (which holds
+ * this node's image): 0, or the read's error. One try, deliberately for
+ * the two checks before a write -- a failed read writes nothing and the
+ * set stays held for the next boundary, a failed refresh keeps the
+ * snapshot the check then reads against -- and retried by the read-back
+ * after the writes, whose failure is reported as a loss
+ * (cetrafs_window_read_block()). A mismatch here is never a tear of our
+ * own: a held-back block is not written by this node until its boundary
+ * (N-255).
+ */
+static int cetrafs_bh_dev_read(struct buffer_head *bh, void *buf)
+{
+    return bdev_rw_virt(bh->b_bdev, bh->b_blocknr * (bh->b_size >> SECTOR_SHIFT), buf, CETRAFS_BLOCK_SIZE,
+                        REQ_OP_READ);
+}
+
+/*
  * Does the device still hold, for every block of the set, the image it
  * was held back against (d->disk_crc)? A held-back block is written in
  * place, blind, and nothing about a boundary says the device is still
@@ -628,8 +645,7 @@ static int cetrafs_deferred_set_current(struct buffer_head **bhs, const u32 *crc
     for (i = 0; i < n; i++) {
         struct buffer_head *bh = bhs[i];
 
-        if (bdev_rw_virt(bh->b_bdev, bh->b_blocknr * (bh->b_size >> SECTOR_SHIFT), buf, CETRAFS_BLOCK_SIZE,
-                         REQ_OP_READ)) {
+        if (cetrafs_bh_dev_read(bh, buf)) {
             ret = -EIO;
             break;
         }
@@ -847,8 +863,7 @@ static int cetrafs_window_read_block(struct buffer_head *bh, void *buf, u32 wcrc
         if (cetrafs_window_read_injected(1, "block"))
             ret = -EIO;
         else
-            ret = bdev_rw_virt(bh->b_bdev, bh->b_blocknr * (bh->b_size >> SECTOR_SHIFT), buf, CETRAFS_BLOCK_SIZE,
-                               REQ_OP_READ);
+            ret = cetrafs_bh_dev_read(bh, buf);
         if (!ret)
             return ~crc32c(~0U, buf, CETRAFS_BLOCK_SIZE) != wcrc;
         if (READ_ONCE(cetrafs_window_read_no_retry))
@@ -1085,8 +1100,7 @@ static void cetrafs_deferred_refresh_set(struct super_block *sb, struct buffer_h
             buf = kmalloc(CETRAFS_BLOCK_SIZE, GFP_NOFS);
         /* Unreadable: the snapshot stays, and the claim's own read of
          * the same block says what the device does. */
-        if (buf && !bdev_rw_virt(bh->b_bdev, bh->b_blocknr * (bh->b_size >> SECTOR_SHIFT), buf, CETRAFS_BLOCK_SIZE,
-                                 REQ_OP_READ))
+        if (buf && !cetrafs_bh_dev_read(bh, buf))
             crcs[i] = ~crc32c(~0U, buf, CETRAFS_BLOCK_SIZE);
     }
     kfree(buf);
