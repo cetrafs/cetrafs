@@ -3361,6 +3361,24 @@ static int cetrafs_lock_defrag_stop_relock(struct inode *inode, bool held, const
     return 0;
 }
 
+/*
+ * Did a peer last stamp this record's file sector? The question every
+ * boundary that takes a file over asks before applying the record -- an
+ * open, a read-open's re-apply, a lock resume, a flock claim, the
+ * defrag pin. Our own stamp means no peer has published the sector
+ * since we did, so the in-core state is kept (and the apply refuses
+ * unpublished local state anyway); a peer's is applied, which also drops the page cache and marks the tree cold
+ * when the stamp is not the cached one (__cetrafs_apply_raw_to_vfs_inode()).
+ * What the resume and flock boundaries do after it -- forget the noted
+ * stamp, drop the tree, drop clean pages, whoever stamped -- is their
+ * handoff's own reconcile, deliberately on top (N-238).
+ */
+static bool cetrafs_lock_seq_is_peers(struct inode *inode, const cetrafs_inode_t *raw, u32 my_node_id)
+{
+    return CETRAFS_FILE_SEQ_NODE(cetrafs_inode_seq_unwrap(inode, cetrafs_le64(raw->file_seq))) !=
+           (u32) (my_node_id & 0xFFFFu);
+}
+
 int cetrafs_lock_open(struct inode *inode, struct file *file)
 {
     struct cetrafs_inode_info *ci = CETRAFS_I(inode);
@@ -3869,7 +3887,7 @@ reread:
      * reachable in BOTH mount modes.
      */
     if (atomic_read(&ci->lock_local_open_count) == 0 &&
-        CETRAFS_FILE_SEQ_NODE(cetrafs_inode_seq_unwrap(inode, cetrafs_le64(raw.file_seq))) != (u32) (my_node_id & 0xFFFFu)) {
+        cetrafs_lock_seq_is_peers(inode, &raw, my_node_id)) {
         /* -EUCLEAN means the record changed type without changing
          * generation: corruption worth logging, but not worth failing a
          * read on -- the right outcome is simply not to apply it.
@@ -4027,7 +4045,7 @@ reread:
             fret = cetrafs_read_raw_inode(sb, inode->i_ino, &raw);
             if (!fret && cetrafs_le64(raw.generation) != gen)
                 fret = -ESTALE;
-            if (!fret && CETRAFS_FILE_SEQ_NODE(cetrafs_inode_seq_unwrap(inode, cetrafs_le64(raw.file_seq))) != (u32) (my_node_id & 0xFFFFu))
+            if (!fret && cetrafs_lock_seq_is_peers(inode, &raw, my_node_id))
                 fret = cetrafs_apply_raw_to_vfs_inode_sure(inode, &raw);
             if (fret && fret != -EUCLEAN) { /* -EUCLEAN: a type change, ignored as the refresh above does */
                 /* Not a view to open on: withdraw the presence just taken. */
@@ -7341,7 +7359,7 @@ static int cetrafs_lock_resume(struct inode *inode)
          * ours, so this correctly keeps our newer state; and
          * cetrafs_apply_raw_to_vfs_inode() refuses unpublished local
          * state anyway, so unflushed local work is never clobbered. */
-        if (CETRAFS_FILE_SEQ_NODE(cetrafs_inode_seq_unwrap(inode, cetrafs_le64(raw.file_seq))) != (u32) (my_node_id & 0xFFFFu)) {
+        if (cetrafs_lock_seq_is_peers(inode, &raw, my_node_id)) {
             /* And it must have APPLIED: a silent decline left the old
              * i_size in core with the gate about to open. Still
              * suspended, so failing gives the lock back and leaves the
@@ -7609,7 +7627,7 @@ static int cetrafs_lock_explicit_acquire(struct inode *inode, struct file *file)
         ret = cetrafs_read_raw_inode(sb, inode->i_ino, &raw);
         if (!ret && cetrafs_lock_raw_is_inode(inode, &raw))
             ret = -ESTALE;
-        if (!ret && CETRAFS_FILE_SEQ_NODE(cetrafs_inode_seq_unwrap(inode, cetrafs_le64(raw.file_seq))) != (u32) (my_node_id & 0xFFFFu)) {
+        if (!ret && cetrafs_lock_seq_is_peers(inode, &raw, my_node_id)) {
             cetrafs_tree_invalidate_cached(inode, &raw);
             ret = cetrafs_apply_raw_to_vfs_inode_sure(inode, &raw);
         }
@@ -8033,7 +8051,7 @@ int cetrafs_lock_defrag_begin(struct inode *inode)
      * record last stamped by a peer is applied, and a tree that is
      * then cold is dropped here, where no buffer or folio is held.
      */
-    if (CETRAFS_FILE_SEQ_NODE(cetrafs_inode_seq_unwrap(inode, cetrafs_le64(raw.file_seq))) != (u32) (my_node_id & 0xFFFFu)) {
+    if (cetrafs_lock_seq_is_peers(inode, &raw, my_node_id)) {
         /* Applied, or no pass: the final publish takes size and times
          * from core (defrag.c), and a silent decline left the old ones
          * there. */
