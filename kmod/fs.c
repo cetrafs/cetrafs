@@ -3088,7 +3088,9 @@ int cetrafs_sb_layout_grow(struct super_block *sb, const cetrafs_superblock_t *n
     plan.cur = &cur->raw;
     plan.nw = nw;
     plan.claim = claim;
-    plan.claim_renewed = jiffies;
+    /* Nothing here has renewed the claim yet, and growfs's last renewal
+     * may be a whole interval old: the first chance of the walk renews. */
+    plan.claim_renewed = jiffies - CETRAFS_REPAIR_RENEW_SECS * HZ;
     plan.old_count = cur->bg_count;
     plan.new_count = le32_to_cpu(nw->block_group_count);
     plan.nshards = cetrafs_sb_zg_first_count(nw); /* cetrafs_sb_zg_shard(): b % nshards */
