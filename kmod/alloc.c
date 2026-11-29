@@ -4068,7 +4068,7 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
 {
     struct cetrafs_bmap_hold fh = {0}; /* the bitmap block the loop holds */
     struct cetrafs_bg_geom bg;
-    u64 data_start, bit, b, freed = 0, credited = 0;
+    u64 data_start, bit, b, freed = 0, credited = 0, bmap_lba, bmap_blocks;
     u32 bg_id;
     int ret;
 
@@ -4229,6 +4229,8 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
     }
 
     bit = lba - data_start;
+    bmap_lba = bg.start_block + bg.off_data_bmap;
+    bmap_blocks = bg.off_data_region - bg.off_data_bmap;
 
     /*
      * Test each bit before clearing it, and count only the ones that
@@ -4298,7 +4300,12 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
              * does: a fence or a Zone Group given up meanwhile makes the
              * rest of this bitmap someone else's to change. The bits not
              * yet cleared stay set -- a leak the scrub reclaims, never a
-             * block freed under its next owner (audit 2026-11-14 M-2). */
+             * block freed under its next owner (audit 2026-11-14 M-2).
+             * Not the apply's other two (N-173): the group cannot have
+             * left its Zone Group, since a release needs its bitmap empty
+             * and this extent's remaining bits are set; and free_gen
+             * guards a queued COPY arriving late, while this free is the
+             * caller's own reference, live until now. */
             if (!READ_ONCE(cetrafs_free_chunk_recheck_off) &&
                 (cetrafs_sb_is_fenced(sb) ||
                  (cetrafs_sb_caw_available(sb) && !cetrafs_sb_zg_owned_cached(sb, bg.owner_zg)))) {
@@ -4332,8 +4339,8 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
             continue;
         }
         if (READ_ONCE(cetrafs_free_per_bit)) { /* test-only: the old per-bit lookups */
-            ret = cetrafs_bitmap_test_bit(sb, bg.start_block + bg.off_data_bmap,
-                                          bg.off_data_region - bg.off_data_bmap, bit + b, &set);
+            ret = cetrafs_bitmap_test_bit(sb, bmap_lba,
+                                          bmap_blocks, bit + b, &set);
             if (ret)
                 break;
             atomic64_inc(&cetrafs_free_bmap_lookups);
@@ -4342,8 +4349,8 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
                                     (unsigned long long) (lba + b), (unsigned long long) lba, count);
                 continue;
             }
-            ret = cetrafs_bitmap_free_bit(sb, bg.start_block + bg.off_data_bmap,
-                                          bg.off_data_region - bg.off_data_bmap, bit + b);
+            ret = cetrafs_bitmap_free_bit(sb, bmap_lba,
+                                          bmap_blocks, bit + b);
             if (ret)
                 break;
             atomic64_inc(&cetrafs_free_bmap_lookups);
@@ -4359,8 +4366,8 @@ static int __cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count
              */
             u64 off;
 
-            ret = cetrafs_bmap_hold_at(sb, &fh, bg.start_block + bg.off_data_bmap,
-                                       bg.off_data_region - bg.off_data_bmap, bit + b, &off, &cetrafs_free_bmap_lookups);
+            ret = cetrafs_bmap_hold_at(sb, &fh, bmap_lba,
+                                       bmap_blocks, bit + b, &off, &cetrafs_free_bmap_lookups);
             if (ret)
                 break;
             if (!cetrafs_bmap_hold_flip(&fh, off, false)) {
@@ -4514,10 +4521,13 @@ MODULE_PARM_DESC(pf_apply_keeps_deferred, "TEST ONLY: a pending-free apply leave
  * fresh -- the claim from the pool, the Zone Group claim's recount, the
  * mount's walk.
  */
+/* No read-only refusal, unlike __cetrafs_free_data_extent(): its only
+ * caller, the drain, is never reached on a read-only mount -- not at
+ * mount, not from the heartbeat, not from an allocation (N-173). */
 int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 expect_zg, u64 stamp)
 {
     struct cetrafs_bg_geom bg;
-    u64 data_start, bit, b, freed = 0, total = 0;
+    u64 data_start, bit, b, freed = 0, total = 0, bmap_lba, bmap_blocks;
     struct cetrafs_bmap_hold fh = {0}; /* the bitmap block the loop holds */
     u32 bg_id;
     bool deferred_dropped = false;
@@ -4584,6 +4594,8 @@ int cetrafs_apply_pending_free(struct super_block *sb, u64 lba, u32 count, u32 e
     }
 
     bit = lba - data_start;
+    bmap_lba = bg.start_block + bg.off_data_bmap;
+    bmap_blocks = bg.off_data_region - bg.off_data_bmap;
 
 relock:
     cetrafs_sb_alloc_lock(sb);
@@ -4694,8 +4706,8 @@ relock:
         if (cetrafs_sb_trim_holds(sb, lba + b))
             continue; /* free before a FITRIM claimed it: as already free (cetrafs_trim_claim_next()) */
         if (READ_ONCE(cetrafs_pf_apply_per_bit)) { /* test-only: the old per-bit lookups */
-            ret = cetrafs_bitmap_test_bit(sb, bg.start_block + bg.off_data_bmap,
-                                          bg.off_data_region - bg.off_data_bmap, bit + b, &set);
+            ret = cetrafs_bitmap_test_bit(sb, bmap_lba,
+                                          bmap_blocks, bit + b, &set);
             if (ret)
                 break;
             atomic64_inc(&cetrafs_pf_apply_bmap_lookups);
@@ -4704,8 +4716,8 @@ relock:
                     atomic64_inc(&cetrafs_pf_apply_already_free);
                 continue; /* already free: re-applied entry, or double-queued -- skip the count too */
             }
-            ret = cetrafs_bitmap_free_bit(sb, bg.start_block + bg.off_data_bmap,
-                                          bg.off_data_region - bg.off_data_bmap, bit + b);
+            ret = cetrafs_bitmap_free_bit(sb, bmap_lba,
+                                          bmap_blocks, bit + b);
             if (ret)
                 break;
             atomic64_inc(&cetrafs_pf_apply_bmap_lookups);
@@ -4717,8 +4729,8 @@ relock:
              * at every block change and before alloc_mutex is let go. */
             u64 off;
 
-            ret = cetrafs_bmap_hold_at(sb, &fh, bg.start_block + bg.off_data_bmap,
-                                       bg.off_data_region - bg.off_data_bmap, bit + b, &off,
+            ret = cetrafs_bmap_hold_at(sb, &fh, bmap_lba,
+                                       bmap_blocks, bit + b, &off,
                                        &cetrafs_pf_apply_bmap_lookups);
             if (ret)
                 break;
