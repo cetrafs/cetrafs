@@ -415,7 +415,7 @@ void cetrafs_nslock_retry_deferred(struct super_block *sb)
         } else if (ret == 0 || ret == -ESTALE) {
             pr_info("nslock: ino=%llu no longer ours to release (%d) -- dropping the retry\n",
                     (unsigned long long) pend[i].ino, ret);
-        } else {
+        } else if (!cetrafs_retry_hopeless(sb, pend[i].ino, ret, "a namespace lock release")) {
             cetrafs_sb_nslock_defer(sb, pend[i].ino, pend[i].generation);
         }
     }

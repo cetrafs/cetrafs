@@ -3037,7 +3037,7 @@ static void cetrafs_lock_presence_withdraw(struct inode *inode)
 
         ret = cetrafs_lock_cas(inode->i_sb, inode->i_ino, &rctx, &raw);
     }
-    if (ret < 0 && ret != -ESTALE) {
+    if (ret < 0 && ret != -ESTALE && !cetrafs_retry_hopeless(sb, inode->i_ino, ret, "a presence withdraw")) {
         pr_warn_ratelimited("ino=%llu could not withdraw this node from the opener set: %d -- retrying from the "
                             "heartbeat\n",
                             (unsigned long long) inode->i_ino, ret);
@@ -4939,10 +4939,11 @@ void cetrafs_lock_retry_deferred(struct super_block *sb)
 
         if (IS_ERR(inode)) {
             if (PTR_ERR(inode) != -ESTALE && PTR_ERR(inode) != -ENOENT) {
-                cetrafs_sb_flock_defer(sb, pend[i].ino, pend[i].generation);
+                if (!cetrafs_retry_hopeless(sb, pend[i].ino, PTR_ERR(inode), "a lock release"))
+                    cetrafs_sb_flock_defer(sb, pend[i].ino, pend[i].generation);
             } else {
                 ret = cetrafs_lock_clear_raw(sb, pend[i].ino, pend[i].generation);
-                if (ret && ret != -ESTALE)
+                if (ret && ret != -ESTALE && !cetrafs_retry_hopeless(sb, pend[i].ino, ret, "a lock release"))
                     cetrafs_sb_flock_defer(sb, pend[i].ino, pend[i].generation);
                 else
                     pr_info("lock release: ino=%llu is gone; its lock was cleared by the heartbeat\n",
@@ -4989,9 +4990,9 @@ void cetrafs_lock_retry_deferred(struct super_block *sb)
                     ret = cetrafs_lock_clear_on_disk(inode);
                 if (!ret && published)
                     cetrafs_lock_settle_close(inode, true); /* the close's bit, after its publish */
-                if (ret)
+                if (ret && !cetrafs_retry_hopeless(sb, pend[i].ino, ret, "a lock release"))
                     cetrafs_sb_flock_defer(sb, pend[i].ino, pend[i].generation);
-                else
+                else if (!ret)
                     pr_info("lock release: ino=%llu %s finished by the heartbeat\n", (unsigned long long) inode->i_ino,
                             published ? "close publish and flock clear" : "flock clear");
             }
@@ -5009,9 +5010,9 @@ void cetrafs_lock_retry_deferred(struct super_block *sb)
              * keeps a resume out meanwhile. */
             ret = cetrafs_lock_clear_on_disk(inode);
             mutex_unlock(&ci->lock_mutex);
-            if (ret)
+            if (ret && !cetrafs_retry_hopeless(sb, pend[i].ino, ret, "a lock release"))
                 cetrafs_sb_flock_defer(sb, pend[i].ino, pend[i].generation);
-            else
+            else if (!ret)
                 pr_info("lock release: ino=%llu a failed resume's lock was given back by the heartbeat\n",
                         (unsigned long long) inode->i_ino);
             iput(inode);
@@ -5040,9 +5041,9 @@ void cetrafs_lock_retry_deferred(struct super_block *sb)
         if (!ret)
             cetrafs_lock_settle_close(inode, true);
         mutex_unlock(&ci->lock_mutex);
-        if (ret)
+        if (ret && !cetrafs_retry_hopeless(sb, pend[i].ino, ret, "a lock release"))
             cetrafs_sb_flock_defer(sb, pend[i].ino, pend[i].generation);
-        else
+        else if (!ret)
             pr_info("lock release: ino=%llu close finished by the heartbeat%s\n", (unsigned long long) inode->i_ino,
                     cleared ? "" : " (the lock was no longer ours)");
         iput(inode);
@@ -6227,11 +6228,12 @@ void cetrafs_lock_retry_presence(struct super_block *sb)
             int ret;
 
             if (PTR_ERR(inode) != -ESTALE && PTR_ERR(inode) != -ENOENT) {
-                cetrafs_sb_presence_defer(sb, pend[i].ino, pend[i].generation);
+                if (!cetrafs_retry_hopeless(sb, pend[i].ino, PTR_ERR(inode), "a presence withdraw"))
+                    cetrafs_sb_presence_defer(sb, pend[i].ino, pend[i].generation);
                 continue;
             }
             ret = cetrafs_lock_cas(sb, pend[i].ino, &rctx, NULL);
-            if (ret < 0 && ret != -ESTALE)
+            if (ret < 0 && ret != -ESTALE && !cetrafs_retry_hopeless(sb, pend[i].ino, ret, "a presence withdraw"))
                 cetrafs_sb_presence_defer(sb, pend[i].ino, pend[i].generation);
             continue;
         }

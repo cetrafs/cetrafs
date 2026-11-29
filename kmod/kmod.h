@@ -765,6 +765,10 @@ struct cetrafs_nsrel_pending {
     u64 generation;
 };
 void cetrafs_sb_nslock_defer(struct super_block *sb, u64 ino, u64 generation);
+/* fs.c: a retry pass's failure that no retry cures (a damaged record):
+ * counted, said, and the entry dropped. True: do not requeue. */
+bool cetrafs_retry_hopeless(struct super_block *sb, u64 ino, int err, const char *what);
+extern bool cetrafs_reclaim_retry_no_terminal;
 u32 cetrafs_sb_nslock_take_deferred(struct super_block *sb, struct cetrafs_nsrel_pending *out, u32 max);
 void cetrafs_sb_nslock_retry_begin(struct super_block *sb);
 void cetrafs_sb_nslock_retry_end(struct super_block *sb);

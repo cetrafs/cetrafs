@@ -943,9 +943,6 @@ static void cetrafs_reclaim_give_back(struct super_block *sb, u64 ino, u64 gener
 static bool cetrafs_reclaim_retry_damaged_once;
 cetrafs_test_param(reclaim_retry_damaged_once, cetrafs_reclaim_retry_damaged_once, bool, 0644);
 MODULE_PARM_DESC(reclaim_retry_damaged_once, "TEST ONLY: the next heartbeat give-back retry finds the record damaged");
-static bool cetrafs_reclaim_retry_no_terminal;
-cetrafs_test_param(reclaim_retry_no_terminal, cetrafs_reclaim_retry_no_terminal, bool, 0644);
-MODULE_PARM_DESC(reclaim_retry_no_terminal, "TEST ONLY: a give-back retry that can never succeed is requeued anyway");
 
 /* The heartbeat's half of cetrafs_reclaim_give_back(). */
 void cetrafs_alloc_retry_reclaim(struct super_block *sb)

@@ -9275,6 +9275,35 @@ static void cetrafs_sb_defer_pair(struct super_block *sb, spinlock_t *lock, stru
         cetrafs_sb_defer_overflow(sb, what, ino, max);
 }
 
+/* TEST ONLY: a retry that can never succeed is requeued anyway, as
+ * before audit 2026-11-22 N-102 and N-241 -- the control of
+ * tests/kernel/reclaim_giveback_retry.sh and retry_damaged_dropped.sh. */
+bool cetrafs_reclaim_retry_no_terminal;
+cetrafs_test_param(reclaim_retry_no_terminal, cetrafs_reclaim_retry_no_terminal, bool, 0644);
+MODULE_PARM_DESC(reclaim_retry_no_terminal, "TEST ONLY: a heartbeat retry that can never succeed is requeued anyway");
+
+/*
+ * A heartbeat retry's failure that no retry can cure: the record fails
+ * its checks (-EUCLEAN -- a read retries a tear before it says that, and
+ * a swap refuses to stamp over a damaged image). Requeued, the entry
+ * took a slot and an I/O every heartbeat for good, and enough of them
+ * filled the queue, which stops the mount (cetrafs_sb_defer_overflow()).
+ * So it is counted as damage, said once, and dropped: what it would
+ * have cleared stays on the record for fsck, as it would have anyway.
+ * The inode reclaim retry made this call first (N-102); the lock,
+ * presence and namespace-lock retries make it too (N-241). True when
+ * the caller must not requeue.
+ */
+bool cetrafs_retry_hopeless(struct super_block *sb, u64 ino, int err, const char *what)
+{
+    if (err != -EUCLEAN || READ_ONCE(cetrafs_reclaim_retry_no_terminal))
+        return false;
+    pr_err("%s: %s for ino=%llu cannot be retried (%d) -- the record is damaged; left for fsck\n", sb->s_id, what,
+           (unsigned long long) ino, err);
+    cetrafs_sb_corrupt(sb, ino);
+    return true;
+}
+
 /* Remember a namespace lock whose release did not commit, for the
  * heartbeat to retry. See cetrafs_sb_info.nsrel. */
 void cetrafs_sb_nslock_defer(struct super_block *sb, u64 ino, u64 generation)
