@@ -1772,6 +1772,9 @@ MODULE_PARM_DESC(journal_batch_crash_before_targets,
  * way (its header no longer matches its payload, or ours replaced it),
  * and *lost says so. st: the entry writes' statuses, payload then header
  * per entry (cetrafs_write_bhs_status()). */
+/* Not cetrafs_journal_retire_slot() per entry: the zeroing runs outside
+ * j->lock -- the slots are busy, so this batch is their only writer --
+ * and the waiters are woken once for the lot. */
 static unsigned int cetrafs_journal_batch_retire(struct super_block *sb, struct cetrafs_journal *j,
                                                  const u64 *slots, struct buffer_head **bhs, unsigned int k,
                                                  const bool *reused, const int *st, unsigned int *kept,
@@ -1846,6 +1849,9 @@ static void cetrafs_journal_drain_locked(struct super_block *sb, struct cetrafs_
         struct blk_plug plug;
         unsigned int i;
 
+        /* Not cetrafs_journal_retire_slot() per entry: a chunk's headers
+         * go out as one plugged round and one wait, and their slots are
+         * settled together under one hold of j->lock. */
         blk_start_plug(&plug);
         for (i = 0; i < m; i++) {
             if (fenced)
