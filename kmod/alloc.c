@@ -22,6 +22,7 @@
  */
 #define pr_fmt(fmt) "cetrafs: " fmt
 
+#include <linux/blkdev.h>
 #include <linux/buffer_head.h>
 #include <linux/crc32c.h>
 #include <linux/delay.h>
@@ -5987,6 +5988,36 @@ int cetrafs_bg_release_empty(struct super_block *sb, u32 zg_id, bool keep_empty,
 }
 
 /*
+ * Drop and read ahead, as one plugged batch, the descriptors of Block
+ * Groups [from, to) this node does not write: not its own (PERF(3),
+ * docs/PERFORMANCE.md) and, when asked, not one drained for a release.
+ * The table scans below call it one window ahead of their reads, as the
+ * mount's layout walk does (fs.c, audit P4): a window rather than the
+ * whole table at once, so a scan that stops early reads only what it
+ * reached, and every window yields the CPU (N-229).
+ */
+#define CETRAFS_BG_PREFETCH_WINDOW 256
+
+static void cetrafs_bg_desc_prefetch(struct super_block *sb, u32 from, u32 to, bool skip_drained)
+{
+    struct blk_plug plug;
+    u32 b;
+
+    blk_start_plug(&plug);
+    for (b = from; b < to; b++) {
+        u64 lba;
+
+        if (cetrafs_sb_bg_is_ours(sb, b) || (skip_drained && cetrafs_sb_bg_drained(sb, b)))
+            continue;
+        lba = cetrafs_sb_bg_desc_lba(sb, b);
+        cetrafs_invalidate_block(sb, lba);
+        sb_breadahead(sb, lba);
+    }
+    blk_finish_plug(&plug);
+    cond_resched();
+}
+
+/*
  * Bring the in-core Block Group -> Zone Group map up to date with the
  * descriptors. Called when a Zone Group is about to ENTER this node's
  * ownership, before its members are derived from the map.
@@ -6019,22 +6050,15 @@ void cetrafs_bg_refresh_owner_map(struct super_block *sb)
     nbg = le32_to_cpu(raw_sb->block_group_count);
 
     for (b = 0; b < nbg; b++) {
-        u64 lba;
+        struct cetrafs_bg_geom geom;
+        u32 owner;
 
+        if (b % CETRAFS_BG_PREFETCH_WINDOW == 0)
+            cetrafs_bg_desc_prefetch(sb, b, min_t(u32, nbg, b + CETRAFS_BG_PREFETCH_WINDOW), true);
         /* Ours, or ours and drained for a release: this node is their
          * only writer, and a drained one's owner and discard mark are
          * the release's to change, not a refresh's from a read that may
          * predate them. */
-        if (cetrafs_sb_bg_is_ours(sb, b) || cetrafs_sb_bg_drained(sb, b))
-            continue;
-        lba = cetrafs_sb_bg_desc_lba(sb, b);
-        cetrafs_invalidate_block(sb, lba);
-        sb_breadahead(sb, lba);
-    }
-    for (b = 0; b < nbg; b++) {
-        struct cetrafs_bg_geom geom;
-        u32 owner;
-
         if (cetrafs_sb_bg_is_ours(sb, b) || cetrafs_sb_bg_drained(sb, b))
             continue;
         if (cetrafs_read_bg_geom(sb, b, &geom) != 0) {
@@ -6440,29 +6464,23 @@ int cetrafs_bg_claim_free(struct super_block *sb, u32 zg_id, u32 *out_bg_id)
         return -EINVAL;
     nbg = le32_to_cpu(raw_sb->block_group_count);
 
-    /* Every descriptor that is not ours dropped and read ahead first, as
-     * one batch: an ENOSPC paid a serial forced-fresh read per Block
-     * Group here, under the writer's locks (audit 2026-11-14 A4). The
-     * claim swap decides; this only finds the candidate. */
+    /* Every descriptor that is not ours dropped and read ahead in
+     * batches, a window ahead of the claims: an ENOSPC paid a serial
+     * forced-fresh read per Block Group here, under the writer's locks
+     * (audit 2026-11-14 A4). The claim swap decides; this only finds the
+     * candidate. */
     prefetched = !READ_ONCE(cetrafs_zg_prefetch_off);
-    if (prefetched) {
-        for (b = 0; b < nbg; b++) {
-            u64 lba;
-
-            if (cetrafs_sb_bg_is_ours(sb, b))
-                continue;
-            lba = cetrafs_sb_bg_desc_lba(sb, b);
-            cetrafs_invalidate_block(sb, lba);
-            sb_breadahead(sb, lba);
-        }
-    }
     for (b = 0; b < nbg; b++) {
         int ret;
 
+        if (b % CETRAFS_BG_PREFETCH_WINDOW == 0) {
+            if (prefetched)
+                cetrafs_bg_desc_prefetch(sb, b, min_t(u32, nbg, b + CETRAFS_BG_PREFETCH_WINDOW), false);
+            else
+                cond_resched();
+        }
         if (cetrafs_sb_bg_is_ours(sb, b))
             continue;
-        if ((b & 1023) == 1023)
-            cond_resched();
         ret = __cetrafs_bg_claim_one(sb, zg_id, b, prefetched);
         if (ret == -EAGAIN)
             continue;
