@@ -1022,6 +1022,34 @@ static void cetrafs_journal_hold_slot(struct cetrafs_journal *j, u64 slot, u64 l
     wake_up(&j->slot_wq);
 }
 
+/* cetrafs_journal_hold_slot(), taking j->lock itself. */
+static void cetrafs_journal_keep_slot(struct cetrafs_journal *j, u64 slot, u64 lba)
+{
+    mutex_lock(&j->lock);
+    cetrafs_journal_hold_slot(j, slot, lba);
+    mutex_unlock(&j->lock);
+}
+
+/* Spend the entry in 'slot' and give the slot back; if the zeroed header
+ * cannot be shown to have landed, the entry may be live, and the slot is
+ * held for target 'lba' as a kept entry's is. Nonzero then. */
+static int cetrafs_journal_retire_slot(struct super_block *sb, struct cetrafs_journal *j, u64 slot, u64 header_lba,
+                                       u64 lba)
+{
+    int ret;
+
+    mutex_lock(&j->lock);
+    ret = cetrafs_journal_zero_header(sb, header_lba);
+    if (ret)
+        cetrafs_journal_hold_slot(j, slot, lba);
+    else
+        clear_bit(slot, j->busy);
+    mutex_unlock(&j->lock);
+    if (!ret)
+        wake_up(&j->slot_wq);
+    return ret;
+}
+
 /*
  * A take that reused a kept entry's slot and then gave up before writing
  * anything: the kept entry is still live on the device -- it is for a
@@ -1443,9 +1471,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
          * keeps its prior image exactly as a crash here would leave it.
          * The slot is deliberately retained (see skip_consume). */
         cetrafs_bh_abort_update(bh);
-        mutex_lock(&j->lock);
-        cetrafs_journal_hold_slot(j, slot, 0); /* kept on purpose: never superseded */
-        mutex_unlock(&j->lock);
+        cetrafs_journal_keep_slot(j, slot, 0); /* kept on purpose: never superseded */
         pr_warn_ratelimited("journal: journal_skip_target_write set -- txn %llu committed, target %llu NOT written\n",
                             (unsigned long long) txn_id, (unsigned long long) bh->b_blocknr);
         return 0;
@@ -1461,9 +1487,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
             cetrafs_sb_fatal(sb, "journal: cache flush before the write of block %llu failed (%d)",
                              (unsigned long long) bh->b_blocknr, ferr);
             cetrafs_bh_abort_update(bh);
-            mutex_lock(&j->lock);
-            cetrafs_journal_hold_slot(j, slot, bh->b_blocknr);
-            mutex_unlock(&j->lock);
+            cetrafs_journal_keep_slot(j, slot, bh->b_blocknr);
             return ferr;
         }
     }
@@ -1477,9 +1501,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
          * have left, then fail exactly as a real error does below. */
         cetrafs_bh_abort_update(bh);
         if (journaled) {
-            mutex_lock(&j->lock);
-            cetrafs_journal_hold_slot(j, slot, bh->b_blocknr);
-            mutex_unlock(&j->lock);
+            cetrafs_journal_keep_slot(j, slot, bh->b_blocknr);
         }
         pr_err("journal: journal_fail_target_write set -- target %llu refused, txn %llu stays LIVE for replay\n",
                (unsigned long long) bh->b_blocknr, (unsigned long long) txn_id);
@@ -1517,18 +1539,10 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
              * the cached after-image is forgotten, so the next read is the
              * device's.
              */
-            if (journaled) {
-                mutex_lock(&j->lock);
-                if (cetrafs_journal_zero_header(sb, header_lba)) {
-                    cetrafs_journal_hold_slot(j, slot, bh->b_blocknr);
-                    mutex_unlock(&j->lock);
-                    cetrafs_sb_fatal(sb, "journal: block %llu refused (%d) and its entry could not be retired",
-                                     (unsigned long long) bh->b_blocknr, werr);
-                    return -EIO;
-                }
-                clear_bit(slot, j->busy);
-                mutex_unlock(&j->lock);
-                wake_up(&j->slot_wq);
+            if (journaled && cetrafs_journal_retire_slot(sb, j, slot, header_lba, bh->b_blocknr)) {
+                cetrafs_sb_fatal(sb, "journal: block %llu refused (%d) and its entry could not be retired",
+                                 (unsigned long long) bh->b_blocknr, werr);
+                return -EIO;
             }
             cetrafs_forget_block(sb, bh->b_blocknr);
             atomic64_inc(&cetrafs_journal_op_refusals);
@@ -1540,9 +1554,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
         }
         if (werr) {
             if (journaled) {
-                mutex_lock(&j->lock);
-                cetrafs_journal_hold_slot(j, slot, bh->b_blocknr);
-                mutex_unlock(&j->lock);
+                cetrafs_journal_keep_slot(j, slot, bh->b_blocknr);
             }
             pr_err("journal: target %llu failed to write (%d) -- txn %llu stays LIVE for replay\n",
                    (unsigned long long) bh->b_blocknr, werr, (unsigned long long) txn_id);
@@ -1560,9 +1572,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
          * header -- leaving only ONE live entry at crash time, which is
          * not the state a real crash produces. Entries accumulate until
          * the area fills, and then writes fail. */
-        mutex_lock(&j->lock);
-        cetrafs_journal_hold_slot(j, slot, 0); /* kept on purpose: never superseded */
-        mutex_unlock(&j->lock);
+        cetrafs_journal_keep_slot(j, slot, 0); /* kept on purpose: never superseded */
         pr_warn_ratelimited("journal: journal_skip_consume set -- leaving txn %llu (target %llu) LIVE in slot %llu\n",
                             (unsigned long long) txn_id, (unsigned long long) bh->b_blocknr,
                             (unsigned long long) slot);
@@ -1695,15 +1705,7 @@ journal_failed:
      * failed -- so retire it before giving the slot back; if even that
      * cannot be shown, hold the slot as a kept entry's is held. */
     cetrafs_bh_abort_update(bh);
-    mutex_lock(&j->lock);
-    if (cetrafs_journal_zero_header(sb, header_lba)) {
-        cetrafs_journal_hold_slot(j, slot, bh->b_blocknr);
-        mutex_unlock(&j->lock);
-    } else {
-        clear_bit(slot, j->busy);
-        mutex_unlock(&j->lock);
-        wake_up(&j->slot_wq);
-    }
+    (void) cetrafs_journal_retire_slot(sb, j, slot, header_lba, bh->b_blocknr); /* held if it fails */
     pr_err_ratelimited("journal: could not write an entry for block %llu -- refusing to write it unjournaled\n",
                        (unsigned long long) bh->b_blocknr);
     /* A refused entry write is kind 3 of docs/internal/ERRORS.md -- the
@@ -2250,9 +2252,7 @@ static int cetrafs_journal_batch_chunk(struct super_block *sb, struct cetrafs_jo
         int werr = hb[i] ? cetrafs_wait_deferred_target(sb, bhs[i], &tio[i]) : (int) PTR_ERR(pb[i]);
 
         if (werr) {
-            mutex_lock(&j->lock);
-            cetrafs_journal_hold_slot(j, slots[i], bhs[i]->b_blocknr);
-            mutex_unlock(&j->lock);
+            cetrafs_journal_keep_slot(j, slots[i], bhs[i]->b_blocknr);
             pr_err("journal: tree block %llu failed to write (%d) -- its entry stays live for replay\n",
                    (unsigned long long) bhs[i]->b_blocknr, werr);
             if (!ret)
