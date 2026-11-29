@@ -4996,6 +4996,70 @@ cetrafs_test_param(recount_inflight_drop, cetrafs_recount_inflight_drop, bool, 0
 MODULE_PARM_DESC(recount_inflight_drop, "TEST ONLY: an ENOSPC recount drops the delta accrued during its flight");
 
 /*
+ * The two steps the ENOSPC recount and the ownership reconcile share.
+ * What differs between them -- which locks are held across the swap,
+ * whether the epoch keeps what accrued meanwhile, who corrects the Zone
+ * Group aggregate -- stays with each caller.
+ *
+ * The count: Block Group bg_id's free blocks as its bitmap says, and
+ * the drift of its descriptor's count from that. Loud on a drift: that
+ * is a real inconsistency being repaired, not routine bookkeeping, and
+ * its size is the only evidence left of what the crash cost.
+ */
+static int cetrafs_bg_count_truth(struct super_block *sb, u32 bg_id, long *truth, s64 *delta, u64 *seq)
+{
+    struct cetrafs_bg_geom bg;
+    int ret;
+
+    ret = cetrafs_read_bg_geom(sb, bg_id, &bg);
+    if (ret)
+        return ret;
+    *truth = cetrafs_bitmap_count_free(sb, bg.start_block + bg.off_data_bmap, bg.off_data_region - bg.off_data_bmap,
+                                       bg.data_block_count);
+    if (*truth < 0)
+        return (int) *truth;
+    *delta = (s64) *truth - (s64) bg.free_data_blocks;
+    if (*delta)
+        pr_warn("BG %u: cached free_data_blocks=%llu but its bitmap says %ld -- correcting (drift %lld)\n", bg_id,
+                bg.free_data_blocks, *truth, *delta);
+    if (seq)
+        *seq = bg.reconcile_seq;
+    return 0;
+}
+
+/*
+ * The write: the truth by compare-and-swap, which also ADVANCES the
+ * ownership epoch (cetrafs_bg_count_mutate()), its new value in *seq.
+ * 'flight' says the caller began one, having taken 'taken' out of the
+ * accrued delta: a failed swap gives it back (not recounted, the delta
+ * still stands). 'say_drop' logs a taken delta as dropped.
+ */
+static int cetrafs_bg_count_write(struct super_block *sb, u32 bg_id, long truth, bool flight, s64 taken,
+                                  bool say_drop, u64 *seq)
+{
+    struct cetrafs_bg_count_ctx ctx = {.absolute = true, .value = (s64) truth, .bg_id = bg_id};
+    unsigned int pause;
+    int ret;
+
+    ret = cetrafs_cas_record_seeded(sb, cetrafs_sb_bg_desc_lba(sb, bg_id), NULL, 0, cetrafs_bg_count_mutate, &ctx);
+    if (ret) {
+        if (flight)
+            cetrafs_sb_bg_flight_settle_end(sb, bg_id, taken);
+        return ret;
+    }
+    pause = cetrafs_test_take(cetrafs_reconcile_written_stall_ms);
+    if (pause) {
+        pr_info("reconcile: BG %u written, pausing %u ms (test)\n", bg_id, pause);
+        msleep(pause); /* test-only; see the parameter */
+    }
+    if (taken && say_drop)
+        pr_warn("BG %u: dropping an accrued free delta of %lld -- the count was recounted (epoch -> %llu)\n", bg_id,
+                (long long) taken, (unsigned long long) ctx.out_seq);
+    *seq = ctx.out_seq;
+    return 0;
+}
+
+/*
  * The recount after an allocation found a Block Group full that its
  * count called free. The aggregate of its Zone Group summed the same
  * wrong count, and is corrected by the same amount: the truth less what
@@ -5014,12 +5078,10 @@ MODULE_PARM_DESC(recount_inflight_drop, "TEST ONLY: an ENOSPC recount drops the 
  */
 int cetrafs_bg_recount_after_enospc(struct super_block *sb, u32 bg_id, s64 *out_delta)
 {
-    struct cetrafs_bg_geom bg;
-    struct cetrafs_bg_count_ctx ctx = {.absolute = true, .bg_id = bg_id};
-    u64 bmap_lba, bmap_blocks;
     bool alloc_held = true, flight, hold, drop;
     long truth;
     s64 delta = 0, taken = 0, dropped = 0, agg = 0;
+    u64 seq;
     u32 zg;
     int ret;
 
@@ -5032,23 +5094,9 @@ int cetrafs_bg_recount_after_enospc(struct super_block *sb, u32 bg_id, s64 *out_
     ret = cetrafs_sb_bg_flush_lock(sb, bg_id);
     if (ret)
         goto unlock_alloc;
-    ret = cetrafs_read_bg_geom(sb, bg_id, &bg);
+    ret = cetrafs_bg_count_truth(sb, bg_id, &truth, &delta, NULL);
     if (ret)
         goto put_flush;
-    bmap_lba = bg.start_block + bg.off_data_bmap;
-    bmap_blocks = bg.off_data_region - bg.off_data_bmap;
-    truth = cetrafs_bitmap_count_free(sb, bmap_lba, bmap_blocks, bg.data_block_count);
-    if (truth < 0) {
-        ret = (int) truth;
-        goto put_flush;
-    }
-    delta = (s64) truth - (s64) bg.free_data_blocks;
-    if (delta)
-        /* Loud: this is a real inconsistency being repaired, not routine
-         * bookkeeping, and the size of the drift is the only evidence
-         * left of what the crash cost. */
-        pr_warn("BG %u: cached free_data_blocks=%llu but its bitmap says %ld -- correcting (drift %lld)\n", bg_id,
-                bg.free_data_blocks, truth, delta);
 
     /* class 52: the count and the delta it already holds are taken
      * together, under the mutex that makes every accrual. From here the
@@ -5072,34 +5120,17 @@ int cetrafs_bg_recount_after_enospc(struct super_block *sb, u32 bg_id, s64 *out_
         }
     }
 
-    /* The write: a compare-and-swap that also ADVANCES the ownership
-     * epoch (see cetrafs_bg_count_mutate()). */
-    ctx.value = truth;
-    ret = cetrafs_cas_record_seeded(sb, cetrafs_sb_bg_desc_lba(sb, bg_id), NULL, 0, cetrafs_bg_count_mutate, &ctx);
-    if (ret) {
-        if (flight)
-            cetrafs_sb_bg_flight_settle_end(sb, bg_id, taken); /* not recounted: the delta still stands */
+    ret = cetrafs_bg_count_write(sb, bg_id, truth, flight, taken, drop, &seq);
+    if (ret)
         goto put_flush;
-    }
-    {
-        unsigned int pause = cetrafs_test_take(cetrafs_reconcile_written_stall_ms);
-
-        if (pause) {
-            pr_info("reconcile: BG %u written, pausing %u ms (test)\n", bg_id, pause);
-            msleep(pause); /* test-only; see the parameter */
-        }
-    }
-    if (taken && drop)
-        pr_warn("BG %u: dropping an accrued free delta of %lld -- the count was recounted (epoch -> %llu)\n", bg_id,
-                (long long) taken, (unsigned long long) ctx.out_seq);
     /* Deltas accrued from here on belong to the fresh epoch. The move
      * drops what is still accrued only when it has to (no flight: the
      * mutex was held throughout, so nothing else is in it, and the
      * control keeps the drop). */
     if (drop)
-        dropped = cetrafs_sb_set_bg_epoch(sb, bg_id, ctx.out_seq);
+        dropped = cetrafs_sb_set_bg_epoch(sb, bg_id, seq);
     else
-        cetrafs_sb_set_bg_epoch_keep(sb, bg_id, ctx.out_seq);
+        cetrafs_sb_set_bg_epoch_keep(sb, bg_id, seq);
     if (flight)
         cetrafs_sb_bg_flight_settle_end(sb, bg_id, 0);
     /* What the aggregate summed for this group moved by the truth less
@@ -5135,21 +5166,15 @@ unlock_alloc:
 
 static int __cetrafs_reconcile_locked(struct super_block *sb, u32 bg_id, s64 *out_delta, bool keep_epoch)
 {
-    struct cetrafs_bg_geom bg;
-    u64 bmap_lba, bmap_blocks;
     long truth;
-    s64 delta;
+    s64 delta, taken;
+    u64 seq;
+    bool flight;
     int ret;
 
-    ret = cetrafs_read_bg_geom(sb, bg_id, &bg);
+    ret = cetrafs_bg_count_truth(sb, bg_id, &truth, &delta, &seq);
     if (ret)
         return ret;
-
-    bmap_lba = bg.start_block + bg.off_data_bmap;
-    bmap_blocks = bg.off_data_region - bg.off_data_bmap;
-    truth = cetrafs_bitmap_count_free(sb, bmap_lba, bmap_blocks, bg.data_block_count);
-    if (truth < 0)
-        return (int) truth;
     {
         unsigned int pause = cetrafs_test_take(cetrafs_reconcile_pause_ms);
 
@@ -5158,14 +5183,6 @@ static int __cetrafs_reconcile_locked(struct super_block *sb, u32 bg_id, s64 *ou
             msleep(pause); /* test-only; see the parameter */
         }
     }
-
-    delta = (s64) truth - (s64) bg.free_data_blocks;
-    if (delta)
-        /* Loud: this is a real inconsistency being repaired, not routine
-         * bookkeeping, and the size of the drift is the only evidence
-         * left of what the crash cost. */
-        pr_warn("BG %u: cached free_data_blocks=%llu but its bitmap says %ld -- correcting (drift %lld)\n", bg_id,
-                bg.free_data_blocks, truth, delta);
 
     /* The previous owner flushed every delta before it gave this group
      * up (a clean departure, or a release, which refuses while one is
@@ -5176,7 +5193,7 @@ static int __cetrafs_reconcile_locked(struct super_block *sb, u32 bg_id, s64 *ou
      * cached; if anything is, the swap below runs as before. */
     if (keep_epoch && !delta && !cetrafs_sb_bg_delta_pending(sb, bg_id)) {
         atomic64_inc(&cetrafs_reconcile_epoch_kept);
-        cetrafs_sb_set_bg_epoch(sb, bg_id, bg.reconcile_seq);
+        cetrafs_sb_set_bg_epoch(sb, bg_id, seq);
         if (out_delta)
             *out_delta = 0;
         return 0;
@@ -5196,53 +5213,29 @@ static int __cetrafs_reconcile_locked(struct super_block *sb, u32 bg_id, s64 *ou
      * path, which left a dirty buffer that background writeback could
      * land on top of a NEW owner's reconcile at any moment.
      */
-    {
-        struct cetrafs_bg_count_ctx ctx = {.absolute = true, .value = (s64) truth, .bg_id = bg_id};
-
-        /* Seeded/record form for the same reason as the apply path below
-         * (one sector CAW, cache left warm and correct) -- unseeded here:
-         * reconcile runs at ownership transfer, where the cache is being
-         * repopulated anyway. */
-        s64 taken;
-
-        /* class 52: the accrued delta is already in the truth, and the
-         * cached descriptor takes the truth when the swap lands -- so the
-         * delta must leave memory in that same instant, or a reader adds
-         * it twice and the group reads fuller than it is. As a flight:
-         * readers take the truth from here until the swap is back, and
-         * the delta is gone from memory from here too. Nothing accrues
-         * meanwhile: the caller holds alloc_mutex, under which every
-         * accrual happens. */
-        bool flight = !READ_ONCE(cetrafs_reconcile_flight_off);
-
-        taken = flight ? cetrafs_sb_bg_flight_begin_value(sb, bg_id, (s64) truth) : 0;
-        ret = cetrafs_cas_record_seeded(sb, cetrafs_sb_bg_desc_lba(sb, bg_id), NULL, 0, cetrafs_bg_count_mutate, &ctx);
-        if (ret) {
-            if (flight)
-                cetrafs_sb_bg_flight_settle_end(sb, bg_id, taken); /* not recounted: the delta still stands */
-            return ret;
-        }
-        {
-            unsigned int pause = cetrafs_test_take(cetrafs_reconcile_written_stall_ms);
-
-            if (pause) {
-                pr_info("reconcile: BG %u written, pausing %u ms (test)\n", bg_id, pause);
-                msleep(pause); /* test-only; see the parameter */
-            }
-        }
-        if (taken)
-            pr_warn("BG %u: dropping an accrued free delta of %lld -- the count was recounted (epoch -> %llu)\n",
-                    bg_id, (long long) taken, (unsigned long long) ctx.out_seq);
-        /* Deltas accrued from here on belong to this fresh epoch. What
-         * the aggregate summed for this group was the count plus the
-         * accrual dropped: taken by the flight, or (no flight) by this
-         * epoch move. */
-        cetrafs_sb_set_bg_epoch(sb, bg_id, ctx.out_seq);
-        if (flight)
-            cetrafs_sb_bg_flight_settle_end(sb, bg_id, 0);
-        if (delta > 0)
-            cetrafs_sb_set_release_check(sb, bg_id, true); /* recounted up: it may be empty */
-    }
+    /* Seeded/record form for the same reason as the apply path (one
+     * sector CAW, cache left warm and correct).
+     *
+     * class 52: the accrued delta is already in the truth, and the
+     * cached descriptor takes the truth when the swap lands -- so the
+     * delta must leave memory in that same instant, or a reader adds it
+     * twice and the group reads fuller than it is. As a flight: readers
+     * take the truth from here until the swap is back, and the delta is
+     * gone from memory from here too. Nothing accrues meanwhile: the
+     * caller holds alloc_mutex, under which every accrual happens. */
+    flight = !READ_ONCE(cetrafs_reconcile_flight_off);
+    taken = flight ? cetrafs_sb_bg_flight_begin_value(sb, bg_id, (s64) truth) : 0;
+    ret = cetrafs_bg_count_write(sb, bg_id, truth, flight, taken, true, &seq);
+    if (ret)
+        return ret;
+    /* Deltas accrued from here on belong to this fresh epoch. What the
+     * aggregate summed for this group was the count plus the accrual
+     * dropped: taken by the flight, or (no flight) by this epoch move. */
+    cetrafs_sb_set_bg_epoch(sb, bg_id, seq);
+    if (flight)
+        cetrafs_sb_bg_flight_settle_end(sb, bg_id, 0);
+    if (delta > 0)
+        cetrafs_sb_set_release_check(sb, bg_id, true); /* recounted up: it may be empty */
 
     if (out_delta)
         *out_delta = delta;
