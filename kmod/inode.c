@@ -1396,25 +1396,41 @@ static bool cetrafs_replay_stamp_as_self;
 cetrafs_test_param(replay_stamp_as_self, cetrafs_replay_stamp_as_self, bool, 0644);
 MODULE_PARM_DESC(replay_stamp_as_self, "TEST ONLY: a replay's file_seq advance names the replaying node");
 
+/*
+ * The start of the file-sector mutators that change only what they
+ * name: the image as a record, if it is still (ino, generation)'s --
+ * the fd sector's identity echo is its own reuse guard -- and passes
+ * its checksum, since restamping a damaged image would bless it. The
+ * record's identity is filled from the echo, for the stamp.
+ */
+static int cetrafs_fd_image_get(const void *image, unsigned int len, u64 ino, u64 generation, cetrafs_inode_t *rec)
+{
+    if (len < CETRAFS_INODE_FD_BYTES)
+        return -EINVAL;
+    memset(rec, 0, sizeof(*rec));
+    cetrafs_inode_fd_from_image(rec, image);
+    if (cetrafs_le64(rec->fd_ino) != ino || cetrafs_le64(rec->fd_generation) != generation)
+        return -ESTALE; /* the number was reused: not the entry's file */
+    if (cetrafs_inode_crc_fd(rec) != (u32) cetrafs_le64(rec->fd_checksum))
+        return -EUCLEAN;
+    rec->ino = rec->fd_ino;
+    rec->generation = rec->fd_generation;
+    return 0;
+}
+
 static int cetrafs_fd_touch_mutate(void *image, unsigned int len, void *priv)
 {
     struct cetrafs_fd_touch_ctx *ctx = priv;
     cetrafs_inode_t rec;
+    int ret;
 
-    if (len < CETRAFS_INODE_FD_BYTES)
-        return -EINVAL;
-    memset(&rec, 0, sizeof(rec));
-    cetrafs_inode_fd_from_image(&rec, image);
-    if (cetrafs_le64(rec.fd_ino) != ctx->ino || cetrafs_le64(rec.fd_generation) != ctx->generation)
-        return -ESTALE; /* the number was reused: not the entry's file */
-    if (cetrafs_inode_crc_fd(&rec) != (u32) cetrafs_le64(rec.fd_checksum))
-        return -EUCLEAN; /* restamping would bless the damage */
+    ret = cetrafs_fd_image_get(image, len, ctx->ino, ctx->generation, &rec);
+    if (ret)
+        return ret;
     if (ctx->expect && cetrafs_le64(rec.file_seq) != ctx->expect) {
         ctx->moved = true;
         return -EAGAIN; /* a publish or a live boundary's claim since it was judged: never over it */
     }
-    rec.ino = rec.fd_ino;
-    rec.generation = rec.fd_generation;
     /* A new file_seq, and the CRC over it -- named as the DEAD node's
      * change. Named as ours, every gate that decodes the stamp read it
      * on the replaying node as its own writeback: a tree cached before
@@ -1495,20 +1511,13 @@ static int cetrafs_fd_recount_mutate(void *image, unsigned int len, void *priv)
     u64 n = 0;
     int ret;
 
-    if (len < CETRAFS_INODE_FD_BYTES)
-        return -EINVAL;
-    memset(&rec, 0, sizeof(rec));
-    cetrafs_inode_fd_from_image(&rec, image);
-    if (cetrafs_le64(rec.fd_ino) != ctx->ino || cetrafs_le64(rec.fd_generation) != ctx->generation)
-        return -ESTALE;
-    if (cetrafs_inode_crc_fd(&rec) != (u32) cetrafs_le64(rec.fd_checksum))
-        return -EUCLEAN;
+    ret = cetrafs_fd_image_get(image, len, ctx->ino, ctx->generation, &rec);
+    if (ret)
+        return ret;
     if (CETRAFS_FILE_SEQ_NODE(cetrafs_le64(rec.file_seq)) != (ctx->dead & 0xFFFFu)) {
         ctx->moved = true;
         return -EAGAIN; /* published or claimed since: that writer's count stands */
     }
-    rec.ino = rec.fd_ino;
-    rec.generation = rec.fd_generation;
     rec.mode = cetrafs_cpu_to_le32(ctx->mode); /* the walk's type; fixed per generation (rule 2) */
     rec.xattr_block = cetrafs_cpu_to_le64(0);  /* owned, but not counted in blocks */
     ret = cetrafs_raw_inode_count_owned_blocks(ctx->sb, &rec, /*fresh=*/true, &n);
@@ -1578,22 +1587,16 @@ static int cetrafs_fd_claim_mutate(void *image, unsigned int len, void *priv)
 {
     struct cetrafs_fd_claim_ctx *ctx = priv;
     cetrafs_inode_t rec;
+    int ret;
 
     BUILD_BUG_ON(CETRAFS_MAX_READER_NODES > CETRAFS_FILE_SEQ_NOBODY);
-    if (len < CETRAFS_INODE_FD_BYTES)
-        return -EINVAL;
-    memset(&rec, 0, sizeof(rec));
-    cetrafs_inode_fd_from_image(&rec, image);
-    if (cetrafs_le64(rec.fd_ino) != ctx->ino || cetrafs_le64(rec.fd_generation) != ctx->generation)
-        return -ESTALE;
-    if (cetrafs_inode_crc_fd(&rec) != (u32) cetrafs_le64(rec.fd_checksum))
-        return -EUCLEAN;
+    ret = cetrafs_fd_image_get(image, len, ctx->ino, ctx->generation, &rec);
+    if (ret)
+        return ret;
     if (cetrafs_le64(rec.file_seq) != ctx->expect) {
         ctx->moved = true;
         return -EAGAIN; /* a publish since the read: re-judge from it */
     }
-    rec.ino = rec.fd_ino;
-    rec.generation = rec.fd_generation;
     if (ctx->set_to) {
         cetrafs_inode_restamp_crc_fd(&rec, ctx->set_to);
     } else {

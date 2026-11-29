@@ -2252,6 +2252,19 @@ static bool cetrafs_bg_image_ok(const void *image, unsigned int len)
     return false;
 }
 
+/* Every descriptor mutator's tail: the in-sector tail past the real
+ * fields normalised to zero (the zero-by-construction invariant
+ * cetrafs_bg_image_crc() rests on, as every node-row mutator does for
+ * its region), then the checksum over the result. */
+static void cetrafs_bg_restamp(void *image, unsigned int len)
+{
+    cetrafs_block_group_t *bg = image;
+
+    memset((u8 *) image + offsetof(cetrafs_block_group_t, pad), 0, len - offsetof(cetrafs_block_group_t, pad));
+    bg->checksum = cetrafs_cpu_to_le64(0);
+    bg->checksum = cetrafs_cpu_to_le64(cetrafs_bg_image_crc(image, len));
+}
+
 struct cetrafs_bg_count_ctx {
     bool absolute;  /* reconcile: count = value and the epoch advances */
     s64 value;      /* the delta, or (absolute) the bitmap truth */
@@ -2342,12 +2355,7 @@ static int cetrafs_bg_count_mutate(void *image, unsigned int len, void *priv)
     }
 
     ctx->out_seq = cetrafs_le64(bg->reconcile_seq);
-    /* Normalize the in-sector tail past the real fields to zero (the
-     * zero-by-construction invariant cetrafs_bg_image_crc() rests on),
-     * same as every node-row mutator does for its region. */
-    memset((u8 *) image + offsetof(cetrafs_block_group_t, pad), 0, len - offsetof(cetrafs_block_group_t, pad));
-    bg->checksum = cetrafs_cpu_to_le64(0);
-    bg->checksum = cetrafs_cpu_to_le64(cetrafs_bg_image_crc(image, len));
+    cetrafs_bg_restamp(image, len);
     return 0;
 }
 
@@ -4754,9 +4762,7 @@ static int cetrafs_bg_gen_mutate(void *image, unsigned int len, void *priv)
         return -EAGAIN;
     bg->free_gen = cetrafs_cpu_to_le64(cetrafs_le64(bg->free_gen) + 1);
     ctx->out_gen = cetrafs_le64(bg->free_gen);
-    memset((u8 *) image + offsetof(cetrafs_block_group_t, pad), 0, len - offsetof(cetrafs_block_group_t, pad));
-    bg->checksum = cetrafs_cpu_to_le64(0);
-    bg->checksum = cetrafs_cpu_to_le64(cetrafs_bg_image_crc(image, len));
+    cetrafs_bg_restamp(image, len);
     return 0;
 }
 
@@ -5274,9 +5280,7 @@ static int cetrafs_bg_unclaim_mutate(void *image, unsigned int len, void *priv)
         return -EAGAIN;
     bg->owner_zg = cetrafs_cpu_to_le16(CETRAFS_BG_OWNER_FREE);
     bg->flags = cetrafs_cpu_to_le16(cetrafs_le16(bg->flags) | (ctx->old_flags & CETRAFS_BG_FLAG_DISCARDED));
-    memset((u8 *) image + offsetof(cetrafs_block_group_t, pad), 0, len - offsetof(cetrafs_block_group_t, pad));
-    bg->checksum = cetrafs_cpu_to_le64(0);
-    bg->checksum = cetrafs_cpu_to_le64(cetrafs_bg_image_crc(image, len));
+    cetrafs_bg_restamp(image, len);
     return 0;
 }
 
@@ -5326,12 +5330,7 @@ static int cetrafs_bg_claim_mutate(void *image, unsigned int len, void *priv)
         bg->free_gen = cetrafs_cpu_to_le64(cetrafs_le64(bg->free_gen) + 1);
     /* Ours now, and we may write anywhere in it. */
     bg->flags = cetrafs_cpu_to_le16(cetrafs_le16(bg->flags) & ~CETRAFS_BG_FLAG_DISCARDED);
-    /* Same normalise-then-checksum as cetrafs_bg_count_mutate(): the
-     * in-sector tail past the real fields is zero by construction, and
-     * cetrafs_bg_image_crc() rests on that. */
-    memset((u8 *) image + offsetof(cetrafs_block_group_t, pad), 0, len - offsetof(cetrafs_block_group_t, pad));
-    bg->checksum = cetrafs_cpu_to_le64(0);
-    bg->checksum = cetrafs_cpu_to_le64(cetrafs_bg_image_crc(image, len));
+    cetrafs_bg_restamp(image, len);
     return 0;
 }
 
@@ -5394,9 +5393,7 @@ static int cetrafs_bg_release_mutate(void *image, unsigned int len, void *priv)
         bg->flags = cetrafs_cpu_to_le16(cetrafs_le16(bg->flags) | CETRAFS_BG_FLAG_DISCARDED);
     else
         bg->flags = cetrafs_cpu_to_le16(cetrafs_le16(bg->flags) & ~CETRAFS_BG_FLAG_DISCARDED);
-    memset((u8 *) image + offsetof(cetrafs_block_group_t, pad), 0, len - offsetof(cetrafs_block_group_t, pad));
-    bg->checksum = cetrafs_cpu_to_le64(0);
-    bg->checksum = cetrafs_cpu_to_le64(cetrafs_bg_image_crc(image, len));
+    cetrafs_bg_restamp(image, len);
     return 0;
 }
 
@@ -5589,9 +5586,7 @@ static int cetrafs_bg_dpend_mutate(void *image, unsigned int len, void *priv)
     if (f == cetrafs_le16(bg->flags))
         return 1; /* already so */
     bg->flags = cetrafs_cpu_to_le16(f);
-    memset((u8 *) image + offsetof(cetrafs_block_group_t, pad), 0, len - offsetof(cetrafs_block_group_t, pad));
-    bg->checksum = cetrafs_cpu_to_le64(0);
-    bg->checksum = cetrafs_cpu_to_le64(cetrafs_bg_image_crc(image, len));
+    cetrafs_bg_restamp(image, len);
     return 0;
 }
 

@@ -363,12 +363,32 @@ static bool cetrafs_zg_image_ok(const void *image)
     return cetrafs_zg_hot_crc(image) == (u32) le64_to_cpu(zg->hot_checksum);
 }
 
+/* The refusal every Zone Group mutator but the pool's makes, said once
+ * (the pool mutator also has to answer for groups it does not own). */
+static int cetrafs_zg_image_refuse(const void *image)
+{
+    if (cetrafs_zg_image_ok(image))
+        return 0;
+    pr_warn_ratelimited("ZG CAS: the record on the device fails its checksum -- refusing to stamp a fresh one\n");
+    return -EUCLEAN;
+}
+
+/* Only the hot half changes in any Zone Group swap; the cold half (and
+ * its checksum) is outside the CAS region and still valid. */
+static void cetrafs_zg_restamp(void *image)
+{
+    cetrafs_zone_group_t *zg = image;
+
+    zg->hot_checksum = cpu_to_le64(0);
+    zg->hot_checksum = cpu_to_le64((u64) cetrafs_zg_hot_crc(image));
+}
+
 static int cetrafs_zg_cas_mutate(void *image, unsigned int len, void *priv)
 {
-    if (!cetrafs_zg_image_ok(image)) {
-        pr_warn_ratelimited("ZG CAS: the record on the device fails its checksum -- refusing to stamp a fresh one\n");
-        return -EUCLEAN;
-    }
+    int ret = cetrafs_zg_image_refuse(image);
+
+    if (ret)
+        return ret;
 
     struct cetrafs_zg_cas_ctx *ctx = priv;
     cetrafs_zone_group_t *zg = (cetrafs_zone_group_t *) image; /* hot fields only */
@@ -409,11 +429,7 @@ static int cetrafs_zg_cas_mutate(void *image, unsigned int len, void *priv)
     }
 
     zg->hb_seq = cpu_to_le64(le64_to_cpu(zg->hb_seq) + 1);
-
-    /* Only the hot half changed; the cold half (and its checksum) is
-     * untouched and still valid. */
-    zg->hot_checksum = cpu_to_le64(0);
-    zg->hot_checksum = cpu_to_le64((u64) cetrafs_zg_hot_crc(image));
+    cetrafs_zg_restamp(image);
     return 0;
 }
 
@@ -530,12 +546,12 @@ static int cetrafs_zg_delta_mutate(void *image, unsigned int len, void *priv)
     struct cetrafs_zg_delta_ctx *ctx = priv;
     cetrafs_zone_group_t *zg = (cetrafs_zone_group_t *) image; /* hot fields only */
     s64 cur, want;
+    int ret;
 
     (void) len;
-    if (!cetrafs_zg_image_ok(image)) {
-        pr_warn_ratelimited("ZG CAS: the record on the device fails its checksum -- refusing to stamp a fresh one\n");
-        return -EUCLEAN;
-    }
+    ret = cetrafs_zg_image_refuse(image);
+    if (ret)
+        return ret;
     cur = (s64) le64_to_cpu(zg->free_data_blocks);
     want = cur + ctx->delta;
 
@@ -588,10 +604,7 @@ static int cetrafs_zg_delta_mutate(void *image, unsigned int len, void *priv)
     }
 
     zg->free_data_blocks = cpu_to_le64((u64) want);
-    /* free_data_blocks is a HOT field: restamp only the hot checksum.
-     * The cold half is outside this CAS region entirely. */
-    zg->hot_checksum = cpu_to_le64(0);
-    zg->hot_checksum = cpu_to_le64((u64) cetrafs_zg_hot_crc(image));
+    cetrafs_zg_restamp(image);
     return 0;
 }
 
@@ -675,8 +688,7 @@ static int cetrafs_zg_pool_mutate(void *image, unsigned int len, void *priv)
         return -EINVAL;
     }
     zg->pool_free_blocks = cpu_to_le64((u64) want);
-    zg->hot_checksum = cpu_to_le64(0);
-    zg->hot_checksum = cpu_to_le64((u64) cetrafs_zg_hot_crc(image));
+    cetrafs_zg_restamp(image);
     return 0;
 }
 
@@ -705,14 +717,6 @@ struct cetrafs_zg_grow_ctx {
     u64 took;          /* out: a dead grow's credit taken back */
 };
 
-static void cetrafs_zg_grow_restamp(void *image)
-{
-    cetrafs_zone_group_t *zg = image;
-
-    zg->hot_checksum = cpu_to_le64(0);
-    zg->hot_checksum = cpu_to_le64((u64) cetrafs_zg_hot_crc(image));
-}
-
 /* Remove 'c' from the pool, at zero rather than below it: a pool that
  * cannot give back what a grow added was already wrong, fsck's to
  * report -- and understating is the direction that never hands out a
@@ -738,10 +742,8 @@ static int cetrafs_zg_grow_credit_mutate(void *image, unsigned int len, void *pr
 
     (void) len;
     ctx->took = 0;
-    if (!cetrafs_zg_image_ok(image)) {
-        pr_warn_ratelimited("ZG CAS: the record on the device fails its checksum -- refusing to stamp a fresh one\n");
+    if (cetrafs_zg_image_refuse(image))
         return -EUCLEAN;
-    }
     p = le64_to_cpu(zg->pool_grow_gen);
     x = le64_to_cpu(zg->pool_grow_id);
     if (p == ctx->gen && x == ctx->id)
@@ -759,7 +761,7 @@ static int cetrafs_zg_grow_credit_mutate(void *image, unsigned int len, void *pr
         zg->pool_grow_id = cpu_to_le64(ctx->id);
         zg->pool_grow_credit = cpu_to_le64(ctx->credit);
     }
-    cetrafs_zg_grow_restamp(image);
+    cetrafs_zg_restamp(image);
     return 0;
 }
 
@@ -772,16 +774,14 @@ static int cetrafs_zg_grow_takeback_mutate(void *image, unsigned int len, void *
 
     (void) len;
     ctx->took = 0;
-    if (!cetrafs_zg_image_ok(image)) {
-        pr_warn_ratelimited("ZG CAS: the record on the device fails its checksum -- refusing to stamp a fresh one\n");
+    if (cetrafs_zg_image_refuse(image))
         return -EUCLEAN;
-    }
     if (le64_to_cpu(zg->pool_grow_gen) != ctx->gen || le64_to_cpu(zg->pool_grow_id) != ctx->id)
         return 1; /* taken back already, or replaced by a later grow */
     ctx->took = le64_to_cpu(zg->pool_grow_credit);
     cetrafs_zg_grow_debit(zg, ctx->took);
     zg->pool_grow_gen = zg->pool_grow_id = zg->pool_grow_credit = cpu_to_le64(0);
-    cetrafs_zg_grow_restamp(image);
+    cetrafs_zg_restamp(image);
     return 0;
 }
 
