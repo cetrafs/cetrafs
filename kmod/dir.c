@@ -1679,20 +1679,78 @@ static bool cetrafs_dir_entry_is_dir(struct super_block *sb, u64 dir_ino, u64 in
  * out_ino/out_file_type. Returns 0, or a negative errno (-ENOENT if no
  * dirent matches).
  */
+/*
+ * Find the live entry 'name' among dir's blocks, read forced-fresh: a
+ * writer never uses the dirent cache (cetrafs_dir_needs_fresh()). The
+ * walk stops at the entry, so the blocks past it are not refreshed --
+ * which is why none of the callers claims the dirent cache. On 0 *bhp
+ * holds the entry's block for the caller to update and brelse(); else
+ * -ENOENT, -EINTR (killed, RT-3) or -EIO, with nothing held. 'op' names
+ * the caller in the unreadable-block message.
+ */
+static int cetrafs_dir_find_name(struct inode *dir, const cetrafs_inode_t *raw, const struct qstr *name, const char *op,
+                                 struct buffer_head **bhp, cetrafs_dirent_t **slotp)
+{
+    struct cetrafs_dir_extents dx;
+    int ret;
+    u32 i;
+
+    ret = cetrafs_dir_extents_get(dir, raw, &dx);
+    if (ret)
+        return ret;
+
+    for (i = 0; i < dx.entries; i++) {
+        const cetrafs_extent_t *ext = &dx.arr[i];
+        u64 phys = cetrafs_ee_pblk(ext);
+        u32 len = cetrafs_ee_len(ext);
+        u32 b;
+
+        for (b = 0; b < len; b++) {
+            struct buffer_head *bh;
+            cetrafs_dirent_t *de;
+            unsigned int e;
+
+            cond_resched();
+            if (cetrafs_dir_killed()) { /* RT-3: the count is the disk's */
+                cetrafs_dir_extents_put(&dx);
+                return -EINTR;
+            }
+            bh = cetrafs_dirent_read(dir, phys + b, true);
+            if (!bh) {
+                pr_warn_ratelimited("dir ino=%llu: dirent block %llu unreadable during %s\n",
+                                    (unsigned long long) dir->i_ino, (unsigned long long) (phys + b), op);
+                cetrafs_dir_extents_put(&dx);
+                return -EIO;
+            }
+
+            de = (cetrafs_dirent_t *) bh->b_data;
+            for (e = 0; e < CETRAFS_DIRENTS_PER_BLOCK; e++) {
+                if (cetrafs_le64(de[e].inode) != 0 && cetrafs_le16(de[e].name_len) == name->len &&
+                    !memcmp(de[e].name, name->name, name->len)) { /* the length just compared, not a re-read (RT-1) */
+                    cetrafs_dir_extents_put(&dx);
+                    *bhp = bh;
+                    *slotp = &de[e];
+                    return 0;
+                }
+            }
+            brelse(bh);
+        }
+    }
+
+    cetrafs_dir_extents_put(&dx);
+    return -ENOENT;
+}
+
 int cetrafs_dir_remove_entry(struct inode *dir, const struct qstr *name, u64 expect_ino, umode_t expect_mode,
                              u64 *out_ino, u8 *out_file_type)
 {
     bool was_dir, floored = false;
     u32 read_nlink;
-    unsigned int dirents_per_block = CETRAFS_DIRENTS_PER_BLOCK;
-    struct cetrafs_dir_extents dx;
     cetrafs_inode_t raw;
     struct buffer_head *bh = NULL;
     cetrafs_dirent_t *slot = NULL;
     u64 now;
-    bool fresh;
     int ret;
-    u32 i;
 
     /* The staged image if this operation already updated this record --
      * see cetrafs_dir_add_entry(). */
@@ -1703,52 +1761,9 @@ int cetrafs_dir_remove_entry(struct inode *dir, const struct qstr *name, u64 exp
             return ret;
     }
 
-    ret = cetrafs_dir_extents_get(dir, &raw, &dx);
+    ret = cetrafs_dir_find_name(dir, &raw, name, "remove", &bh, &slot);
     if (ret)
         return ret;
-
-    fresh = true; /* see cetrafs_dir_needs_fresh(): writers never use the cache */
-
-    for (i = 0; i < dx.entries && !slot; i++) {
-        const cetrafs_extent_t *ext = &dx.arr[i];
-        u64 phys = cetrafs_ee_pblk(ext);
-        u32 len = cetrafs_ee_len(ext);
-        u32 b;
-
-        for (b = 0; b < len && !slot; b++) {
-            cetrafs_dirent_t *de;
-            unsigned int e;
-
-            cond_resched();
-            if (cetrafs_dir_killed()) { /* RT-3: the count is the disk's */
-                cetrafs_dir_extents_put(&dx);
-                return -EINTR;
-            }
-            bh = cetrafs_dirent_read(dir, phys + b, fresh);
-            if (!bh) {
-                pr_warn_ratelimited("dir ino=%llu: dirent block %llu unreadable during remove\n",
-                                    (unsigned long long) dir->i_ino, (unsigned long long) (phys + b));
-                cetrafs_dir_extents_put(&dx);
-                return -EIO;
-            }
-
-            de = (cetrafs_dirent_t *) bh->b_data;
-            for (e = 0; e < dirents_per_block; e++) {
-                if (cetrafs_le64(de[e].inode) != 0 && cetrafs_le16(de[e].name_len) == name->len &&
-                    !memcmp(de[e].name, name->name, name->len)) { /* the length just compared, not a re-read (RT-1) */
-                    slot = &de[e];
-                    break;
-                }
-            }
-            if (!slot)
-                brelse(bh);
-        }
-    }
-
-    cetrafs_dir_extents_put(&dx);
-
-    if (!slot)
-        return -ENOENT;
 
     /*
      * Only the name of the inode the caller holds the namespace lock of.
@@ -1939,10 +1954,12 @@ static int cetrafs_rename_record_write(struct inode *dir, cetrafs_inode_t *raw, 
  */
 int cetrafs_dir_update_dotdot(struct inode *dir, u64 new_parent_ino, bool *published)
 {
-    struct cetrafs_dir_extents dx;
+    static const struct qstr dotdot = QSTR_INIT("..", 2);
     cetrafs_inode_t raw;
+    struct buffer_head *bh;
+    cetrafs_dirent_t *slot;
+    u32 prev_crc;
     int ret;
-    u32 i;
 
     if (published)
         *published = false;
@@ -1951,70 +1968,33 @@ int cetrafs_dir_update_dotdot(struct inode *dir, u64 new_parent_ino, bool *publi
     if (ret)
         return ret;
 
-    ret = cetrafs_dir_extents_get(dir, &raw, &dx);
+    ret = cetrafs_dir_find_name(dir, &raw, &dotdot, "'..' update", &bh, &slot);
+    if (ret)
+        return ret == -ENOENT ? -EIO : ret; /* a real directory always has '..' */
+
+    prev_crc = cetrafs_bh_begin_update_crc(bh);
+    slot->inode = cetrafs_cpu_to_le64(new_parent_ino);
+    cetrafs_dirent_block_stamp(bh);
+    ret = cetrafs_journal_write_block(dir->i_sb, cetrafs_journal_owner_of(dir), bh, prev_crc);
+    brelse(bh);
     if (ret)
         return ret;
+    if (published)
+        *published = true;
 
-    for (i = 0; i < dx.entries; i++) {
-        const cetrafs_extent_t *ext = &dx.arr[i];
-        u64 phys = cetrafs_ee_pblk(ext);
-        u32 len = cetrafs_ee_len(ext);
-        unsigned int dirents_per_block = CETRAFS_DIRENTS_PER_BLOCK;
-        u32 b;
-
-        for (b = 0; b < len; b++) {
-            struct buffer_head *bh;
-            cetrafs_dirent_t *de;
-            unsigned int e;
-
-            cond_resched();
-            if (cetrafs_dir_killed()) { /* RT-3: the count is the disk's */
-                cetrafs_dir_extents_put(&dx);
-                return -EINTR;
-            }
-            bh = cetrafs_dirent_bread(dir, phys + b);
-            if (!bh) {
-                cetrafs_dir_extents_put(&dx);
-                return -EIO;
-            }
-
-            de = (cetrafs_dirent_t *) bh->b_data;
-            for (e = 0; e < dirents_per_block; e++) {
-                if (cetrafs_le64(de[e].inode) != 0 && cetrafs_le16(de[e].name_len) == 2 && de[e].name[0] == '.' && de[e].name[1] == '.') {
-                    const u32 prev_crc = cetrafs_bh_begin_update_crc(bh);
-                    de[e].inode = cetrafs_cpu_to_le64(new_parent_ino);
-                    cetrafs_dirent_block_stamp(bh);
-                    ret = cetrafs_journal_write_block(dir->i_sb, cetrafs_journal_owner_of(dir), bh, prev_crc);
-                    brelse(bh);
-                    cetrafs_dir_extents_put(&dx);
-                    if (ret)
-                        return ret;
-                    if (published)
-                        *published = true;
-
-                    /* This rewrote a dirent block, so the sequence has
-                     * to move even though no entry was added or removed
-                     * -- otherwise a peer whose cached seq still matches
-                     * would go on serving the old '..' from its cache. */
-                    raw.dirent_seq = cetrafs_cpu_to_le64(cetrafs_dirent_seq_new(dir->i_sb));
-                    ret = cetrafs_rename_record_write(dir, &raw, 2);
-                    if (ret) {
-                        cetrafs_dir_stamp_after_failed_write(dir, cetrafs_le64(raw.generation), ret);
-                        return ret;
-                    }
-                    /* No cache claim: this walk stopped at '..' in the
-                     * first block and never looked at the rest, so it
-                     * cannot vouch for them. See
-                     * cetrafs_dir_remove_entry(). */
-                    return 0;
-                }
-            }
-            brelse(bh);
-        }
+    /* This rewrote a dirent block, so the sequence has to move even
+     * though no entry was added or removed -- otherwise a peer whose
+     * cached seq still matches would go on serving the old '..' from its
+     * cache. */
+    raw.dirent_seq = cetrafs_cpu_to_le64(cetrafs_dirent_seq_new(dir->i_sb));
+    ret = cetrafs_rename_record_write(dir, &raw, 2);
+    if (ret) {
+        cetrafs_dir_stamp_after_failed_write(dir, cetrafs_le64(raw.generation), ret);
+        return ret;
     }
-
-    cetrafs_dir_extents_put(&dx);
-    return -EIO; /* a real directory always has '..' */
+    /* No cache claim: the walk stopped at '..' in the first block and
+     * never looked at the rest, so it cannot vouch for them. */
+    return 0;
 }
 
 struct cetrafs_lookup_ctx {
@@ -2063,14 +2043,11 @@ static int cetrafs_dir_retarget_entry(struct inode *dir,
                                       u8 *out_old_file_type,
                                       bool *published)
 {
-    unsigned int dirents_per_block = CETRAFS_DIRENTS_PER_BLOCK;
-    struct cetrafs_dir_extents dx;
     cetrafs_inode_t raw;
     struct buffer_head *bh = NULL;
     cetrafs_dirent_t *slot = NULL;
     u64 now;
     int ret;
-    u32 i;
 
     *published = false;
     cetrafs_invalidate_raw_inode(dir->i_sb, dir->i_ino);
@@ -2081,52 +2058,9 @@ static int cetrafs_dir_retarget_entry(struct inode *dir,
     if (ret)
         return ret;
 
-    ret = cetrafs_dir_extents_get(dir, &raw, &dx);
+    ret = cetrafs_dir_find_name(dir, &raw, name, "retarget", &bh, &slot);
     if (ret)
         return ret;
-
-    for (i = 0; i < dx.entries && !slot; i++) {
-        const cetrafs_extent_t *ext = &dx.arr[i];
-        u64 phys = cetrafs_ee_pblk(ext);
-        u32 len = cetrafs_ee_len(ext);
-        u32 b;
-
-        for (b = 0; b < len && !slot; b++) {
-            cetrafs_dirent_t *de;
-            unsigned int e;
-
-            cond_resched();
-            if (cetrafs_dir_killed()) { /* RT-3: the count is the disk's */
-                cetrafs_dir_extents_put(&dx);
-                return -EINTR;
-            }
-            /* A writer never uses the dirent cache -- see
-             * cetrafs_dir_needs_fresh(). */
-            bh = cetrafs_dirent_read(dir, phys + b, true);
-            if (!bh) {
-                pr_warn_ratelimited("dir ino=%llu: dirent block %llu unreadable during retarget\n",
-                                    (unsigned long long) dir->i_ino, (unsigned long long) (phys + b));
-                cetrafs_dir_extents_put(&dx);
-                return -EIO;
-            }
-
-            de = (cetrafs_dirent_t *) bh->b_data;
-            for (e = 0; e < dirents_per_block; e++) {
-                if (cetrafs_le64(de[e].inode) != 0 && cetrafs_le16(de[e].name_len) == name->len &&
-                    !memcmp(de[e].name, name->name, name->len)) { /* the length just compared, not a re-read (RT-1) */
-                    slot = &de[e];
-                    break;
-                }
-            }
-            if (!slot)
-                brelse(bh);
-        }
-    }
-
-    cetrafs_dir_extents_put(&dx);
-
-    if (!slot)
-        return -ENOENT;
 
     /* The name must still name the inode the rename locked, as for a
      * remove (cetrafs_dir_remove_entry()): the caller decrements the
@@ -2591,6 +2525,34 @@ static void cetrafs_new_record_locked(struct super_block *sb, cetrafs_inode_t *r
     raw->ns_lock_incarnation = cetrafs_cpu_to_le32(cetrafs_sb_incarnation(sb));
 }
 
+/*
+ * What every new record starts with: owner and mode as
+ * cetrafs_init_owner() derives them (a directory or a file inherits a
+ * setgid parent's group, a directory its setgid bit too), all four times
+ * 'now', the reuse generation (v0x0008), the namespace lock held until
+ * the name lands (BM-29) and an empty inline extent root. The caller
+ * adds what is particular to the kind.
+ */
+static void cetrafs_new_record_init(struct mnt_idmap *idmap, const struct inode *dir, u64 ino, umode_t mode, u32 nlink,
+                                    u64 now, cetrafs_inode_t *raw)
+{
+    u32 uid, gid;
+
+    memset(raw, 0, sizeof(*raw));
+    raw->ino = cetrafs_cpu_to_le64(ino);
+    cetrafs_init_owner(idmap, dir, &mode, &uid, &gid);
+    raw->uid = cetrafs_cpu_to_le32(uid);
+    raw->gid = cetrafs_cpu_to_le32(gid);
+    raw->mode = cetrafs_cpu_to_le32(mode);
+    raw->nlink = cetrafs_cpu_to_le32(nlink);
+    raw->crtime = raw->ctime = raw->mtime = raw->atime = cetrafs_cpu_to_le64(now);
+    raw->flags = cetrafs_cpu_to_le32(CETRAFS_INODE_EXTENTS);
+    raw->generation = cetrafs_cpu_to_le64(cetrafs_inode_new_generation(dir->i_sb));
+    cetrafs_new_record_locked(dir->i_sb, raw);
+    raw->eh.eh_magic = cetrafs_cpu_to_le16(CETRAFS_EXT_MAGIC);
+    raw->eh.eh_max = cetrafs_cpu_to_le16(ARRAY_SIZE(raw->et.leaf));
+}
+
 static bool cetrafs_born_unwind_off; /* TEST ONLY: see the parameter */
 cetrafs_test_param(born_unwind_off, cetrafs_born_unwind_off, bool, 0644);
 MODULE_PARM_DESC(born_unwind_off, "TEST ONLY: a failed birth frees its number still locked, as before F-52");
@@ -2764,27 +2726,7 @@ static int cetrafs_create_locked(struct mnt_idmap *idmap,
         return ret;
 
     now = cetrafs_now_disk();
-    memset(&raw, 0, sizeof(raw));
-    raw.ino = cetrafs_cpu_to_le64(ino);
-    {
-        umode_t m = S_IFREG | (mode & 07777);
-
-        {
-        u32 _u, _g;
-        cetrafs_init_owner(idmap, dir, &m, &_u, &_g);
-        raw.uid = cetrafs_cpu_to_le32(_u);
-        raw.gid = cetrafs_cpu_to_le32(_g);
-    }
-        raw.mode = cetrafs_cpu_to_le32(m);
-    }
-    raw.nlink = cetrafs_cpu_to_le32(1);
-    raw.crtime = raw.ctime = raw.mtime = raw.atime = cetrafs_cpu_to_le64(now);
-    raw.flags = cetrafs_cpu_to_le32(CETRAFS_INODE_EXTENTS);
-    raw.generation = cetrafs_cpu_to_le64(cetrafs_inode_new_generation(sb)); /* v0x0008 reuse detector */
-    cetrafs_new_record_locked(sb, &raw); /* held until its name lands (BM-29) */
-    raw.eh.eh_magic = cetrafs_cpu_to_le16(CETRAFS_EXT_MAGIC);
-    raw.eh.eh_max = cetrafs_cpu_to_le16(ARRAY_SIZE(raw.et.leaf));
-    /* eh_entries = 0, eh_depth = 0: a fresh file has no data blocks yet */
+    cetrafs_new_record_init(idmap, dir, ino, S_IFREG | (mode & 07777), 1, now, &raw); /* no data blocks yet */
 
     /* This node's copy of the number's previous life goes first. (It
      * once guarded a neighbour's record sharing the block; one record
@@ -3014,6 +2956,8 @@ static int cetrafs_dir_tally_modes(struct super_block *sb, u64 dir_ino, struct c
 
         if ((i & 63) == 63) {
             cond_resched();
+            /* Not cetrafs_dir_killed(): a recount, which no rename undo
+             * runs, and a stopped one decides nothing (audit N2). */
             if (fatal_signal_pending(current)) {
                 kfree(craw);
                 return -EINTR;
@@ -3650,32 +3594,13 @@ static struct dentry *cetrafs_mkdir_locked(struct mnt_idmap *idmap,
     }
 
     now = cetrafs_now_disk();
-    memset(&raw, 0, sizeof(raw));
-    raw.ino = cetrafs_cpu_to_le64(ino);
-    {
-        umode_t m = S_IFDIR | (mode & 07777);
-
-        /* S_ISDIR is set here, so cetrafs_init_owner() also propagates
-         * the parent's setgid bit -- without that the inheritance
-         * applies to files but stops at the first subdirectory. */
-        {
-        u32 _u, _g;
-        cetrafs_init_owner(idmap, dir, &m, &_u, &_g);
-        raw.uid = cetrafs_cpu_to_le32(_u);
-        raw.gid = cetrafs_cpu_to_le32(_g);
-    }
-        raw.mode = cetrafs_cpu_to_le32(m);
-    }
-    raw.nlink = cetrafs_cpu_to_le32(2);
-    raw.generation = cetrafs_cpu_to_le64(cetrafs_inode_new_generation(sb)); /* v0x0008 reuse detector */
-    cetrafs_new_record_locked(sb, &raw); /* held until its name lands (BM-29) */
+    /* S_ISDIR is set here, so cetrafs_init_owner() also propagates the
+     * parent's setgid bit -- without that the inheritance applies to
+     * files but stops at the first subdirectory. */
+    cetrafs_new_record_init(idmap, dir, ino, S_IFDIR | (mode & 07777), 2, now, &raw);
     raw.size = cetrafs_cpu_to_le64(sizeof(cetrafs_dirent_t) * 2);
     raw.blocks = cetrafs_cpu_to_le64(CETRAFS_BLOCK_SIZE / 512);
-    raw.crtime = raw.ctime = raw.mtime = raw.atime = cetrafs_cpu_to_le64(now);
-    raw.flags = cetrafs_cpu_to_le32(CETRAFS_INODE_EXTENTS);
-    raw.eh.eh_magic = cetrafs_cpu_to_le16(CETRAFS_EXT_MAGIC);
     raw.eh.eh_entries = cetrafs_cpu_to_le16(1);
-    raw.eh.eh_max = cetrafs_cpu_to_le16(ARRAY_SIZE(raw.et.leaf));
     cetrafs_ee_set_lblk(&raw.et.leaf[0], 0);
     cetrafs_ee_set_len(&raw.et.leaf[0], 1, 0);
     cetrafs_ee_set_pblk(&raw.et.leaf[0], lba);
@@ -5221,27 +5146,9 @@ static int cetrafs_symlink_locked(struct mnt_idmap *idmap,
         return ret;
 
     now = cetrafs_now_disk();
-    memset(&raw, 0, sizeof(raw));
-    raw.ino = cetrafs_cpu_to_le64(ino);
-    {
-        umode_t m = S_IFLNK | 0777;
-
-        {
-        u32 _u, _g;
-        cetrafs_init_owner(idmap, dir, &m, &_u, &_g);
-        raw.uid = cetrafs_cpu_to_le32(_u);
-        raw.gid = cetrafs_cpu_to_le32(_g);
-    }
-        raw.mode = cetrafs_cpu_to_le32(m); /* a symlink's own mode bits are not used, but its
-                       * group still inherits from a setgid parent */
-    }
-    raw.nlink = cetrafs_cpu_to_le32(1);
-    raw.crtime = raw.ctime = raw.mtime = raw.atime = cetrafs_cpu_to_le64(now);
-    raw.flags = cetrafs_cpu_to_le32(CETRAFS_INODE_EXTENTS);
-    raw.generation = cetrafs_cpu_to_le64(cetrafs_inode_new_generation(sb)); /* v0x0008 reuse detector */
-    cetrafs_new_record_locked(sb, &raw); /* held until its name lands (BM-29) */
-    raw.eh.eh_magic = cetrafs_cpu_to_le16(CETRAFS_EXT_MAGIC);
-    raw.eh.eh_max = cetrafs_cpu_to_le16(ARRAY_SIZE(raw.et.leaf));
+    /* A symlink's own mode bits are not used, but its group still
+     * inherits from a setgid parent. */
+    cetrafs_new_record_init(idmap, dir, ino, S_IFLNK | 0777, 1, now, &raw);
 
     /* As cetrafs_create_locked(): the previous life's copy goes first. */
     cetrafs_invalidate_raw_inode(sb, ino);

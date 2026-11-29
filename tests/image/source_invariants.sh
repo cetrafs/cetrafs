@@ -2813,8 +2813,7 @@ cetrafs_ns_apply_xattr_guarded final:a-peer-opened-the-file-seen-inside-the-publ
 cetrafs_lock_arm_stale_steal below:a-live-holder-the-flock-and-resume-loops-poll-it'
 C43_REG_ENOENT='cetrafs_dir_extents_get_unchecked final:the-directory-is-gone-on-a-fresh-read
 cetrafs_dir_add_entry final:the-directory-is-gone-on-a-fresh-read
-cetrafs_dir_remove_entry final:the-name-is-gone-under-the-namespace-lock
-cetrafs_dir_retarget_entry final:the-name-is-gone-under-the-namespace-lock
+cetrafs_dir_find_name final:the-name-is-gone-under-the-namespace-lock
 cetrafs_link_locked final:no-names-left-on-a-fresh-read
 cetrafs_lock_cas_mutate final:deleted-since-our-read
 cetrafs_bg_trim_pool_one below:owns-no-zone-group-the-pool-pass-stops
