@@ -30,6 +30,7 @@ for p in resv_seq_global scrub_gap_floor_secs scrub_verdict_stall_ms; do
     [ -w "/sys/module/cetrafs/parameters/$p" ] || { skip "$p is missing"; ct_exit; }
 done
 LEAK="$(ct_helper data_leak_poke)"
+STOP="$(ct_tmp)"
 NLEAK=40
 WIN=12
 
@@ -60,9 +61,10 @@ round() {
     require_cetrafs_mount "$MNT"
     mkdir -p "$MNT/w$r"
     ct_param_set resv_seq_global "$glob"
+    rm -f "$STOP"
     (
         i=0
-        while :; do
+        while [ ! -e "$STOP" ]; do
             # Appends only: an overwrite truncates, and a free in flight
             # skips the whole scrub cycle (cetrafs_frees_quiet()); new
             # files run out of inodes. Each close releases its run.
@@ -85,7 +87,9 @@ round() {
     CYC=$(($(g scrub_cycles) - c0))
     REL=$(($(g resv_releases) - l0))
     SKIP=$(($(g scrub_inflight_skips) - s0))
-    kill "$wpid" 2>/dev/null || true
+    # Stopped between files, not killed: a kill leaves the dd it was
+    # running holding the mount, and the umount below then fails busy.
+    touch "$STOP"
     wait "$wpid" 2>/dev/null || true
     ct_param_set resv_seq_global 0
     ct_umount "$MNT"
