@@ -207,6 +207,18 @@ static u32 cetrafs_journal_header_crc(const void *raw)
     return ~crc;
 }
 
+/* A committed entry: the magic, and a header checksum that holds. Every
+ * scan of an area's slots asks this; what each then skips beyond it --
+ * a parked session's entry, a fresh block's, a torn payload -- is the
+ * scan's own, and each errs as replay does or toward keeping (N-257). */
+static bool cetrafs_journal_header_live(const struct buffer_head *hbh)
+{
+    const cetrafs_journal_header_t *hdr = (const cetrafs_journal_header_t *) hbh->b_data;
+
+    return cetrafs_le32(hdr->magic) == CETRAFS_JOURNAL_MAGIC &&
+           cetrafs_journal_header_crc(hbh->b_data) == cetrafs_le32(hdr->header_checksum);
+}
+
 /* TEST ONLY: a flag state no writer stamps, or a magic that is neither
  * zero nor ours, reads CLEAN again (the verdict before audit BL-40). */
 static bool cetrafs_journal_flag_damage_clean;
@@ -751,6 +763,9 @@ static int cetrafs_journal_retire_leftovers(struct super_block *sb, u64 area_sta
 
         if (!hbh)
             return -EIO;
+        /* The magic alone, not cetrafs_journal_header_live(): under a
+         * clean flag nothing should be here at all, and a torn header is
+         * cleared with the rest rather than left for replay to skip. */
         live = cetrafs_le32(((const cetrafs_journal_header_t *) hbh->b_data)->magic) == CETRAFS_JOURNAL_MAGIC;
         brelse(hbh);
         if (!live)
@@ -3511,8 +3526,7 @@ static int ___cetrafs_journal_replay_node(struct super_block *sb, u32 node_id, b
         }
         hdr = (const cetrafs_journal_header_t *) hbh->b_data;
 
-        if (cetrafs_le32(hdr->magic) != CETRAFS_JOURNAL_MAGIC ||
-            cetrafs_journal_header_crc(hbh->b_data) != cetrafs_le32(hdr->header_checksum)) {
+        if (!cetrafs_journal_header_live(hbh)) {
             brelse(hbh);
             continue;
         }
@@ -4451,8 +4465,7 @@ int cetrafs_journal_retire_node(struct super_block *sb, u32 node_id, u32 incarna
             goto release;
         }
         hdr = (const cetrafs_journal_header_t *) hbh->b_data;
-        if (cetrafs_le32(hdr->magic) != CETRAFS_JOURNAL_MAGIC ||
-            cetrafs_journal_header_crc(hbh->b_data) != cetrafs_le32(hdr->header_checksum)) {
+        if (!cetrafs_journal_header_live(hbh)) {
             brelse(hbh);
             continue;
         }
@@ -4605,8 +4618,7 @@ int cetrafs_journal_dead_refs(struct super_block *sb, struct cetrafs_journal_ref
             if (!hbh)
                 return -EIO;
             hdr = (const cetrafs_journal_header_t *) hbh->b_data;
-            if (cetrafs_le32(hdr->magic) != CETRAFS_JOURNAL_MAGIC ||
-                cetrafs_journal_header_crc(hbh->b_data) != cetrafs_le32(hdr->header_checksum)) {
+            if (!cetrafs_journal_header_live(hbh)) {
                 brelse(hbh);
                 continue;
             }
@@ -4716,8 +4728,7 @@ static int __cetrafs_journal_redo_scan(struct super_block *sb, u32 node_id, u64 
             u32 tcrc, zg;
             int lret;
 
-            if (cetrafs_le32(hdr->magic) != CETRAFS_JOURNAL_MAGIC ||
-                cetrafs_journal_header_crc(hbhs[i]->b_data) != cetrafs_le32(hdr->header_checksum))
+            if (!cetrafs_journal_header_live(hbhs[i]))
                 continue; /* an empty or consumed slot: replay skips it */
             if (cetrafs_le64(hdr->park_seq) != park_seq)
                 continue; /* settled by a park: consumed, never applied */
