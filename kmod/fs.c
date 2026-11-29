@@ -123,7 +123,11 @@ static bool cetrafs_lba_ranges_hit(const struct cetrafs_lba_range *r, u32 n, u64
  * appended table segments and the per-Block-Group state all hang off
  * one cetrafs_bg_layout, published with smp_store_release() and read
  * with smp_load_acquire() (cetrafs_sb_layout_of()). Every snapshot is
- * self-consistent; a newer one only ever ADDS Block Groups.
+ * self-consistent; a newer one only ever ADDS Block Groups. So a loop
+ * bounded by an older snapshot's count misses only what a live grow
+ * added, and growfs puts every such group in the unowned pool: a walk
+ * of a Zone Group's members is complete whichever snapshot it took, and
+ * a search for a FREE group finds the new ones on its next pass (N-227).
  *
  * Superseded layouts are kept on a list until unmount and never freed
  * earlier. Their readers hold no reference and many sleep while they
