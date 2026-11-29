@@ -4945,7 +4945,7 @@ void cetrafs_lock_retry_deferred(struct super_block *sb)
                 ret = cetrafs_lock_clear_raw(sb, pend[i].ino, pend[i].generation);
                 if (ret && ret != -ESTALE && !cetrafs_retry_hopeless(sb, pend[i].ino, ret, "a lock release"))
                     cetrafs_sb_flock_defer(sb, pend[i].ino, pend[i].generation);
-                else
+                else if (!ret || ret == -ESTALE)
                     pr_info("lock release: ino=%llu is gone; its lock was cleared by the heartbeat\n",
                             (unsigned long long) pend[i].ino);
             }
