@@ -125,9 +125,14 @@ static bool cetrafs_lba_ranges_hit(const struct cetrafs_lba_range *r, u32 n, u64
  * with smp_load_acquire() (cetrafs_sb_layout_of()). Every snapshot is
  * self-consistent; a newer one only ever ADDS Block Groups. So a loop
  * bounded by an older snapshot's count misses only what a live grow
- * added, and growfs puts every such group in the unowned pool: a walk
- * of a Zone Group's members is complete whichever snapshot it took, and
- * a search for a FREE group finds the new ones on its next pass (N-227).
+ * added, and growfs puts every such group in the unowned pool. A search
+ * for a FREE group finds the new ones on its next pass. A walk of the
+ * members of a Zone Group this node has owned throughout is complete
+ * with any snapshot: only the owner claims a group into it, and its own
+ * claims are in its own layout. One just taken from a peer is not: the
+ * peer may have claimed a grown group into it under a newer layout, so
+ * the claim catches the layout up before it walks the members, and
+ * skips the recount when it cannot (cetrafs_zg_claim_post(); N-227).
  *
  * Superseded layouts are kept on a list until unmount and never freed
  * earlier. Their readers hold no reference and many sleep while they
