@@ -16,6 +16,7 @@ tests/
   kernel/                loaded module + loop-backed mount  -- minutes
   device/                a REAL device, DESTRUCTIVE         -- opt-in
   stress/                long mixed-workload runs           -- opt-in
+  perf/                  bench.sh: real-device A/B timing   -- opt-in, measures
 ```
 
 ## Running
@@ -52,8 +53,17 @@ shows up as a hang, not as a failure. A suite that legitimately needs
 longer says so in a `# ct-timeout: <seconds>` line of its own header
 (only `kernel/growfs.sh` does); `CT_SUITE_TIMEOUT` overrides all of them.
 
-`device/` and `stress/` are never part of a group run: they take
-arguments, and one of them reformats whatever you name.
+`device/`, `stress/` and `perf/` are never part of a group run: they
+take arguments, and one of them reformats whatever you name.
+
+`tests/perf/bench.sh run DEV MNT OUTDIR head=a.ko base=b.ko` times a
+fixed set of fio cases, small-file create/stat/unlink and a large
+fallocate on an existing volume, alternating the modules round by
+round, with a read-only pass over the raw device before and after as
+the ceiling. It writes only under `MNT/perfbase-scratch`. `bench.sh
+summary OUTDIR/results.tsv` prints the median and range per case. It
+measures; it asserts nothing. See `docs/PERFORMANCE.md` for why one
+run, or two runs minutes apart, prove nothing on a shared array.
 
 ### Sharing a run between boxes
 
