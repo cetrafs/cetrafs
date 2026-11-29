@@ -2719,6 +2719,14 @@ struct cetrafs_pf_append_ctx {
     u32 placed;                        /* placed by the LAST mutate run */
 };
 
+/* Is this slot's entry one a drain can apply? A non-zero lba without
+ * the magic, or with no count, is garbage: the drain reports and clears
+ * it, and nothing else vouches for its blocks. */
+static bool cetrafs_pf_entry_valid(const cetrafs_pending_free_t *pe)
+{
+    return cetrafs_le32(pe->magic) == CETRAFS_PENDING_FREE_MAGIC && cetrafs_le32(pe->count) != 0;
+}
+
 /* Does this region image have a free slot? The append path's snapshot uses
  * it to skip a full region without a swap. A snapshot only chooses where to
  * try -- the swap's own compare decides -- so a wrong answer costs a swap. */
@@ -3144,7 +3152,7 @@ static int cetrafs_pf_drain_mutate(void *image, unsigned int len, void *priv)
         /* Garbage is cleared on sight. Nothing can ever apply it, so
          * leaving it would wedge that slot -- a region holding only
          * garbage is swapped for too (BM-12). */
-        if (cetrafs_le32(ent[e].magic) != CETRAFS_PENDING_FREE_MAGIC || cetrafs_le32(ent[e].count) == 0) {
+        if (!cetrafs_pf_entry_valid(&ent[e])) {
             memset(&ent[e], 0, sizeof(ent[e]));
             changed = true;
             continue;
@@ -3242,6 +3250,20 @@ static int cetrafs_pf_hold_range(struct maple_tree *mt, u64 lba, u32 count)
     if (!count || lba + count - 1 < lba)
         return 0; /* garbage: nothing will ever apply it */
     return mtree_store_range(mt, (unsigned long) lba, (unsigned long) (lba + count - 1), xa_mk_value(1), GFP_NOFS);
+}
+
+/* Hold every range a region still has -- garbage included, which holds
+ * nothing (cetrafs_pf_hold_range()). True if one could not be held: the
+ * caller then holds everything. */
+static bool cetrafs_pf_hold_region(struct maple_tree *mt, const cetrafs_pending_free_t *ent, unsigned int slots)
+{
+    bool failed = false;
+    unsigned int e;
+
+    for (e = 0; e < slots; e++)
+        if (ent[e].lba && cetrafs_pf_hold_range(mt, cetrafs_le64(ent[e].lba), cetrafs_le32(ent[e].count)))
+            failed = true;
+    return failed;
 }
 
 /*
@@ -3394,7 +3416,7 @@ static int cetrafs_zg_drain_one(struct super_block *sb, u32 zg_id, bool may_wait
             for (e = 0; e < slots; e++) {
                 if (!cetrafs_pf_slot_is_entry(e) || cetrafs_le64(ent[e].lba) == 0)
                     continue;
-                if (cetrafs_le32(ent[e].magic) != CETRAFS_PENDING_FREE_MAGIC || cetrafs_le32(ent[e].count) == 0) {
+                if (!cetrafs_pf_entry_valid(&ent[e])) {
                     pr_err("pending free: ZG %u queue block %u entry %u is garbage (magic=0x%x count=%u) -- dropping\n",
                            zg_id, qb, r * slots + e, cetrafs_le32(ent[e].magic), cetrafs_le32(ent[e].count));
                     cetrafs_sb_corrupt(sb, 0);
@@ -3417,10 +3439,8 @@ static int cetrafs_zg_drain_one(struct super_block *sb, u32 zg_id, bool may_wait
             if (!stop && cetrafs_pf_got_reserve(&got, &capgot, ngot + slots))
                 stop = true;
             if (stop) {
-                for (e = 0; e < slots; e++)
-                    if (ent[e].lba && cetrafs_pf_hold_range(&held_mt, cetrafs_le64(ent[e].lba),
-                                                            cetrafs_le32(ent[e].count)))
-                        hold_all = true;
+                if (cetrafs_pf_hold_region(&held_mt, ent, slots))
+                    hold_all = true;
                 continue;
             }
 
@@ -3445,10 +3465,8 @@ static int cetrafs_zg_drain_one(struct super_block *sb, u32 zg_id, bool may_wait
                 /* Still losing to appenders: nothing consumed here. What
                  * the region holds -- as our read found it, and as the
                  * last attempt found it -- is held. */
-                for (e = 0; e < slots; e++)
-                    if (ent[e].lba && cetrafs_pf_hold_range(&held_mt, cetrafs_le64(ent[e].lba),
-                                                            cetrafs_le32(ent[e].count)))
-                        hold_all = true;
+                if (cetrafs_pf_hold_region(&held_mt, ent, slots))
+                    hold_all = true;
                 for (e = 0; e < ctx->n; e++)
                     if (cetrafs_pf_hold_range(&held_mt, ctx->seen[e].lba, ctx->seen[e].count))
                         hold_all = true;
@@ -3462,10 +3480,8 @@ static int cetrafs_zg_drain_one(struct super_block *sb, u32 zg_id, bool may_wait
                  * happened for everything destructive (rule 21): nothing
                  * from it is applied, its entries -- if still there -- are
                  * held, and the rest of the queue is left alone. */
-                for (e = 0; e < slots; e++)
-                    if (ent[e].lba && cetrafs_pf_hold_range(&held_mt, cetrafs_le64(ent[e].lba),
-                                                            cetrafs_le32(ent[e].count)))
-                        hold_all = true;
+                if (cetrafs_pf_hold_region(&held_mt, ent, slots))
+                    hold_all = true;
                 stop = true;
                 continue;
             }
@@ -3499,8 +3515,7 @@ static int cetrafs_zg_drain_one(struct super_block *sb, u32 zg_id, bool may_wait
                 const cetrafs_pending_free_t *ent = (const cetrafs_pending_free_t *) bhs[qb]->b_data;
 
                 for (e = 0; e < regions * slots; e++)
-                    if (cetrafs_pf_slot_is_entry(e) && ent[e].lba &&
-                        cetrafs_le32(ent[e].magic) == CETRAFS_PENDING_FREE_MAGIC &&
+                    if (cetrafs_pf_slot_is_entry(e) && ent[e].lba && cetrafs_pf_entry_valid(&ent[e]) &&
                         cetrafs_pf_hold_range(&held_mt, cetrafs_le64(ent[e].lba), cetrafs_le32(ent[e].count)))
                         hold_all = true;
             }
@@ -3648,7 +3663,7 @@ int cetrafs_zg_pending_free_for_each(struct super_block *sb, u32 zg_id, void (*c
                     continue;
                 /* Garbage is the drain's problem to report and clear; here
                  * it is simply not a block we can vouch for. */
-                if (cetrafs_le32(ent[e].magic) != CETRAFS_PENDING_FREE_MAGIC || cetrafs_le32(ent[e].count) == 0)
+                if (!cetrafs_pf_entry_valid(&ent[e]))
                     continue;
                 cb(ctx, cetrafs_le64(ent[e].lba), cetrafs_le32(ent[e].count));
             }
