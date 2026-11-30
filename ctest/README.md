@@ -185,9 +185,10 @@ are exempt, since those are the tools for diagnosing the mismatch.
   the deterministic single-node proof of the ordering is
   `tests/kernel/create_publish_order.sh`.
 - **`nocaw-mount-race`** (needs >= 2 clients): the no-CAW single-mounter
-  invariant under a real simultaneous mount. Forces CAW discovery off on
-  every node (the `caw_fail_discover` module param, via the `mod_param`
-  op) and compresses the gate's watch window, then has all nodes mount the
+  invariant under a real simultaneous mount. Needs a shared device with no
+  atomic CAW, and refuses one that has it: on a CAW LUN, give every slave
+  the same dm linear map over it at a non-zero offset (a map that is not
+  1:1 has no CAW). Compresses the gate's watch window, then has all nodes mount the
   same volume at the same instant for several rounds: at most ONE may ever
   come up (a tied round where both refuse is legal, and a sequential retry
   must then win). Samples the real interleavings between the

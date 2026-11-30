@@ -547,14 +547,10 @@ type SetControlResult struct {
 // ModParamArgs: set a cetrafs MODULE parameter on this slave --
 // /sys/module/cetrafs/parameters/<name>. Whitelisted by NAME exactly as
 // set_control is by key, and the list holds only the knobs that make a
-// cross-node scenario possible at all: caw_fail_discover forces CAW
-// discovery to fail at the next mount, so a CAW-capable LUN mounts in
-// no-CAW mode -- the only way two REAL nodes can exercise the no-CAW
-// single-mounter paths, which the loop harness (one node by definition)
-// never can; hb_interval_secs/stale_secs compress the gate's watch window
-// so a scenario round takes seconds, not minutes. Unlike set_control these
-// act BEFORE a mount exists, which is exactly when the mount-path
-// scenarios need them.
+// cross-node scenario possible at all: hb_interval_secs/stale_secs
+// compress the gate's watch window so a scenario round takes seconds, not
+// minutes. Unlike set_control these act BEFORE a mount exists, which is
+// exactly when the mount-path scenarios need them.
 // FsckArgs: run fsck.cetra against this slave's own device. The binary
 // is the one embedded in this ctest (compiled on first use), so a node
 // with no cetrafs checkout can still check the volume it is standing on

@@ -1754,11 +1754,17 @@ func RunClusterLockMode(clients []*Client) (bool, error) {
 // post-registration re-check (a peer whose row landed while yours was in
 // flight -- invisible to the gate -- refuses you after the fact). The loop
 // suite proves each check fires when forced by its knob; only two real
-// kernels can sample the actual interleavings between them. CAW is forced
-// off with the caw_fail_discover module param -- the LUN's capability is
-// irrelevant, the no-CAW code paths are what is under test -- and the
-// gate's watch window is compressed via hb_interval_secs/stale_secs so a
-// round where one node must wait out the other's heartbeat takes seconds.
+// kernels can sample the actual interleavings between them.
+//
+// The slaves' device must really have no atomic CAW; the scenario checks
+// that first and refuses otherwise. A module knob cannot stand in for it:
+// a discovery that fails refuses the mount rather than reading as "no
+// CAW", so forcing one only ever tested the refusal. On a CAW LUN, give
+// every slave the same device-mapper linear map over it at a non-zero
+// offset (dmsetup create ... "0 <sectors> linear <lun> 8"): a map that is
+// not 1:1 has no CAW, through the real discovery path. The gate's watch
+// window is compressed via hb_interval_secs/stale_secs so a round where
+// one node must wait out the other's heartbeat takes seconds.
 //
 // "Both refused" is a legal outcome of a tied round (each saw the other's
 // row); the follow-up assertion is that a sequential retry then wins --
@@ -1782,14 +1788,39 @@ func RunNoCawMountRace(clients []*Client, rounds int) (bool, error) {
 		return r.Prev, nil
 	}
 
-	// Compress the timing and force no-CAW on every node, remembering each
-	// node's previous values to restore -- these are module-global knobs,
-	// not per-mount controls, so leaving them changed would skew every
-	// scenario run after this one.
+	unmountOne := func(c *Client) error {
+		resp, err := c.Call("unmount", UnmountArgs{})
+		return decodeResult(c.Name, resp, err, nil)
+	}
+
+	// Setup: the device must have no atomic CAW, or every round below is
+	// a CAW cluster mounting normally and the invariant is not under test.
+	if resp, err := clients[0].Call("mount", MountArgs{}); decodeResult(clients[0].Name, resp, err, nil) != nil {
+		return false, fmt.Errorf("setup: %s cannot mount the volume: %w", clients[0].Name,
+			decodeResult(clients[0].Name, resp, err, nil))
+	}
+	resp, err := clients[0].Call("proc_raw", ProcRawArgs{Device: clients[0].Device})
+	var pr ProcRawResult
+	derr := decodeResult(clients[0].Name, resp, err, &pr)
+	if uerr := unmountOne(clients[0]); uerr != nil {
+		return false, fmt.Errorf("setup: unmounting the probe mount: %w", uerr)
+	}
+	if derr != nil {
+		return false, fmt.Errorf("setup: reading %s's properties: %w", clients[0].Name, derr)
+	}
+	if !strings.Contains(pr.Properties, "available=no") {
+		return false, fmt.Errorf("setup: the slaves' device has atomic CAW -- this scenario needs one without " +
+			"(a dm linear map over the LUN at a non-zero offset; see RunNoCawMountRace)")
+	}
+	fmt.Printf("  setup: the device reports no atomic CAW\n")
+
+	// Compress the timing on every node, remembering each node's previous
+	// values to restore -- these are module-global knobs, not per-mount
+	// controls, so leaving them changed would skew every scenario run
+	// after this one.
 	params := []struct{ name, value string }{
 		{"hb_interval_secs", "2"},
 		{"stale_secs", "8"},
-		{"caw_fail_discover", "1"},
 	}
 	type saved struct {
 		c          *Client
@@ -1814,11 +1845,6 @@ func RunNoCawMountRace(clients []*Client, rounds int) (bool, error) {
 			}
 			restore = append(restore, saved{c, p.name, prev})
 		}
-	}
-
-	unmountOne := func(c *Client) error {
-		resp, err := c.Call("unmount", UnmountArgs{})
-		return decodeResult(c.Name, resp, err, nil)
 	}
 
 	for round := 1; round <= rounds; round++ {
@@ -1868,14 +1894,14 @@ func RunNoCawMountRace(clients []*Client, rounds int) (bool, error) {
 		}
 	}
 
-	// Put the knobs back and prove the volume is healthy with CAW restored:
-	// a normal mount and unmount on one node.
+	// Put the knobs back and prove the volume is healthy: a normal mount
+	// and unmount on one node.
 	restoreAll()
-	resp, err := clients[0].Call("mount", MountArgs{})
+	resp, err = clients[0].Call("mount", MountArgs{})
 	if derr := decodeResult(clients[0].Name, resp, err, nil); derr != nil {
-		check(&ok, "volume mounts normally after the race rounds (CAW restored)", false, derr.Error())
+		check(&ok, "volume mounts normally after the race rounds", false, derr.Error())
 	} else {
-		check(&ok, "volume mounts normally after the race rounds (CAW restored)", true, "")
+		check(&ok, "volume mounts normally after the race rounds", true, "")
 		if err := unmountOne(clients[0]); err != nil {
 			return false, fmt.Errorf("final unmount: %w", err)
 		}

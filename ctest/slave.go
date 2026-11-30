@@ -1784,7 +1784,6 @@ var settableModParams = map[string]bool{
 	// it safe, so the scenario's assertions can be shown to discriminate.
 	"lock_suspend_skip_publish": true,
 	"lock_suspend_trust_cache":  true,
-	"caw_fail_discover":         true,
 	// direct-write's negative control: completions stop converting, so
 	// the peer must see those blocks missing.
 	"dio_skip_convert": true,
