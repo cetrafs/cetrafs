@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -106,6 +107,22 @@ func checkListenAddr(addr string) error {
 	return nil
 }
 
+// evalSymlinks is filepath.EvalSymlinks against a namespace peers are
+// changing: it lstat()s a component and then readlink()s it, and a name
+// that stops being a symlink in between fails the readlink EINVAL -- an
+// errno of the harness's own two-step walk, which the op it was resolving
+// for then reported as its own (ns-fuzz, a link judged on a readlink).
+// Walked again, the name resolves as what it is now.
+func evalSymlinks(p string) (string, error) {
+	for try := 0; ; try++ {
+		r, err := filepath.EvalSymlinks(p)
+		if try < 8 && errors.Is(err, syscall.EINVAL) {
+			continue
+		}
+		return r, err
+	}
+}
+
 // joinUnder resolves relPath inside mp and refuses anything that leaves
 // it: "..", an absolute path, or a symlink on the way that points out.
 // A missing final component is fine (a create); its parent must exist.
@@ -118,7 +135,7 @@ func joinUnder(mp, relPath string) (string, error) {
 		return "", err
 	}
 	p := filepath.Join(root, relPath)
-	real, err := filepath.EvalSymlinks(p)
+	real, err := evalSymlinks(p)
 	if err != nil {
 		if isSymlinkLoop(err) {
 			return p, nil // resolves nowhere: the op itself gets ELOOP
@@ -126,7 +143,7 @@ func joinUnder(mp, relPath string) (string, error) {
 		if !os.IsNotExist(err) {
 			return "", err
 		}
-		dir, derr := filepath.EvalSymlinks(filepath.Dir(p))
+		dir, derr := evalSymlinks(filepath.Dir(p))
 		if derr != nil {
 			if os.IsNotExist(derr) || isSymlinkLoop(derr) {
 				return p, nil // the op itself reports the missing parent, or the loop
