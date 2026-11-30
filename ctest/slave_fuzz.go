@@ -177,7 +177,7 @@ func (s *Slave) doFuzzWrite(a FuzzWriteArgs) (FuzzWriteResult, error) {
 	}
 	fid, err := fuzzFid(f)
 	if err != nil {
-		return FuzzWriteResult{}, err
+		return FuzzWriteResult{}, inoError{err, fdIno(f)}
 	}
 	stampFid := fid
 	if a.PlantFid != "" {
@@ -189,10 +189,10 @@ func (s *Slave) doFuzzWrite(a FuzzWriteArgs) (FuzzWriteResult, error) {
 		blockStamp(buf[i*dioBlock:(i+1)*dioBlock], fuzzStamp(stampFid, a.Node), off+a.PlantSkew*dioBlock)
 	}
 	if _, err := f.WriteAt(buf, a.Block*dioBlock); err != nil {
-		return FuzzWriteResult{}, err
+		return FuzzWriteResult{}, inoError{err, fdIno(f)}
 	}
 	if err := f.Sync(); err != nil {
-		return FuzzWriteResult{}, fmt.Errorf("fsync: %w", err)
+		return FuzzWriteResult{}, inoError{fmt.Errorf("fsync: %w", err), fdIno(f)}
 	}
 	return FuzzWriteResult{Fid: fid}, nil
 }

@@ -166,6 +166,7 @@ func (s *Slave) handleConn(c net.Conn) {
 		}
 		lastID = req.ID
 		resp := s.dispatch(req)
+		s.noteRefusalIno(req, &resp)
 		if resp.OK {
 			log.Printf("-> id=%d op=%s ok", req.ID, req.Op)
 		} else {
@@ -183,7 +184,88 @@ func errResp(id uint64, err error) Response {
 	if errors.As(err, &en) {
 		r.Errno = int(en)
 	}
+	var ie inoError
+	if errors.As(err, &ie) {
+		r.Ino = ie.ino
+	}
 	return r
+}
+
+// inoError carries the inode number of the file an op failed on, for an
+// error whose handler had the file open when it failed (Response.Ino).
+type inoError struct {
+	err error
+	ino uint64
+}
+
+func (e inoError) Error() string { return e.err.Error() }
+func (e inoError) Unwrap() error { return e.err }
+
+func isRefusalErrno(errno int) bool {
+	return errno == int(syscall.ESTALE) || errno == int(syscall.EUCLEAN)
+}
+
+func fdIno(f *os.File) uint64 {
+	var st syscall.Stat_t
+	if syscall.Fstat(int(f.Fd()), &st) != nil {
+		return 0
+	}
+	return st.Ino
+}
+
+// noteRefusalIno fills Response.Ino for an ESTALE/EUCLEAN its handler
+// did not: from the held fd the request names, else by stat()ing its
+// path. Best effort -- a name a peer moved meanwhile gives another
+// file's number, or none.
+func (s *Slave) noteRefusalIno(req Request, resp *Response) {
+	if resp.OK || resp.Ino != 0 || !isRefusalErrno(resp.Errno) {
+		return
+	}
+	var a struct {
+		Path    string `json:"path"`
+		OldPath string `json:"old_path"`
+		Old     string `json:"old"`
+		New     string `json:"new"`
+		NewPath string `json:"new_path"`
+		Handle  uint64 `json:"handle"`
+	}
+	if json.Unmarshal(req.Args, &a) != nil {
+		return
+	}
+	if a.Handle != 0 {
+		if v, ok := s.handles.Load(a.Handle); ok {
+			resp.Ino = fdIno(v.(*os.File))
+		}
+		return
+	}
+	rel := a.Path
+	if rel == "" {
+		rel = a.OldPath
+	}
+	if rel == "" {
+		rel = a.Old
+	}
+	resp.Ino = s.pathIno(rel)
+	target := a.New
+	if target == "" {
+		target = a.NewPath
+	}
+	resp.InoTarget = s.pathIno(target)
+}
+
+func (s *Slave) pathIno(rel string) uint64 {
+	if rel == "" {
+		return 0
+	}
+	p, err := s.resolvePath(rel)
+	if err != nil {
+		return 0
+	}
+	var st syscall.Stat_t
+	if syscall.Stat(p, &st) != nil {
+		return 0
+	}
+	return st.Ino
 }
 
 func okResp(id uint64, result any) Response {
@@ -1351,7 +1433,12 @@ func (s *Slave) doClose(a CloseArgs) error {
 	if !ok {
 		return fmt.Errorf("no such handle %d (already closed, or never opened by this process)", a.Handle)
 	}
-	return v.(*os.File).Close()
+	f := v.(*os.File)
+	ino := fdIno(f) // the handle is gone after the close
+	if err := f.Close(); err != nil {
+		return inoError{err, ino}
+	}
+	return nil
 }
 
 // doLockFile takes (lock=true) or drops the whole-file exclusive lock on a

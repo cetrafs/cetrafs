@@ -71,12 +71,16 @@ func (s *Slave) doFallocate(a FallocateArgs) error {
 	if err != nil {
 		return err
 	}
+	ino := fdIno(f)
 	ferr := syscall.Fallocate(int(f.Fd()), a.Mode, a.Offset, a.Length)
 	cerr := f.Close()
 	if ferr != nil {
-		return fmt.Errorf("fallocate: %w", ferr)
+		return inoError{fmt.Errorf("fallocate: %w", ferr), ino}
 	}
-	return cerr
+	if cerr != nil {
+		return inoError{cerr, ino}
+	}
+	return nil
 }
 
 // doChurn runs churn_io; a nonzero exit is a result (the oracle's

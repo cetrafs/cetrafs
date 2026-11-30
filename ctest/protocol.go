@@ -33,6 +33,15 @@ type Response struct {
 	// legal-error oracle) rather than matching message text.
 	Errno  int             `json:"errno,omitempty"`
 	Result json.RawMessage `json:"result,omitempty"`
+	// Ino: for an ESTALE or EUCLEAN, the inode number of the file the op
+	// failed on (the fd it had open, else its path stat()ed right after),
+	// 0 when neither could be had. ns-fuzz requires the node's kernel to
+	// have logged a refusal for that very inode (nsFuzzRefusedInos).
+	Ino uint64 `json:"ino,omitempty"`
+	// InoTarget: for an op naming two paths (rename, link), the inode the
+	// second one names -- a rename over a file unlinks it, and that is
+	// the file the refusal may be about.
+	InoTarget uint64 `json:"ino_target,omitempty"`
 }
 
 // frameConn wraps a net.Conn with a json.Encoder/Decoder pair. Encoder.

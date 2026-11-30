@@ -3,7 +3,9 @@ package main
 import (
 	"fmt"
 	"math/rand"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,7 +34,11 @@ import (
 //
 //  0. Errors: every result is judged. A lost race fails with one of the
 //     errnos nsFuzzLegal allows for that op; anything else -- EIO,
-//     EUCLEAN, ESTALE, an errno-less failure -- fails the run.
+//     EUCLEAN, ESTALE, an errno-less failure -- fails the run. The one
+//     exception is nofilelock's second writer (nsFuzzTwoWriter): there
+//     ESTALE/EUCLEAN on a file op is the kernel refusing it, and is
+//     accepted only if that node's kernel logged a refusal for that very
+//     inode (nsFuzzRefusedInos).
 //  1. Agreement: every node lists the arena identically, and sees every
 //     entry identically -- kind, inode, size, nlink, content, xattrs,
 //     symlink target.
@@ -105,6 +111,57 @@ var nsFuzzTouchesFile = map[string]bool{
 	"read": true, // a read-open of a file a peer holds the lock of (default mount)
 }
 
+// nsFuzzTwoWriter: under nofilelock nothing stops two nodes writing one
+// file -- here they do, through names rename and link move between
+// inodes -- and BASICS.md leaves that exclusion to the layer above. What
+// the filesystem owes is to refuse loudly, never to write one node's
+// extent map over the other's: a tree flush that finds the file changed
+// under it drops its set (ESTALE, deferred_stale_sets), and one that
+// finds a peer landed inside its window marks the file damaged
+// (EUCLEAN, deferred_window_losses; leafdefer.c). Those errnos are
+// accepted on a file op only in that mode, and only where the node's
+// kernel logged a refusal for the inode the op failed on (the slave
+// reports it, Response.Ino; checked after the storm against the run's
+// dmesg). One the slave could not name an inode for falls back to "the
+// node counted a refusal", and is reported as unattributed. Every damage
+// mark must be one of them. On the default mount the lock
+// makes a second writer impossible, so they stay illegal there.
+func nsFuzzTwoWriter(filelock bool, op string, errno int) bool {
+	return !filelock && (nsFuzzTouchesFile[op] || op == "release") &&
+		(errno == int(syscall.ESTALE) || errno == int(syscall.EUCLEAN))
+}
+
+// nsFuzzRefusalRE: the kernel's log lines that refuse a second writer
+// on one inode (leafdefer.c, inode.c, lock.c, fs.c), each naming it.
+var nsFuzzRefusalRE = regexp.MustCompile(`ino=(\d+)(?:: tree block \d+ changed on the device since this node held it back` +
+	`|: the file was deleted and its number reused since this node held its tree blocks back` +
+	`|: another node wrote the file while this node's tree flush was landing` +
+	`|: another node \(\d+\) published the file's extent map after this node's pending one` +
+	`| is damaged -- refusing every write to it` +
+	`| another node wrote the file since this close failed)`)
+
+// nsFuzzRefusedInos: the inodes a node's kernel log refuses a second
+// writer on.
+func nsFuzzRefusedInos(dmesg string) map[uint64]bool {
+	out := map[uint64]bool{}
+	for _, m := range nsFuzzRefusalRE.FindAllStringSubmatch(dmesg, -1) {
+		if v, err := strconv.ParseUint(m[1], 10, 64); err == nil {
+			out[v] = true
+		}
+	}
+	return out
+}
+
+// nsFuzzRefusalVerdict judges one node's second-writer results against
+// its kernel's counter deltas over the storm: (every accepted
+// ESTALE/EUCLEAN is backed by a refusal the kernel counted, every damage
+// mark is such a refusal).
+func nsFuzzRefusalVerdict(refused int, d map[string]int64) (backed, marksOK bool) {
+	backed = refused == 0 || d["deferred_stale_sets"]+d["deferred_window_losses"] > 0
+	marksOK = d["corruptions"] <= d["deferred_window_losses"]
+	return backed, marksOK
+}
+
 func nsFuzzErrnoOK(op string, errno int) bool {
 	if errno == 0 {
 		return false
@@ -132,13 +189,15 @@ type nsFuzzHeld struct {
 
 // nsFuzzNode is one node's side of the storm: its handles and its tally.
 type nsFuzzNode struct {
-	c       *Client
-	held    []nsFuzzHeld
-	okCount map[string]int
-	errs    map[string]int // "op errno-name" -> count, legal ones
-	bad     []string       // illegal results, first few verbatim
-	badN    int
-	moved   uint64 // blocks defrag moved
+	c        *Client
+	filelock bool
+	refused  []nsFuzzRefusal // nsFuzzTwoWriter results
+	held     []nsFuzzHeld
+	okCount  map[string]int
+	errs     map[string]int // "op errno-name" -> count, legal ones
+	bad      []string       // illegal results, first few verbatim
+	badN     int
+	moved    uint64 // blocks defrag moved
 }
 
 func (n *nsFuzzNode) judge(op, what, rpc string, args any) Response {
@@ -157,11 +216,20 @@ func (n *nsFuzzNode) judge(op, what, rpc string, args any) Response {
 		n.errs[fmt.Sprintf("%s %s", op, syscall.Errno(errno).Error())]++
 		return r
 	}
+	if nsFuzzTwoWriter(n.filelock, op, errno) {
+		n.refused = append(n.refused, nsFuzzRefusal{r.Ino, r.InoTarget, fmt.Sprintf("%s %s: errno %d: %s", op, what, errno, msg)})
+		return r
+	}
 	n.badN++
 	if len(n.bad) < 20 {
 		n.bad = append(n.bad, fmt.Sprintf("%s %s: errno %d: %s", op, what, errno, msg))
 	}
 	return r
+}
+
+type nsFuzzRefusal struct {
+	ino, target uint64 // the op's file, and a rename/link's second name; 0: not had
+	desc        string
 }
 
 const nsFuzzMaxHeld = 4
@@ -330,6 +398,10 @@ func nsFuzzSelfTest(c *Client, arena string) string {
 		nsFuzzErrnoOK("rename", 0) {
 		return "self-test: the error oracle accepts EIO, EUCLEAN or an errno-less failure"
 	}
+	if nsFuzzTwoWriter(true, "hwrite", int(syscall.ESTALE)) || nsFuzzTwoWriter(false, "mkdir", int(syscall.EUCLEAN)) ||
+		nsFuzzTwoWriter(false, "write", int(syscall.EIO)) || !nsFuzzTwoWriter(false, "hwrite", int(syscall.ESTALE)) {
+		return "self-test: the second-writer exception is not limited to a file op's ESTALE/EUCLEAN under nofilelock"
+	}
 	return ""
 }
 
@@ -431,12 +503,35 @@ func RunNsFuzz(clients []*Client, baseDir string, seed int64, opsPerNode, pool i
 		}()
 	}
 
+	// The kernel's own count of the second writers it refused, and of
+	// damage marks: the second-writer exception is checked against them.
+	refusalKeys := []string{"deferred_stale_sets", "deferred_window_losses", "corruptions"}
+	readRefusals := func(c *Client) (map[string]int64, error) {
+		m := map[string]int64{}
+		for _, k := range refusalKeys {
+			v, err := infoCounter(c, k)
+			if err != nil {
+				return nil, err
+			}
+			m[k] = v
+		}
+		return m, nil
+	}
+	refusalsBefore := make([]map[string]int64, len(clients))
+	for i, c := range clients {
+		m, err := readRefusals(c)
+		if err != nil {
+			return false, fmt.Errorf("ns-fuzz: %w", err)
+		}
+		refusalsBefore[i] = m
+	}
+
 	nm := func(i int) string { return fmt.Sprintf("%s/e%04d", arena, i) }
 
 	nodes := make([]*nsFuzzNode, len(clients))
 	var wg sync.WaitGroup
 	for ci, c := range clients {
-		n := &nsFuzzNode{c: c, okCount: map[string]int{}, errs: map[string]int{}}
+		n := &nsFuzzNode{c: c, filelock: filelock, okCount: map[string]int{}, errs: map[string]int{}}
 		nodes[ci] = n
 		ci := ci
 		wg.Add(1)
@@ -469,6 +564,54 @@ func RunNsFuzz(clients []*Client, baseDir string, seed int64, opsPerNode, pool i
 		}
 		check(&ok, fmt.Sprintf("%s: every failed op lost a race legally", n.c.Name), n.badN == 0,
 			fmt.Sprintf("%d op(s) failed with an errno no race explains -- replay with seed %d", n.badN, seed))
+	}
+	// Oracle 0, the second-writer exception: each ESTALE/EUCLEAN let
+	// through must name an inode this node's kernel logged a refusal for
+	// in this run, and no file was marked damaged for any other reason.
+	for i, n := range nodes {
+		after, err := readRefusals(n.c)
+		if err != nil {
+			check(&ok, fmt.Sprintf("%s: refusal counters readable after the storm", n.c.Name), false, err.Error())
+			continue
+		}
+		d := map[string]int64{}
+		for _, k := range refusalKeys {
+			d[k] = after[k] - refusalsBefore[i][k]
+		}
+		refusedInos := map[uint64]bool{}
+		if len(n.refused) > 0 {
+			var dm DmesgTailResult
+			r, e := n.c.Call("dmesg_tail", DmesgTailArgs{Lines: 50000, Since: dmesgMark})
+			if decodeResult(n.c.Name, r, e, &dm) != nil {
+				check(&ok, fmt.Sprintf("%s: dmesg readable for the refusal check", n.c.Name), false, "dmesg_tail failed")
+				continue
+			}
+			refusedInos = nsFuzzRefusedInos(dm.Text)
+		}
+		var unknown, unattributed []string
+		for _, x := range n.refused {
+			fmt.Printf("    %s: refused second writer (ino %d, target %d): %s\n", n.c.Name, x.ino, x.target, x.desc)
+			switch {
+			case x.ino == 0 && x.target == 0:
+				unattributed = append(unattributed, x.desc)
+			case !refusedInos[x.ino] && !refusedInos[x.target]:
+				unknown = append(unknown, fmt.Sprintf("ino %d/%d: %s", x.ino, x.target, x.desc))
+			}
+		}
+		if len(n.refused) > 0 {
+			check(&ok, fmt.Sprintf("%s: each of its %d ESTALE/EUCLEAN result(s) names an inode its kernel refused a "+
+				"second writer on (%d unattributed)", n.c.Name, len(n.refused), len(unattributed)),
+				len(unknown) == 0, fmt.Sprintf("no logged refusal for: %s -- replay with seed %d", strings.Join(unknown, "; "), seed))
+		}
+		backed, marksOK := nsFuzzRefusalVerdict(len(unattributed), d)
+		if len(unattributed) > 0 {
+			check(&ok, fmt.Sprintf("%s: its %d unattributed result(s) match refusals its kernel counted "+
+				"(dropped sets %d, window losses %d)", n.c.Name, len(unattributed), d["deferred_stale_sets"], d["deferred_window_losses"]),
+				backed, fmt.Sprintf("the kernel counted no second writer -- replay with seed %d", seed))
+		}
+		check(&ok, fmt.Sprintf("%s: every damage mark (%d) is a refused second writer (%d)", n.c.Name,
+			d["corruptions"], d["deferred_window_losses"]),
+			marksOK, fmt.Sprintf("a file was marked damaged for another reason -- replay with seed %d", seed))
 	}
 	var tally []string
 	for _, op := range ops {
