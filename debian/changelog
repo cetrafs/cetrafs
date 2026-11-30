@@ -1,3 +1,30 @@
+cetrafs (0.10.5) unstable; urgency=medium
+
+  A maintenance release: bug fixes and hardening, no new features.
+  Recommended for every cluster, especially one that uses live grow.
+
+  * A damaged or hostile volume is now refused cleanly. More on-disk
+    values are checked before use, by the kernel, fsck and growfs.
+
+  * Live grow: on a slow host another node could take a running grow
+    for dead. Fixed.
+
+  * An operation that fails part way, for example on a full volume or a
+    device error, no longer leaves this node believing something the
+    disk does not say.
+
+  * Unmount no longer hangs on a multipath LUN, and no background work
+    can start once unmount has begun. On a busy host the background
+    cleanup gives back leaked space again; before, it could reclaim
+    nothing.
+
+  * fsck finds more problems and keeps going after the first one.
+    Changing the procfs controls now needs root (CAP_SYS_ADMIN).
+
+  No format change: 0.10.4 volumes mount as they are.
+
+ -- Massimo Cetra <mcetra@gmail.com>  Mon, 30 Nov 2026 00:11:40 +0000
+
 cetrafs (0.10.4) unstable; urgency=medium
 
   * Kernel 7.3: the module builds and DKMS installs it for 7.0 to 7.3.
