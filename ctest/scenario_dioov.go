@@ -234,6 +234,22 @@ func RunDirectOverwrite(clients []*Client, baseDir string) (bool, error) {
 		_, _ = a.Call("close", CloseArgs{Handle: hr.Handle})
 		return false, fmt.Errorf("%s: lock_file: %w", a.Name, err)
 	}
+	// Refill the range part 1 punched, so every write below is an
+	// overwrite of a written block. Left as holes, the count depends on
+	// allocation policy, not on the lock: a write into a sparse file's
+	// hole allocates the aligned unit around it and its convert writes
+	// the whole unit (cetrafs_sparse_unit_alloc()), so later writes into
+	// that unit find written blocks.
+	refill := make([]int64, 64)
+	for i := range refill {
+		refill[i] = int64(i) * bs
+	}
+	resp, err = a.Call("dio_write", DioWriteArgs{Path: path, Offsets: refill, Stamp: "BASE", Par: 1, Fsync: true})
+	var rf DioWriteResult
+	if err := decodeResult(a.Name, resp, err, &rf); err != nil || rf.Failed > 0 {
+		_, _ = a.Call("close", CloseArgs{Handle: hr.Handle})
+		return false, fmt.Errorf("setup: refilling the punched range failed: %v (failed %d)", err, rf.Failed)
+	}
 	c0, err = overwriteCounter(a)
 	if err != nil {
 		return false, err
@@ -264,18 +280,9 @@ func RunDirectOverwrite(clients []*Client, baseDir string) (bool, error) {
 		_, _ = a.Call("close", CloseArgs{Handle: hr.Handle})
 		return false, err
 	}
-	// The part-1 punch left the first 64 blocks as holes. A write into a
-	// hole is not an overwrite of written blocks, so those 32 writes take
-	// the exclusive path, and only the rest may count as shared.
-	shared := 0
-	for _, o := range ow {
-		if o >= 64*bs {
-			shared++
-		}
-	}
-	check(&ok, fmt.Sprintf("nofilelock: the flocked overwrite took the shared path (%d of %d writes; the rest hit holes)", shared, len(ow)),
-		c1-c0 == int64(shared),
-		fmt.Sprintf("dio_overwrites moved %d, expected %d", c1-c0, shared))
+	check(&ok, fmt.Sprintf("nofilelock: the flocked overwrite took the shared path (%d writes)", len(ow)),
+		c1-c0 == int64(len(ow)),
+		fmt.Sprintf("dio_overwrites moved %d for %d writes -- the setup did not take the path under test", c1-c0, len(ow)))
 	v, err = verifyDirect(a, []string{"BASE", "OVW", "OVW2", "PEER"}, []DioMust{{Stamp: "OVW2", Offsets: ow}}, true)
 	check(&ok, "nofilelock: the overwriter reads its own flocked overwrite back",
 		err == nil && v.Missing == 0 && v.Forbidden == 0 && v.Garbage == 0 && v.Valid["OVW2"] == len(ow),
