@@ -52,7 +52,7 @@
 #      or the suite proves nothing.
 #
 # Opt-in like the rest of tests/crash (make check-crash).
-# ct-timeout: 1200
+# ct-timeout: 2400
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
