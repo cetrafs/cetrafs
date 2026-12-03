@@ -23,10 +23,17 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
-[ -w /sys/module/cetrafs/parameters/bmap_gate_walk ] || { skip "bmap_gate_walk is missing"; ct_exit; }
+for k in bmap_gate_walk tree_bits_eager; do
+    [ -w /sys/module/cetrafs/parameters/$k ] || { skip "$k is missing"; ct_exit; }
+done
 MNT="$(ct_mnt bgcost)"
 ct_track mnt "$MNT"
 ct_param_set bmap_gate_walk 0
+# A regular file's tree edits are held back and no longer pass the gate
+# (tree_append_bits.sh); directories and edits the hold declines still
+# do. The gate's own question is the same for every caller, so the
+# files here are made to reach it.
+ct_param_set tree_bits_eager 1
 P=/sys/module/cetrafs/parameters
 
 # <walk 0|1> -> "<walks> <entries>"

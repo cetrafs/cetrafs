@@ -2141,11 +2141,21 @@ static int __cetrafs_sync_buffers_keep(struct super_block *sb, struct buffer_hea
     return ret;
 }
 
+/* TEST ONLY: a held-back block is ALSO left dirty, so writeback may
+ * write it before its boundary -- the regression that would let a
+ * regular file's tree name a block whose bit is still only in cache
+ * (tests/kernel/leaf_before_bitmap.sh). */
+static bool cetrafs_held_leaf_dirty;
+cetrafs_test_param(held_leaf_dirty, cetrafs_held_leaf_dirty, bool, 0644);
+MODULE_PARM_DESC(held_leaf_dirty, "TEST ONLY: held-back tree edits are also left dirty for writeback");
+
 /*
  * End an update WITHOUT dirtying the buffer: the edit is held back for
  * the next boundary (leafdefer.c), which writes it through the journal.
  * The first time, the buffer is pinned and marked; the caller has listed
- * it already. Writeback never sees it.
+ * it already. Writeback never sees it -- which is what lets a regular
+ * file's tree edit skip the bitmap flush (file.c
+ * cetrafs_tree_bits_before_edit(); leaf_before_bitmap.sh proves it).
  */
 void cetrafs_bh_end_update_deferred(struct buffer_head *bh)
 {
@@ -2156,6 +2166,10 @@ void cetrafs_bh_end_update_deferred(struct buffer_head *bh)
     if (!buffer_cetra_deferred(bh)) {
         get_bh(bh); /* the pin, dropped when the block is unlisted */
         set_buffer_cetra_deferred(bh);
+    }
+    if (unlikely(READ_ONCE(cetrafs_held_leaf_dirty))) {
+        cetrafs_blk_tail_settle(bh);
+        mark_buffer_dirty(bh); /* test-only; see the parameter */
     }
     unlock_buffer(bh);
 }

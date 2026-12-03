@@ -1,33 +1,30 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# an extent leaf that writeback flushes early never names a block the device still reads as free
+# writeback never writes a held-back extent leaf, so no leaf names a block the device reads as free
 #
-# Rule 8, through background writeback. A regular file's extent-tree
-# blocks are edited in place and left DIRTY in the block device's cache
-# until the close/fsync boundary -- and the allocation bitmap bit for the
-# block a new extent names is set with sync=false, also only in cache.
-# Nothing ordered the two: the block device's own flusher (30 s dirty
-# expiry, memory pressure, sync of the bdev) may write the leaf first.
-# A crash then leaves a leaf naming a block the bitmap calls FREE, and
-# the allocator hands it to another file.
+# Rule 8, through background writeback. The allocation bitmap bit for
+# the block a new extent names is set with sync=false, only in cache. A
+# regular file's extent-tree edits were once left DIRTY in the block
+# device's cache too, and its own flusher (30 s expiry, memory pressure,
+# a sync of the bdev) could write the leaf first: a crash then left a
+# leaf naming a block every node reads as FREE. They are now held back
+# instead -- never dirty, written only in the boundary's journal batch,
+# whose first step flushes the bits -- and an edit no longer flushes the
+# bits itself (file.c cetrafs_tree_bits_before_edit()). This suite is the
+# proof that premise rests on.
 #
-# The flusher writing the leaf and nothing else is reproduced exactly,
-# without a crash rig: a copy of the backing file is the device as it
-# stands (no unwritten buffer in it); a buffered read of the loop device
-# returns the kernel's cached, dirty leaf; writing that leaf into the
-# copy is the state the early writeback leaves. fsck on it.
+# Each round appends to an open spilled file (no close, no fsync), then
+# forces the block device's writeback (an fsync of the device node,
+# which writes its dirty buffers). The device as that leaves it -- the backing file -- must still
+# hold the leaf's old image, and fsck of a copy of it must be clean.
 #
-# COST of the fix (counted at the loop device): one synchronous bitmap
-# write per speculative run -- 65 extra writes for a 64 MiB stream into
-# an open spilled file, against 1 before. Not one per block.
-#
-# DISCRIMINATION (measured on the unfixed code): all 4 rounds -- 3 new
-# extents, 1 merge into the last extent -- leave a leaf naming a block
-# the device reads as FREE.
+# DISCRIMINATION: held_leaf_dirty=1 (a held-back edit left dirty too):
+# writeback writes the leaf.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+[ -w /sys/module/cetrafs/parameters/held_leaf_dirty ] || { skip "held_leaf_dirty is missing"; ct_exit; }
 LEAF_POKE="$(ct_helper leaf_poke)"
 NODE_POKE="$(ct_helper node_poke)"
 
@@ -43,12 +40,15 @@ require_cetrafs_mount "$MNT"
 NID="$(sed -n 's/^this_node_id: *//p' "$(ct_procdir "$DEV")/info")"
 [ -n "$NID" ] || { fail "setup: no this_node_id in procfs"; ct_exit; }
 
-# The device as an early writeback would leave it: the backing file, plus
-# the kernel's cached leaf. Our own row is marked departed in the copy
+# The block device's own writeback, and nothing of the filesystem's: an
+# fsync of the device node writes its dirty buffers, as the flusher
+# does. (sync(1) is no model of it -- it runs sync_fs, a boundary that
+# writes held-back blocks properly, bits first.) Then the device as it
+# stands: the backing file. Our own row is marked departed in the copy
 # only so fsck does not spend 35 s watching it for a heartbeat.
+writeback() { python3 -I -c 'import os,sys; fd = os.open(sys.argv[1], os.O_RDONLY); os.fsync(fd); os.close(fd)' "$DEV"; }
 snapshot_verdict() { # <label> -> sets bad
     cp --sparse=always "$BACK" "$SNAP"
-    dd if="$DEV" of="$SNAP" bs=4096 skip="$LEAF" seek="$LEAF" count=1 conv=notrunc status=none
     "$NODE_POKE" "$SNAP" "$NID" 0 bb 0 >/dev/null
     local sl frc=0 out
     sl="$(ct_loop "$SNAP")"
@@ -61,7 +61,8 @@ snapshot_verdict() { # <label> -> sets bad
         log "$1: $(grep 'marked FREE' <<<"$out" | head -1)"
     fi
 }
-leaf_is_dirty() { ! cmp -s <(dd if="$DEV" bs=4096 skip="$LEAF" count=1 status=none) \
+# The cached leaf differs from the device's: the edit is in core only.
+leaf_unwritten() { ! cmp -s <(dd if="$DEV" bs=4096 skip="$LEAF" count=1 status=none) \
     <(dd if="$BACK" bs=4096 skip="$LEAF" count=1 status=none); }
 
 # A spilled (depth-1) file: one extent per block, fillers in between.
@@ -78,13 +79,15 @@ LEAF="$("$LEAF_POKE" "$BACK" leaf "$INO" 2>/dev/null || true)"
 # The window exists only while the file is OPEN: close and fsync flush
 # the bitmaps, then the tree. A VM image is open for its whole life.
 exec 7<>"$MNT/f"
-bad=0
+bad=0 early=0
 for round in 1 2 3; do
     # A filler first, so the append is a new extent; no close, no fsync:
-    # the leaf and the bitmap are both dirty in cache.
+    # the leaf edit and the bitmap bit are both only in core.
     printf y >"$MNT/gap$round"
     python3 -c 'import os,sys; os.pwrite(int(sys.argv[1]), os.urandom(4096), int(sys.argv[2]) * 4096)' 7 $((7 + round))
-    leaf_is_dirty || { fail "setup round $round: the cached leaf already matches the device"; continue; }
+    leaf_unwritten || { fail "setup round $round: the append did not edit the cached leaf"; continue; }
+    writeback
+    leaf_unwritten || early=$((early + 1))
     snapshot_verdict "round $round (new extent)"
 done
 # The VM-image shape: speculative runs on (the default), contiguous
@@ -95,17 +98,55 @@ ct_param_set alloc_run_blocks 256
 for blk in 12 13 14 15; do
     python3 -c 'import os,sys; os.pwrite(int(sys.argv[1]), os.urandom(4096), int(sys.argv[2]) * 4096)' 7 "$blk"
 done
-if leaf_is_dirty; then
+if leaf_unwritten; then
+    writeback
+    leaf_unwritten || early=$((early + 1))
     snapshot_verdict "merge round"
 else
-    fail "setup merge round: the cached leaf already matches the device"
+    fail "setup merge round: the appends did not edit the cached leaf"
 fi
-exec 7>&-
-[ "$bad" = 0 ] && pass "a leaf written early never names a block the device reads as free (4 rounds)" ||
-    fail "$bad of 4 rounds: the early-written leaf names a block whose bitmap bit never reached the device"
+[ "$early" = 0 ] && pass "writeback wrote no held-back leaf (4 rounds)" ||
+    fail "$early of 4 rounds: writeback wrote the held-back leaf before its boundary"
+[ "$bad" = 0 ] && pass "the device writeback leaves names no block it reads as free (4 rounds)" ||
+    fail "$bad of 4 rounds: a leaf on the device names a block whose bitmap bit never reached it"
 
+exec 7>&-
 ct_umount "$MNT"
 rc=0
 fo="$(ct_fsck "$DEV" 2>&1)" || rc=$?
 [ "$rc" = 0 ] && pass "fsck clean" || fail "fsck rc=$rc: $(grep '^ERR' <<<"$fo" | head -2)"
+
+# The control, on a volume of its own: a held-back edit left dirty, as a
+# regression would leave it. Writeback must now write the leaf, or the
+# first check above could not fail. (Whether that leaf then names a FREE
+# block depends on the flusher's order -- a device fsync writes the
+# bitmap with it -- which is why that check, not fsck, is the proof.)
+# The boundary afterwards rightly refuses the file -- the device's leaf
+# is not the image its batch was built against -- so the volume is not
+# checked.
+DEV="$(ct_dev 560 leafbmc)"
+BACK="$(losetup -l -n -O BACK-FILE "$DEV")"
+ct_mkfs_small "$DEV" >/dev/null
+ct_mount "$DEV" "$MNT"
+for i in $(seq 0 7); do
+    dd if=/dev/urandom of="$MNT/f" bs=4096 seek="$i" count=1 conv=notrunc status=none
+    printf x >"$MNT/filler$i"
+done
+sync
+LEAF="$("$LEAF_POKE" "$BACK" leaf "$(stat -c %i "$MNT/f")" 2>/dev/null || true)"
+[ -n "$LEAF" ] && [ "$LEAF" -gt 0 ] 2>/dev/null || { fail "control setup: the file did not spill ('$LEAF')"; ct_exit; }
+ct_param_set held_leaf_dirty 1
+exec 7<>"$MNT/f"
+printf y >"$MNT/gapc"
+python3 -c 'import os,sys; os.pwrite(int(sys.argv[1]), os.urandom(4096), int(sys.argv[2]) * 4096)' 7 9
+early=0
+leaf_unwritten || { fail "control setup: the append did not edit the cached leaf"; }
+writeback
+leaf_unwritten || early=1
+ct_param_set held_leaf_dirty 0
+[ "$early" = 1 ] &&
+    pass "control: a held-back leaf left dirty IS written by writeback -- the suite discriminates" ||
+    fail "control: with held_leaf_dirty=1 writeback still did not write the leaf -- the check is blind"
+exec 7>&- || true
+ct_umount "$MNT" 2>/dev/null || umount -l "$MNT" 2>/dev/null || true
 ct_exit

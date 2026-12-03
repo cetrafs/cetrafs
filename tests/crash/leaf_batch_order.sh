@@ -21,7 +21,8 @@
 #
 # The workload: a file past its four inline extents (so its tree has a
 # leaf), then O_DIRECT writes into holes -- new extents, leaf edits held
-# back -- and an fsync, the boundary that writes the batch.
+# back -- another file's fsync (the allocation bits flushed), the same
+# blocks written again, and an fsync, the boundary that writes the batch.
 #
 # DISCRIMINATION: built in. journal_batch_skip_flush drops step 0's
 # flush, and the same recording must then show data-region writes
@@ -75,6 +76,9 @@ for i in range(8):                       # eight extents: past the four inline s
 os.ftruncate(fd, 1024 * 4096)
 os.fsync(fd)
 os.close(fd)
+# created now: a create journals its directory entry, which must not be
+# the first journal write after the mark
+os.close(os.open(os.path.dirname(sys.argv[1]) + "/other", os.O_CREAT | os.O_RDWR, 0o644))
 PY
     sync
     ct_param_set journal_batch_skip_flush "$skip"
@@ -85,6 +89,20 @@ fd = os.open(sys.argv[1], os.O_RDWR | os.O_DIRECT)
 buf = mmap.mmap(-1, 4096)
 buf.write(b"N" * 4096)
 for i in range(16):                      # sixteen new extents, in holes
+    os.pwrite(fd, buf, (100 + i * 3) * 4096)
+# Make fsync's own bitmap flush find nothing, so step 0 is the only
+# flush left between pending data and the first entry: another file's
+# fsync flushes every allocation bit on the volume (not vm's held-back
+# leaves), then the same blocks are written again -- data pending, no
+# new bit. Without this the control is blind: fsync flushes the bits,
+# and everything with them, just before the batch.
+o = os.open(os.path.dirname(sys.argv[1]) + "/other", os.O_RDWR)
+os.pwrite(o, b"O" * 4096, 0)
+os.fsync(o)
+os.close(o)
+buf.seek(0)
+buf.write(b"M" * 4096)
+for i in range(16):
     os.pwrite(fd, buf, (100 + i * 3) * 4096)
 os.fsync(fd)                             # the boundary: the batch goes out
 os.close(fd)

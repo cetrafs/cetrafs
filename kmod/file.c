@@ -5285,15 +5285,49 @@ static bool cetrafs_file_append_fail_frees;
 cetrafs_test_param(file_append_fail_frees, cetrafs_file_append_fail_frees, bool, 0644);
 MODULE_PARM_DESC(file_append_fail_frees, "TEST ONLY: a regular file's failed append frees its blocks after a journaled edit");
 
+/* TEST ONLY: a regular file's tree edit flushes the allocation bits
+ * first even when it is held back, as before (tree_append_bits.sh). */
+static bool cetrafs_tree_bits_eager;
+cetrafs_test_param(tree_bits_eager, cetrafs_tree_bits_eager, bool, 0644);
+MODULE_PARM_DESC(tree_bits_eager, "TEST ONLY: every tree edit of a regular file flushes the allocation bitmaps first");
+
+/*
+ * Before an existing tree block is edited to name a new block: its
+ * allocation bit must reach the device before the edit can (rule 8).
+ * A directory's edit is journaled at once, so the bits go now. A regular
+ * file's edit is held back -- never dirty, so writeback never writes it
+ * (cetrafs_bh_end_update_deferred()) -- and reaches the device only in
+ * its boundary's batch, whose first step flushes the bits
+ * (cetrafs_journal_write_deferred()); one that cannot be held back
+ * flushes them in cetrafs_tree_hold_back() before its journal write. So
+ * a regular file pays nothing here: this was a bitmap write, a fence
+ * read and a cache flush on nearly every write into a sparse image.
+ */
+static int cetrafs_tree_bits_before_edit(struct inode *inode)
+{
+    if (S_ISREG(inode->i_mode) && !READ_ONCE(cetrafs_tree_bits_eager))
+        return 0;
+    return cetrafs_alloc_flush_bitmaps_if_dirty(inode->i_sb);
+}
+
 static int cetrafs_tree_hold_back(struct inode *inode, struct buffer_head *bh, u32 prev_crc, bool outer)
 {
     if (S_ISREG(inode->i_mode)) {
+        int ret;
+
         if (!cetrafs_bh_defer_update(inode, bh, prev_crc)) {
             if (outer)
                 cetrafs_deferred_capped(inode);
             return 0;
         }
         atomic64_inc(&cetrafs_tree_journaled_now);
+        /* Not held back: written now, so what it names goes first
+         * (cetrafs_tree_bits_before_edit() left it to here). */
+        ret = cetrafs_alloc_flush_bitmaps_if_dirty(inode->i_sb);
+        if (ret) {
+            cetrafs_bh_abort_update(bh);
+            return ret;
+        }
     }
     return cetrafs_journal_write_block(inode->i_sb, cetrafs_journal_owner_of(inode), bh, prev_crc); /* no registry: the mount is going */
 }
@@ -5586,7 +5620,7 @@ static int cetrafs_tpath_link(struct inode *inode, cetrafs_inode_t *raw, struct 
             cetrafs_extent_idx_t *arr = (cetrafs_extent_idx_t *) (bh->b_data + sizeof(*h));
             u32 prev, n;
 
-            ret = cetrafs_alloc_flush_bitmaps_if_dirty(sb);
+            ret = cetrafs_tree_bits_before_edit(inode);
             if (ret)
                 goto fail;
             prev = cetrafs_bh_begin_update_crc(bh);
@@ -5931,7 +5965,7 @@ static int cetrafs_tree_split_leaf(struct inode *inode,
     if (ret)
         goto out;
     /* Named below from an interior edited in place: its bit first. */
-    ret = cetrafs_alloc_flush_bitmaps_if_dirty(sb);
+    ret = cetrafs_tree_bits_before_edit(inode);
     if (!ret)
         ret = cetrafs_write_new_node(sb, nleaf, 0, part, nl);
     if (ret) {
@@ -6467,10 +6501,12 @@ static int cetrafs_tree_append_inner(struct inode *inode,
      * a block every node reads as FREE (rule 8;
      * tests/kernel/leaf_before_bitmap.sh, 3 of 3 rounds before this).
      * So no tree block is edited while any allocation bit is still only
-     * in cache. Depth 0 needs nothing: its only reference is the record,
-     * whose publish has the same flush as its choke point.
+     * in cache -- for a regular file, by holding the edit back
+     * (cetrafs_tree_bits_before_edit()). Depth 0 needs nothing: its only
+     * reference is the record, whose publish has the same flush as its
+     * choke point.
      */
-    ret = cetrafs_alloc_flush_bitmaps_if_dirty(sb);
+    ret = cetrafs_tree_bits_before_edit(inode);
     if (ret)
         return ret;
 
