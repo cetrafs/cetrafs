@@ -3,7 +3,7 @@
 #
 # Host-side performance baseline on a REAL device, A/B interleaved.
 #
-#   tests/perf/bench.sh run DEV MNT OUTDIR LABEL=MODULE.ko... [-r ROUNDS] [-o MOUNTOPTS]
+#   tests/perf/bench.sh run DEV MNT OUTDIR LABEL=MODULE.ko... [-r ROUNDS] [-o MOUNTOPTS] [-c CASE-REGEX]
 #   tests/perf/bench.sh summary OUTDIR/results.tsv
 #
 # Not part of any group run, and not a pass/fail suite: it measures. The
@@ -22,6 +22,12 @@
 # allocation (seqw-new, holew4k, buffw-new): an overwrite of allocated
 # blocks never reaches the allocator. /proc/fs/cetrafs/<dev>/info is
 # saved before and after each round (info-LABEL-ROUND-before/after).
+#
+# Every fio case also records the device's reads, writes and cache
+# flushes over the case (/sys/block/<dev>/stat): counts, unlike timing,
+# do not move with the array's load, so they are the first thing to
+# compare. A LABEL listed twice with the same module is the session's
+# noise floor. -c runs only the cases whose name matches.
 #
 # Needs fio, jq, python3, bc. Ends with the volume unmounted and the
 # module unloaded.
@@ -55,11 +61,12 @@ shift
 [ $# -ge 4 ] || usage
 DEV="$1" MNT="$2" O="$3"
 shift 3
-ROUNDS=3 MOPTS=nofilelock KOS=()
+ROUNDS=3 MOPTS=nofilelock KOS=() CASES=.
 while [ $# -gt 0 ]; do
     case "$1" in
         -r) ROUNDS="$2"; shift ;;
         -o) MOPTS="$2"; shift ;;
+        -c) CASES="$2"; shift ;;
         *=*) KOS+=("$1") ;;
         *) usage ;;
     esac
@@ -71,6 +78,9 @@ for t in fio jq python3 bc; do command -v $t >/dev/null || { echo "needs $t" >&2
 grep -q "^$DEV " /proc/mounts && { echo "$DEV is mounted; unmount it first" >&2; exit 2; }
 
 mkdir -p "$O/json"
+DSTAT="/sys/block/$(basename "$(readlink -f "$DEV")")/stat"
+[ -r "$DSTAT" ] || { echo "no $DSTAT" >&2; exit 2; }
+dstat() { awk '{ print $1, $5, $16 }' "$DSTAT"; } # reads, writes, flushes
 R="$O/results.tsv" L="$O/log" D="$MNT/perfbase-scratch"
 log() { echo "[$(date -u +%T)] $*" | tee -a "$L"; }
 proc() { ls -d /proc/fs/cetrafs/*/ 2>/dev/null | head -1; }
@@ -86,30 +96,35 @@ up() {
     log "mounted with $(cat /sys/module/cetrafs/version)"
 }
 
-# F LABEL CASE FIO-ARGS...: one results.tsv line per direction that moved bytes
+# F LABEL CASE FIO-ARGS...: one results.tsv line per direction that moved
+# bytes, with the device's reads, writes and flushes over the whole case
 F() {
-    local lab="$1" c="$2" j t rc el d
+    local lab="$1" c="$2" j t rc el d s0 s1
     shift 2
+    [[ $c =~ $CASES ]] || return 0
     j="$O/json/$lab-$c-$RN.json"
-    t=$SECONDS
+    t=$SECONDS s0="$(dstat)"
     fio --name="$c" --ioengine=libaio --output-format=json "$@" >"$j" 2>"$j.err"
-    rc=$? el=$((SECONDS - t))
+    rc=$? el=$((SECONDS - t)) s1="$(dstat)"
+    set -- $s0 $s1
     for d in read write; do
-        jq -r --arg lab "$lab" --arg c "$c" --arg d "$d" --arg r "$RN" --arg el "$el" --arg rc "$rc" '
+        jq -r --arg lab "$lab" --arg c "$c" --arg d "$d" --arg r "$RN" --arg el "$el" --arg rc "$rc" \
+            --arg dr $(($4 - $1)) --arg dw $(($5 - $2)) --arg df $(($6 - $3)) '
           [.jobs[] | .[$d]] as $x | ($x | map(.io_bytes) | add) as $b | select($b > 0) |
           [$r, $lab, $c, $d, (($x | map(.bw_bytes) | add) / 1048576 | floor), (($x | map(.iops) | add) | floor),
            ($x[0].clat_ns.percentile["50.000000"] / 1000 | floor), ($x[0].clat_ns.percentile["99.000000"] / 1000 | floor),
-           $el, $rc] | @tsv' "$j" >>"$R"
+           $el, $rc, $dr, $dw, $df] | @tsv' "$j" >>"$R"
     done
 }
 # T LABEL CASE CMD...: wall time of one command
 T() {
     local lab="$1" c="$2" t0 rc
     shift 2
+    [[ $c =~ $CASES ]] || return 0
     t0=$(date +%s.%N)
     "$@" >>"$L" 2>&1
     rc=$?
-    printf '%s\t%s\t%s\t-\t-\t-\t-\t-\t%s\t%s\n' "$RN" "$lab" "$c" "$(echo "$(date +%s.%N) - $t0" | bc | cut -c1-7)" "$rc" >>"$R"
+    printf '%s\t%s\t%s\t-\t-\t-\t-\t-\t%s\t%s\t-\t-\t-\n' "$RN" "$lab" "$c" "$(echo "$(date +%s.%N) - $t0" | bc | cut -c1-7)" "$rc" >>"$R"
 }
 # Small files: create (4 KiB written), stat, unlink, each timed on its own.
 META='import os, sys, time
@@ -125,9 +140,10 @@ u = time.time() - t
 print(f"{n} {c:.3f} {s:.3f} {u:.3f}")'
 meta() {
     local lab="$1" out n c s u
+    [[ meta =~ $CASES ]] || return 0
     out="$(python3 -c "$META" "$D/m" "${CT_BENCH_FILES:-2000}")" || { log "$lab meta failed"; return; }
     read -r n c s u <<<"$out"
-    printf '%s\t%s\t%s\t-\t-\t-\t-\t-\t%s\t0\n' "$RN" "$lab" "create-$n" "$c" "$RN" "$lab" "stat-$n" "$s" \
+    printf '%s\t%s\t%s\t-\t-\t-\t-\t-\t%s\t0\t-\t-\t-\n' "$RN" "$lab" "create-$n" "$c" "$RN" "$lab" "stat-$n" "$s" \
         "$RN" "$lab" "unlink-$n" "$u" >>"$R"
     log "$lab small files: create $(echo "$n / $c" | bc)/s stat $(echo "$n / $s" | bc)/s unlink $(echo "$n / $u" | bc)/s"
 }
@@ -149,6 +165,18 @@ round() {
     F $lab buffw-new --filename=$D/b --rw=write --bs=1M --direct=0 --size=8G --end_fsync=1
     F $lab syncw --filename=$D/y --rw=write --bs=1M --direct=1 --sync=1 --size=2G
     F $lab fsync4k --filename=$D/z --rw=randwrite --bs=4k --direct=0 --fsync=1 --size=1G --runtime=20 --time_based
+    # A VM disk on a new preallocated image, and the same writes into a
+    # written one: the gap between the two is P1's (docs/internal/PERF-PLAN.md).
+    if [[ prealloc-dsync =~ $CASES ]]; then
+        fallocate -l 16G $D/pa
+        F $lab prealloc-dsync --filename=$D/pa --rw=randwrite --bs=4k --iodepth=16 --direct=1 --size=16G \
+            --fdatasync=32 --runtime=30 --time_based
+    fi
+    if [[ written-dsync =~ $CASES ]]; then
+        fio --name=prep --filename=$D/wa --rw=write --bs=1M --iodepth=8 --direct=1 --ioengine=libaio --size=4G >/dev/null
+        F $lab written-dsync --filename=$D/wa --rw=randwrite --bs=4k --iodepth=16 --direct=1 --size=4G \
+            --fdatasync=32 --runtime=30 --time_based
+    fi
     T $lab falloc-200g fallocate -l 200G $D/fa
     T $lab unlink-200g rm -f $D/fa
     meta $lab
@@ -156,14 +184,15 @@ round() {
     rm -rf "$D"
     sync
 }
-raw() {
+raw() { # the session's ceiling: always, whatever -c selects
+    local CASES=.
     RN="raw$1"
     F raw randread4k-qd1 --filename=$DEV --readonly --direct=1 --rw=randread --bs=4k --iodepth=1 --runtime=30 --time_based
     F raw seqread1m-qd8 --filename=$DEV --readonly --direct=1 --rw=read --bs=1M --iodepth=8 --runtime=20 --time_based
 }
 
 trap down EXIT
-printf 'round\tlabel\tcase\tdir\tMiB/s\tiops\tp50us\tp99us\tsecs\trc\n' >"$R"
+printf 'round\tlabel\tcase\tdir\tMiB/s\tiops\tp50us\tp99us\tsecs\trc\tdev_reads\tdev_writes\tdev_flushes\n' >"$R"
 down || exit 1
 raw 0
 for r in $(seq 1 "$ROUNDS"); do
