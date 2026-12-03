@@ -3793,7 +3793,7 @@ static int __cetrafs_alloc_flush_bitmaps(struct super_block *sb)
      * free. Refused, the marks go back and the caller refuses to publish.
      */
     if (wrote && !READ_ONCE(cetrafs_bmap_flush_no_cache_flush)) {
-        int fret = cetrafs_publish_flush(sb);
+        int fret = cetrafs_publish_flush(sb, CETRAFS_FL_BITMAPS);
 
         if (fret) {
             for_each_set_bit(bg_id, wrote, bg_count)

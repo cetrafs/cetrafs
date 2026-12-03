@@ -5000,7 +5000,7 @@ bool cetrafs_free_sb_info(struct super_block *sb)
          * peer means durable, and a volatile cache keeps what a power cut
          * loses. sync_fs flushed already; this covers what put_super
          * itself wrote since (the journal park, the free counts). */
-        r = blkdev_issue_flush(sb->s_bdev);
+        r = cetrafs_issue_flush(sb, CETRAFS_FL_UNMOUNT);
         if (r && !flush_err)
             flush_err = r;
     }

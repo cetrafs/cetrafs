@@ -4295,7 +4295,7 @@ static int cetrafs_lock_publish_and_clear(struct inode *inode, cetrafs_inode_t *
      * flush makes them survive a power cut ahead of the record that
      * names them. Once per close. */
     if (!tree_ret && !bmap_ret) {
-        tree_ret = cetrafs_publish_flush(sb);
+        tree_ret = cetrafs_publish_flush(sb, CETRAFS_FL_CLOSE);
         if (tree_ret)
             pr_err("lock release: ino=%llu the device refused a cache flush (%d) -- leaving the record "
                    "unpublished and keeping the lock\n",

@@ -1293,7 +1293,7 @@ fail:
  */
 static int cetrafs_convert_flush(struct super_block *sb, struct inode *inode)
 {
-    int ret = READ_ONCE(cetrafs_pending_flush_fail) ? -EIO : cetrafs_publish_flush(sb);
+    int ret = READ_ONCE(cetrafs_pending_flush_fail) ? -EIO : cetrafs_publish_flush(sb, CETRAFS_FL_CONVERT);
 
     if (ret)
         pr_err_ratelimited("ino=%llu: the device cache flush after marking buffered blocks written failed (%d) -- "
@@ -10547,7 +10547,7 @@ static int cetrafs_fsync_meta(struct inode *inode, int ret, bool locked, bool da
      * cache (a battery-backed LUN, the primary target) the block layer
      * makes it a no-op.
      */
-    ret2 = READ_ONCE(cetrafs_fsync_flush_skip) ? 0 : blkdev_issue_flush(sb->s_bdev);
+    ret2 = READ_ONCE(cetrafs_fsync_flush_skip) ? 0 : cetrafs_issue_flush(sb, CETRAFS_FL_FSYNC);
     if (ret2 && !ret)
         ret = ret2;
 

@@ -1874,7 +1874,7 @@ static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const c
          * data a rebuild copied -- completed, every one, but completed
          * is not durable (cetrafs_publish_flush()). */
         if (!ret)
-            ret = cetrafs_publish_flush(sb);
+            ret = cetrafs_publish_flush(sb, CETRAFS_FL_RECORD_PRE);
         if (ret)
             return ret;
         /* Not inside one of this node's tree boundaries of the file:
@@ -1912,7 +1912,7 @@ static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const c
              * or punch reported done what nobody knows is on the device
              * (audit 2026-11-15 BL-79). The bookkeeping below still
              * runs: the swap did land on the device. */
-            fret = cetrafs_test_take(cetrafs_fd_post_flush_fail) ? -EIO : cetrafs_publish_flush(sb);
+            fret = cetrafs_test_take(cetrafs_fd_post_flush_fail) ? -EIO : cetrafs_publish_flush(sb, CETRAFS_FL_RECORD_POST);
             if (fret)
                 cetrafs_sb_fatal(sb, "inode %llu: the device refused a cache flush after a publish (%d)",
                                  (unsigned long long) ino, fret);
@@ -2068,7 +2068,7 @@ int cetrafs_inode_forget_tree(struct super_block *sb, u64 ino, u64 generation, u
             cetrafs_tree_claim_unlock(ino);
             if (!ret) {
                 cetrafs_record_write_counted();
-                ret = cetrafs_publish_flush(sb);
+                ret = cetrafs_publish_flush(sb, CETRAFS_FL_FORGET_TREE);
             }
         }
     }
@@ -3114,7 +3114,7 @@ int cetrafs_write_vfs_inode(struct inode *inode)
         /* Durably, before the extents that name them are published --
          * writeback reaches here with no close or fsync around it. */
         if (!ret)
-            ret = cetrafs_publish_flush(sb);
+            ret = cetrafs_publish_flush(sb, CETRAFS_FL_SHADOW);
         if (ret)
             goto out_pub;
     }

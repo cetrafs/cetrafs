@@ -1480,7 +1480,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
      * against and skips it; on a journaling volume nothing reaches here
      * unjournaled any more. */
     if (journaled && cetrafs_journal_skip_target_write) {
-        blkdev_issue_flush(sb->s_bdev);
+        cetrafs_issue_flush(sb, CETRAFS_FL_OTHER);
         /* Abort rather than end the update: the modification is dropped
          * and the buffer unlocked without being dirtied, so the target
          * keeps its prior image exactly as a crash here would leave it.
@@ -1493,7 +1493,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
     }
 
     if (journaled) {
-        int ferr = blkdev_issue_flush(sb->s_bdev);
+        int ferr = cetrafs_issue_flush(sb, CETRAFS_FL_JOURNAL_ENTRY);
 
         if (ferr) {
             /* The entry may still be in a volatile cache: writing the
@@ -1601,7 +1601,7 @@ static int cetrafs_journal_write_block_flags(struct super_block *sb, struct buff
          * consume (zeroed header) but lose the torn target, erasing the one
          * entry that could have redone it. A failed flush stops the mount
          * (the cache's contents are unknown) and keeps the entry. */
-        int ferr = blkdev_issue_flush(sb->s_bdev);
+        int ferr = cetrafs_issue_flush(sb, CETRAFS_FL_JOURNAL_TARGET);
 
         if (ferr)
             cetrafs_sb_fatal(sb, "journal: cache flush after the write of block %llu failed (%d)",
@@ -1743,10 +1743,10 @@ journal_failed:
 atomic64_t cetrafs_batch_count = ATOMIC64_INIT(0);
 atomic64_t cetrafs_batch_flush_count = ATOMIC64_INIT(0);
 
-static int cetrafs_batch_flush(struct super_block *sb)
+static int cetrafs_batch_flush(struct super_block *sb, enum cetrafs_flush_site site)
 {
     atomic64_inc(&cetrafs_batch_flush_count);
-    return blkdev_issue_flush(sb->s_bdev);
+    return cetrafs_issue_flush(sb, site);
 }
 
 /* TEST ONLY: a held-back batch issues the flush after its targets, as it
@@ -1916,7 +1916,7 @@ int cetrafs_journal_drain_retiring(struct super_block *sb)
         return 0;
     mutex_lock(&j->batch_mutex);
     if (j->retire_n) {
-        ret = blkdev_issue_flush(sb->s_bdev);
+        ret = cetrafs_issue_flush(sb, CETRAFS_FL_JOURNAL_DRAIN);
         if (!ret)
             cetrafs_journal_drain_locked(sb, j);
     }
@@ -1966,7 +1966,7 @@ void cetrafs_journal_drain_aged(struct super_block *sb, unsigned long age)
         return;
     if (!mutex_trylock(&j->batch_mutex))
         return;
-    if (j->retire_n && time_after_eq(jiffies, j->retire_since + age) && !blkdev_issue_flush(sb->s_bdev)) {
+    if (j->retire_n && time_after_eq(jiffies, j->retire_since + age) && !cetrafs_issue_flush(sb, CETRAFS_FL_JOURNAL_DRAIN)) {
         cetrafs_journal_drain_locked(sb, j);
         atomic64_inc(&cetrafs_journal_aged_drains);
     }
@@ -2022,7 +2022,7 @@ int cetrafs_journal_settle_range(struct super_block *sb, u64 first, u64 count)
     for (i = 0; i < j->retire_n && !hit; i++)
         hit = cetrafs_lba_in(j->retire_lba[i], first, count);
     if (hit) {
-        ret = blkdev_issue_flush(sb->s_bdev);
+        ret = cetrafs_issue_flush(sb, CETRAFS_FL_JOURNAL_DRAIN);
         if (!ret) {
             cetrafs_journal_drain_locked(sb, j);
             atomic64_inc(&cetrafs_release_journal_drains);
@@ -2223,7 +2223,7 @@ static int cetrafs_journal_batch_chunk(struct super_block *sb, struct cetrafs_jo
     atomic64_add(k, &cetrafs_journal_writes);
 
     /* 2. The entries on the platter before any target can be. */
-    ferr = cetrafs_batch_flush(sb);
+    ferr = cetrafs_batch_flush(sb, CETRAFS_FL_BATCH_ENTRIES);
     if (ferr) {
         cetrafs_sb_fatal(sb, "journal: cache flush after a batch of %u entries failed (%d)", k, ferr);
         mutex_lock(&j->lock);
@@ -2300,7 +2300,7 @@ static int cetrafs_journal_batch_chunk(struct super_block *sb, struct cetrafs_jo
 
         if (now) {
             /* 4. The targets on the platter before their entries are spent. */
-            ferr = cetrafs_batch_flush(sb);
+            ferr = cetrafs_batch_flush(sb, CETRAFS_FL_BATCH_TARGETS);
             if (ferr) {
                 cetrafs_sb_fatal(sb, "journal: cache flush after a batch of %u tree-block writes failed (%d)", nw,
                                  ferr);
@@ -2533,7 +2533,7 @@ int cetrafs_journal_write_deferred(struct super_block *sb, struct buffer_head **
         ret = cetrafs_alloc_flush_bitmaps(sb);
         if (ret)
             return ret;
-        ret = READ_ONCE(cetrafs_journal_batch_skip_flush) ? 0 : cetrafs_batch_flush(sb);
+        ret = READ_ONCE(cetrafs_journal_batch_skip_flush) ? 0 : cetrafs_batch_flush(sb, CETRAFS_FL_BATCH_PRE);
         if (ret)
             return ret; /* nothing written: the blocks stay held back */
         for (i = 0; i < n; i++) {
@@ -2583,7 +2583,7 @@ int cetrafs_journal_write_deferred(struct super_block *sb, struct buffer_head **
              * are spent right after it (cetrafs_journal_drain_locked()). */
             ret = cetrafs_alloc_flush_bitmaps(sb);
             if (!ret)
-                ret = READ_ONCE(cetrafs_journal_batch_skip_flush) ? 0 : cetrafs_batch_flush(sb);
+                ret = READ_ONCE(cetrafs_journal_batch_skip_flush) ? 0 : cetrafs_batch_flush(sb, CETRAFS_FL_BATCH_PRE);
             if (!ret)
                 cetrafs_journal_drain_locked(sb, j);
             if (!ret) {
@@ -4164,7 +4164,7 @@ static int ___cetrafs_journal_replay_node(struct super_block *sb, u32 node_id, b
              * persist the zeroed header and lose the redo, erasing the
              * only thing that could still repair the target. Replay is
              * rare; one flush per redo is nothing. */
-            werr = blkdev_issue_flush(sb->s_bdev);
+            werr = cetrafs_issue_flush(sb, CETRAFS_FL_JOURNAL_REPLAY);
             if (werr) {
                 pr_err("journal replay: node %u txn %llu flush after redo of target %llu failed (%d) -- "
                        "entry kept, area stays dirty for a later attempt\n",

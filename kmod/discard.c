@@ -215,7 +215,7 @@ static int cetrafs_discard_issue(struct super_block *sb, u32 bg_id, u64 lba, u64
      * costs as much. Failed: nothing is sent, which is a known outcome.
      */
     if (!READ_ONCE(cetrafs_discard_flush_off)) {
-        ret = cetrafs_publish_flush(sb);
+        ret = cetrafs_publish_flush(sb, CETRAFS_FL_DISCARD);
         if (ret) {
             pr_warn_ratelimited("%s: discard [%llu +%llu) not sent: the cache flush ahead of it failed (%d)\n",
                                 sb->s_id, (unsigned long long) lba, (unsigned long long) count, ret);
@@ -429,7 +429,7 @@ static int __cetrafs_space_probe(struct super_block *sb, unsigned int *tries)
                 keep = true;
         }
         if (discard && n && READ_ONCE(cetrafs_space_probe_flush))
-            blkdev_issue_flush(sb->s_bdev); /* test-only: as a guest flush commits them */
+            cetrafs_issue_flush(sb, CETRAFS_FL_OTHER); /* test-only: as a guest flush commits them */
         cetrafs_trim_release(sb, &run, keep);
         if (w) {
             ret = w == -ENOSPC ? w : 0; /* any other failure says nothing about space */

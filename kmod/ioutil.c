@@ -3106,12 +3106,47 @@ MODULE_PARM_DESC(publish_flush_stall_ms, "TEST ONLY: sleep this long before each
  * them, not a completion. On a device without a volatile cache the block
  * layer completes the flush at once.
  */
-int cetrafs_publish_flush(struct super_block *sb)
+int cetrafs_publish_flush(struct super_block *sb, enum cetrafs_flush_site site)
 {
     if (READ_ONCE(cetrafs_publish_flush_skip) || !sb->s_bdev)
         return 0;
     if (READ_ONCE(cetrafs_publish_flush_stall_ms))
         msleep(READ_ONCE(cetrafs_publish_flush_stall_ms));
+    return cetrafs_issue_flush(sb, site);
+}
+
+atomic64_t cetrafs_flush_sites[CETRAFS_FL_NR];
+const char *const cetrafs_flush_site_names[CETRAFS_FL_NR] = {
+    [CETRAFS_FL_FSYNC] = "fsync",
+    [CETRAFS_FL_DIR_FSYNC] = "dir_fsync",
+    [CETRAFS_FL_SYNC_FS] = "sync_fs",
+    [CETRAFS_FL_UNMOUNT] = "unmount",
+    [CETRAFS_FL_CONVERT] = "convert",
+    [CETRAFS_FL_BATCH_PRE] = "batch_pre",
+    [CETRAFS_FL_BATCH_ENTRIES] = "batch_entries",
+    [CETRAFS_FL_BATCH_TARGETS] = "batch_targets",
+    [CETRAFS_FL_JOURNAL_ENTRY] = "journal_entry",
+    [CETRAFS_FL_JOURNAL_TARGET] = "journal_target",
+    [CETRAFS_FL_JOURNAL_DRAIN] = "journal_drain",
+    [CETRAFS_FL_JOURNAL_REPLAY] = "journal_replay",
+    [CETRAFS_FL_BITMAPS] = "bitmaps",
+    [CETRAFS_FL_RECORD_PRE] = "record_pre",
+    [CETRAFS_FL_RECORD_POST] = "record_post",
+    [CETRAFS_FL_SHADOW] = "shadow",
+    [CETRAFS_FL_CLOSE] = "close",
+    [CETRAFS_FL_EVICT] = "evict",
+    [CETRAFS_FL_XATTR] = "xattr",
+    [CETRAFS_FL_DISCARD] = "discard",
+    [CETRAFS_FL_FORGET_TREE] = "forget_tree",
+    [CETRAFS_FL_OTHER] = "other",
+};
+
+/* A device cache flush, counted by its site. Every flush the module
+ * issues goes through here, so the counters add up to the device's own
+ * flush count less what the block layer and other users issue. */
+int cetrafs_issue_flush(struct super_block *sb, enum cetrafs_flush_site site)
+{
+    atomic64_inc(&cetrafs_flush_sites[site]);
     return blkdev_issue_flush(sb->s_bdev);
 }
 

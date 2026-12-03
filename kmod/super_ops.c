@@ -274,7 +274,7 @@ static int cetrafs_sync_fs(struct super_block *sb, int wait)
         }
         if (wait && sb->s_bdev) {
             int sret = sync_blockdev(sb->s_bdev);
-            int fret = blkdev_issue_flush(sb->s_bdev);
+            int fret = cetrafs_issue_flush(sb, CETRAFS_FL_SYNC_FS);
 
             if (!ret)
                 ret = sret ? sret : fret;
@@ -841,7 +841,7 @@ static void cetrafs_evict_inode(struct inode *inode)
              * stay allocated under a dead, unclaimed record, which the
              * orphan scrub frees -- the number only, the blocks then
              * leak to the block scrub (cetrafs_publish_flush()). */
-            if (fret == 0 && cetrafs_publish_flush(sb) != 0) {
+            if (fret == 0 && cetrafs_publish_flush(sb, CETRAFS_FL_EVICT) != 0) {
                 pr_err("evict_inode: ino=%llu: the device refused a cache flush -- leaving its number and blocks "
                        "allocated for the scrub\n",
                        (unsigned long long) inode->i_ino);

@@ -674,7 +674,7 @@ static int cetrafs_xattr_write_new(struct super_block *sb, const void *img, u64 
      * L2). Nothing names it yet, so a refused flush gives
      * it back. */
     if (!ret)
-        ret = cetrafs_publish_flush(sb);
+        ret = cetrafs_publish_flush(sb, CETRAFS_FL_XATTR);
     if (ret) {
         cetrafs_free_data_block(sb, lba);
         return ret;
@@ -764,7 +764,7 @@ static int cetrafs_xattr_swap_block(struct inode *inode, cetrafs_inode_t *raw, s
      * stopped naming the block (rule 21; audit L2). A
      * refused flush leaks it to the scrub rather than freeing a block
      * the durable record may still name. */
-    if (cetrafs_publish_flush(sb)) {
+    if (cetrafs_publish_flush(sb, CETRAFS_FL_XATTR)) {
         pr_err("setxattr: ino=%llu: the device refused a cache flush -- leaving xattr block %llu allocated "
                "for the scrub\n",
                (unsigned long long) inode->i_ino, (unsigned long long) old_lba);

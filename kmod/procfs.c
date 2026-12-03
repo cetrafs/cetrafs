@@ -415,6 +415,13 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "tree_allocs: %llu\n", atomic64_read(&cetrafs_tree_allocs));
     seq_printf(m, "deferred_batches: %llu\n", atomic64_read(&cetrafs_batch_count));
     seq_printf(m, "deferred_batch_flushes: %llu\n", atomic64_read(&cetrafs_batch_flush_count));
+    {
+        int i;
+
+        for (i = 0; i < CETRAFS_FL_NR; i++)
+            seq_printf(m, "flushes_%s: %llu\n", cetrafs_flush_site_names[i],
+                       atomic64_read(&cetrafs_flush_sites[i]));
+    }
     seq_printf(m, "deferred_list_steps: %llu\n", atomic64_read(&cetrafs_deferred_list_steps));
     seq_printf(m, "update_crcs: %llu\n", atomic64_read(&cetrafs_update_crcs));
     seq_printf(m, "tail_lazy: %llu\n", atomic64_read(&cetrafs_tail_lazy));

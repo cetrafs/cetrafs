@@ -64,7 +64,7 @@ static int cetrafs_dir_fsync(struct file *file, loff_t start, loff_t end, int da
      * be a lock this path does not need. */
     ret = sync_inode_metadata(inode, 1);
 
-    ret2 = blkdev_issue_flush(inode->i_sb->s_bdev);
+    ret2 = cetrafs_issue_flush(inode->i_sb, CETRAFS_FL_DIR_FSYNC);
     return ret ? ret : ret2;
 }
 

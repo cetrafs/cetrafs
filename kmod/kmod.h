@@ -1059,7 +1059,39 @@ extern bool cetrafs_cas_selftest_enabled;
 
 // ioutil.c
 struct buffer_head *cetrafs_bread_uncached(struct super_block *sb, sector_t block);
-int cetrafs_publish_flush(struct super_block *sb);
+/* Every device cache flush, counted by the place that asked for it
+ * (procfs info "flushes_<site>"): a flush is the costliest I/O a sync
+ * pays on an array, and the per-operation count of each is what a
+ * performance change has to move (tests/perf/bench.sh). */
+enum cetrafs_flush_site {
+    CETRAFS_FL_FSYNC,          /* file fsync's final flush */
+    CETRAFS_FL_DIR_FSYNC,      /* directory fsync */
+    CETRAFS_FL_SYNC_FS,        /* sync_fs */
+    CETRAFS_FL_UNMOUNT,        /* put_super */
+    CETRAFS_FL_CONVERT,        /* a preallocated range converted to written */
+    CETRAFS_FL_BATCH_PRE,      /* tree batch step 0: data and bits before the entries */
+    CETRAFS_FL_BATCH_ENTRIES,  /* tree batch step 2: entries before the targets */
+    CETRAFS_FL_BATCH_TARGETS,  /* tree batch step 4: targets before their entries are spent */
+    CETRAFS_FL_JOURNAL_ENTRY,  /* single-block journal: entry before the target */
+    CETRAFS_FL_JOURNAL_TARGET, /* single-block journal: target before the consume */
+    CETRAFS_FL_JOURNAL_DRAIN,  /* spending a batch's retiring entries */
+    CETRAFS_FL_JOURNAL_REPLAY, /* replay */
+    CETRAFS_FL_BITMAPS,        /* allocation bits written by a bitmap flush */
+    CETRAFS_FL_RECORD_PRE,     /* before a record's file sector is published */
+    CETRAFS_FL_RECORD_POST,    /* after it: before any free that follows */
+    CETRAFS_FL_SHADOW,         /* before writeback/fsync publishes the hot-path shadow */
+    CETRAFS_FL_CLOSE,          /* the close boundary (lock release) */
+    CETRAFS_FL_EVICT,          /* evict */
+    CETRAFS_FL_XATTR,          /* xattr block publish and free */
+    CETRAFS_FL_DISCARD,        /* before a hand-back discard */
+    CETRAFS_FL_FORGET_TREE,    /* forgetting a freed file's tree */
+    CETRAFS_FL_OTHER,          /* test-only paths */
+    CETRAFS_FL_NR
+};
+extern atomic64_t cetrafs_flush_sites[CETRAFS_FL_NR];
+extern const char *const cetrafs_flush_site_names[CETRAFS_FL_NR];
+int cetrafs_issue_flush(struct super_block *sb, enum cetrafs_flush_site site);
+int cetrafs_publish_flush(struct super_block *sb, enum cetrafs_flush_site site);
 void cetrafs_bh_snapshot(struct buffer_head *bh, void *dst, unsigned int len, unsigned int split,
                          unsigned int stall_ms, bool unlocked);
 void cetrafs_invalidate_block(struct super_block *sb, sector_t block);
