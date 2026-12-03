@@ -15,9 +15,11 @@
 # is the epoch bumped on the device.
 #   A. an allocating fsync, the bump, at once another: the second fails
 #      and the mount is fenced -- no second of grace;
-#   B. a file written, 1.5 s, the bump, then an overwrite of its block
-#      and fsync -- no allocation, so only the record publish writes: it
-#      fails and the mount is fenced.
+#   B. a file written short of its block, 1.5 s, the bump, then the
+#      block written whole and fsync -- no allocation, so only the
+#      record publish writes (the size moved): it fails and the mount is
+#      fenced. A time-only fsync publishes nothing unless -o fsynctimes,
+#      so the size change is what makes the publish happen.
 #
 # DISCRIMINATION: fence_witness_f8_off=1 (the B-18 witness): both
 # boundaries succeed and the mount is not fenced.
@@ -47,11 +49,11 @@ round() {
     out="$(python3 -I - "$1" "$MNT" "$NODE_POKE" "$dev" <<'PY'
 import os, sys, time, subprocess
 case, mnt, poke, dev = sys.argv[1:5]
-def fsync_write(name, flags):
+def fsync_write(name, flags, length=4096):
     fd = None
     try:
         fd = os.open(os.path.join(mnt, name), flags, 0o644)
-        os.pwrite(fd, os.urandom(4096), 0)
+        os.pwrite(fd, os.urandom(length), 0)
         os.fsync(fd)
         return "ok"
     except OSError:
@@ -62,7 +64,7 @@ def fsync_write(name, flags):
                 os.close(fd)
             except OSError:
                 pass
-pre = fsync_write("a", os.O_CREAT | os.O_WRONLY)
+pre = fsync_write("a", os.O_CREAT | os.O_WRONLY, 4000 if case == "B" else 4096)
 if case == "B":
     time.sleep(1.5)
 subprocess.run([poke, dev, "0", "--bump-fence", "1"], check=True, stdout=subprocess.DEVNULL)
