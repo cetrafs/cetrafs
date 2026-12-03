@@ -1,3 +1,23 @@
+cetrafs (0.10.6) unstable; urgency=medium
+
+  A small performance release: one change, to fsync.
+  Recommended if programs on the host call fsync often; VM disks
+  behave the same either way.
+
+  * fsync is nearly four times faster after an overwrite (one device
+    round trip instead of four). It still makes the data, the file size
+    and the file's layout crash-safe. What it no longer does by default
+    is make the file's modification time crash-safe: a crash right
+    after an fsync can bring back the previous mtime. Closing the file,
+    or normal background writeback, still saves it.
+
+  * New mount option fsynctimes: fsync also makes the times crash-safe,
+    as before, for software that depends on an mtime surviving a crash.
+
+  No format change: 0.10.5 volumes mount as they are.
+
+ -- Massimo Cetra <mcetra@gmail.com>  Thu, 03 Dec 2026 16:55:23 +0000
+
 cetrafs (0.10.5) unstable; urgency=medium
 
   A maintenance release: bug fixes and hardening, no new features.
