@@ -166,10 +166,17 @@ round() {
     F $lab syncw --filename=$D/y --rw=write --bs=1M --direct=1 --sync=1 --size=2G
     F $lab fsync4k --filename=$D/z --rw=randwrite --bs=4k --direct=0 --fsync=1 --size=1G --runtime=20 --time_based
     # A VM disk on a new preallocated image, and the same writes into a
-    # written one: the gap between the two is P1's (docs/internal/PERF-PLAN.md).
+    # written one: the gap between the two is the cost of converting.
     if [[ prealloc-dsync =~ $CASES ]]; then
         fallocate -l 16G $D/pa
         F $lab prealloc-dsync --filename=$D/pa --rw=randwrite --bs=4k --iodepth=16 --direct=1 --size=16G \
+            --fdatasync=32 --runtime=30 --time_based
+    fi
+    # The same into a sparse image (a raw disk on directory storage):
+    # every first write allocates in a hole.
+    if [[ sparse-dsync =~ $CASES ]]; then
+        truncate -s 16G $D/sa
+        F $lab sparse-dsync --filename=$D/sa --rw=randwrite --bs=4k --iodepth=16 --direct=1 --size=16G \
             --fdatasync=32 --runtime=30 --time_based
     fi
     if [[ written-dsync =~ $CASES ]]; then
