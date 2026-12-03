@@ -315,6 +315,13 @@ For VM images on a Proxmox cluster — shared storage, `cache=none`, and live
 migration with `-o nofilelock` — follow the runbook in
 the operations guide at <https://cetrafs.com/docs/>.
 
+Leave each disk's asynchronous I/O mode at its default, `aio=io_uring`, or
+use `aio=native`. Avoid `aio=threads`: qemu's worker threads write a disk
+out of order, and its image ends up with about one extent per MiB written.
+Reads are no slower for it, but a disk filled that way reaches the per-file
+extent limit (about 258,000) at roughly 170-240 GiB, and allocating writes
+to it then fail. `docs/PERFORMANCE.md` (27) has the measurements.
+
 ## On-disk layout
 
 ```

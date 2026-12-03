@@ -887,6 +887,41 @@ rerun rule on the lookup path (`tree_move_rerun_off` is its control).
 No suite stages a move overlapping the scrub's own walk; the rerun
 there is the same loop, not a separate test.
 
+## 27. qemu's `aio=threads` fragments an image; `io_uring` and `native` do not
+
+An O_DIRECT write takes the next blocks of its file's reserved run in
+the order writes ARRIVE (`cetrafs_get_block()`): submissions are assumed
+to come in file order, and qemu's `io_uring` and `native` engines send
+them that way. Its `threads` engine does not -- several worker threads
+issue one disk's writes concurrently, slightly shuffled -- so the image
+is laid out as a shuffle of its write-sized pieces, and the extent tree
+keeps one entry per piece (`cetrafs_leaf_array_insert()` merges only
+with the last entry).
+
+**Measured** on an FC array, `qemu-img bench -w -t none -s 1M` into a
+sparse raw image, extents per GiB:
+
+| engine | depth 1 | depth 4 | depth 16 |
+|---|---|---|---|
+| `io_uring` (Proxmox's default) | - | 11 | 17 |
+| `native` | 16 | 16 | 17 |
+| `threads` | 13 | 1,098 | 1,472 |
+
+Reading the fragmented image costs nothing measurable there: a 4 GiB
+image of 5,793 extents read sequentially at 4.8-5.6 GB/s and at
+8,000-8,300 random 4 KiB IOPS (QD1), against 5.3-5.8 GB/s and
+5,300-5,600 for 51 extents. What it costs is the per-file extent limit
+(about 258,000): at 1,100-1,500 extents per GiB a disk reaches it at
+roughly 170-240 GiB, after which allocating writes to it fail -- and
+the online defragmenter, which would merge it, needs the file lock that
+`nofilelock` removes.
+
+Not fixed in the allocator: placing reserved blocks by file offset
+would lay the pieces out contiguously, but the tree would still not
+merge an extent appended out of order with its neighbour, so both
+would have to change, on the per-block path. The guidance instead is
+the one in the README: leave the disk's `aio` at its default.
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two
