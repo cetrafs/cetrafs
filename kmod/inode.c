@@ -2887,6 +2887,12 @@ static unsigned int cetrafs_write_inode_read_stall_ms;
 cetrafs_test_param(write_inode_read_stall_ms, cetrafs_write_inode_read_stall_ms, uint, 0644);
 MODULE_PARM_DESC(write_inode_read_stall_ms, "TEST ONLY: widen the stat publish's read-to-adopt window");
 
+/* TEST ONLY: a datasync's time-only skip is decided after the
+ * forced-fresh read, as before (tests/kernel/fsync_times_lazy.sh). */
+static bool cetrafs_dsync_late_skip;
+cetrafs_test_param(dsync_late_skip, cetrafs_dsync_late_skip, bool, 0644);
+MODULE_PARM_DESC(dsync_late_skip, "TEST ONLY: a datasync's time-only skip reads the record first");
+
 /*
  * Publish an in-core inode's FILE-domain state (and any pending hot-path
  * shadow) to its record's file sector -- the write-side counterpart to
@@ -2909,6 +2915,30 @@ int cetrafs_write_vfs_inode(struct inode *inode)
     u64 fd_seq = 0;
     bool ilocked = false, freeing = false, root_gated = false;
     int ret;
+
+    /*
+     * A datasync's time-only skip (below), decided before the
+     * forced-fresh read: that read is a device round trip, and for the
+     * commonest sync of all -- an fdatasync, or an fsync without
+     * `fsynctimes`, after an overwrite -- it was most of the cost and fed
+     * a decision that needs nothing from it. Every input is in core:
+     * the shadow's dirty flag, size and blocks against the baseline this
+     * node last published, and the datasync scope. Only the case that
+     * scope exists for -- the times moved and nothing else did -- and
+     * only for a regular file with no held tree blocks; everything else
+     * takes the full path. A stage after this check is a write this sync
+     * does not cover, exactly as one after the late path's take.
+     */
+    if (!READ_ONCE(cetrafs_dsync_late_skip) && S_ISREG(inode->i_mode) && !cetrafs_inode_fd_dirty(inode) &&
+        !cetrafs_deferred_inode_pending(inode)) {
+        struct cetrafs_stat_baseline b;
+
+        if (cetrafs_inode_stat_baseline_get(inode, &b) && (u64) i_size_read(inode) == b.size &&
+            (u64) inode->i_blocks == b.blocks &&
+            !(cetrafs_atime_disk(inode) == b.atime && cetrafs_mtime_disk(inode) == b.mtime) &&
+            cetrafs_dsync_drop_times(inode))
+            return 0;
+    }
 
     bufs = kmalloc(3 * sizeof(*bufs), GFP_NOFS);
     ctx = kzalloc(sizeof(*ctx), GFP_NOFS);

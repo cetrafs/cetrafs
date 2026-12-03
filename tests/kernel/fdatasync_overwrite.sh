@@ -23,6 +23,11 @@
 #      "uninit") shows the new written blocks right after each call, and
 #      the data reads back after a remount.
 #   3. fsck is clean after both.
+#
+# Mounted with -o fsynctimes: case 1's "the next full fsync publishes the
+# owed times" is that option's promise (without it a full fsync leaves
+# them too -- tests/kernel/fsync_times_lazy.sh). fdatasync is the same
+# either way.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -34,6 +39,7 @@ DEV="$(ct_loop "$IMG")"
 MNT="$(ct_mnt fdso)"
 ct_mkfs_small "$DEV" >/dev/null
 ct_track mnt "$MNT"
+CT_MOUNT_OPTS="${CT_MOUNT_OPTS:+$CT_MOUNT_OPTS,}fsynctimes"
 ct_mount "$DEV" "$MNT"
 require_cetrafs_mount "$MNT"
 PROC="$(ct_procdir "$DEV")/info"
@@ -70,8 +76,8 @@ if mode == "overwrite":
     moved = 0
     total = 0
     for r in range(1, ROUNDS + 1):
-        # mtime is whole seconds in the record: wait for the next one so
-        # every round's write is a time change the fdatasync must face.
+        # Wait out a second so every round's write is a time change the
+        # fdatasync must face whatever the time granularity.
         time.sleep(1.1)
         before = os.fstat(fd).st_mtime
         for b in random.sample(range(NB), 4):

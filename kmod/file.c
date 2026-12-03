@@ -10583,12 +10583,28 @@ static int __cetrafs_fsync(struct file *file, loff_t start, loff_t end, bool loc
     return cetrafs_fsync_meta(file_inode(file), 0, locked, datasync);
 }
 
+/*
+ * fsync()/fdatasync() from the VFS.
+ *
+ * Unless the mount has `fsynctimes`, a full fsync leaves a time-only
+ * record change to writeback exactly as fdatasync does
+ * (cetrafs_sync_inode_meta()). Times are in nanoseconds, so every write
+ * moves mtime and dirties the record, and publishing a time-only change
+ * costs a forced-fresh record read, the F-8 lease read and a COMPARE AND
+ * WRITE on top of the cache flush: about four device round trips per
+ * fsync instead of one (measured on an FC array: 1.9 ms against 0.5 ms).
+ * What is given up is only the times: a crash may lose the last
+ * mtime/atime, never data, size or extents -- every structural change is
+ * still published (the skip's conditions are in cetrafs_sync_inode_meta()).
+ * The skipped times stay owed: the inode is re-dirtied, so writeback
+ * publishes them, and close and the lock suspension
+ * (cetrafs_file_make_durable()) publish everything regardless.
+ */
 static int cetrafs_fsync(struct file *file, loff_t start, loff_t end, int datasync)
 {
-    /* The extents are needed to FIND the data either way: a datasync
-     * still publishes every structural change; it skips only time-only
-     * dirt (cetrafs_sync_inode_meta()). */
-    return __cetrafs_fsync(file, start, end, false, datasync);
+    struct inode *inode = file_inode(file);
+
+    return __cetrafs_fsync(file, start, end, false, datasync || !cetrafs_sb_fsync_times(inode->i_sb));
 }
 
 /* sync(2)/syncfs(2): what fsync would do, for an inode with buffered

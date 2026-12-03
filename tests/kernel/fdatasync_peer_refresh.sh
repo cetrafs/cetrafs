@@ -23,7 +23,7 @@
 # succeed and see the peer's size.
 #   1. flock(LOCK_EX) sees the peer's size;
 #   2. this node's own mtime survived the apply, and a full fsync
-#      publishes it.
+#      publishes it (mounted -o fsynctimes, whose promise that is).
 #
 # DISCRIMINATION: apply_times_decline=1, the old guard: the reopen
 # reports the old size.
@@ -38,7 +38,7 @@ IMG="$(ct_image 560 dsyncpeer)"
 DEV="$(ct_loop "$IMG")"
 MNT="$(ct_mnt dsyncpeer)"
 ct_mkfs_small "$DEV" >/dev/null
-mount -t cetrafs -o nofilelock "$DEV" "$MNT"
+mount -t cetrafs -o nofilelock,fsynctimes "$DEV" "$MNT"
 ct_track mnt "$MNT"
 require_cetrafs_mount "$MNT"
 NODE="$(sed -n 's/^this_node_id: //p' "$(ct_procdir "$DEV")/info")"

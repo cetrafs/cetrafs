@@ -661,6 +661,11 @@ struct cetrafs_sb_info {
     /* localposixlocks: fcntl/OFD locks granted node-local instead of
      * refused (cetrafs_posix_lock_refuse()). Fixed for the mount's life. */
     bool posix_lock_local;
+    /* fsynctimes: a full fsync publishes a time-only record change, as
+     * POSIX asks. Off by default: fsync then leaves the times to
+     * writeback, as fdatasync does (file.c cetrafs_fsync()). Fixed for
+     * the mount's life. */
+    bool fsync_times;
     /* Integrity errors seen on this mount (nonzero: the volume needs
      * fsck), and the inode numbers they were found in: every write to
      * one of those is refused until a remount. The SET is in memory
@@ -2172,9 +2177,11 @@ struct cetrafs_fc_info {
     bool nodiscard;       /* nodiscard */
     bool inline_discard;  /* discard */
     bool posix_lock_local; /* localposixlocks */
+    bool fsync_times;      /* fsynctimes */
     /* Which of the above were STATED, rather than defaulted: only a
      * stated option can be "asked for and not in force". */
-    bool file_lock_set, errors_set, corruption_set, nodiscard_set, discard_set, posix_lock_local_set;
+    bool file_lock_set, errors_set, corruption_set, nodiscard_set, discard_set, posix_lock_local_set,
+        fsync_times_set;
     bool filled; /* fill_super ran: a new mount, not a second one of a mounted device */
 };
 
@@ -3582,6 +3589,7 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
             sbi->errors_panic = fci ? fci->errors_panic : false;
             sbi->corruption_stop = fci ? fci->corruption_stop : false;
             sbi->posix_lock_local = fci && fci->posix_lock_local;
+            sbi->fsync_times = fci && fci->fsync_times;
             sbi->discard_enabled = !(fci && fci->nodiscard);
 
             /* The operator's REQUESTED mode. May be overridden below by the
@@ -7019,6 +7027,13 @@ bool cetrafs_sb_posix_lock_local(struct super_block *sb)
     return sbi && sbi->posix_lock_local;
 }
 
+bool cetrafs_sb_fsync_times(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    return sbi && sbi->fsync_times;
+}
+
 /*
  * FS_IOC_SHUTDOWN, the call `xfs_io -x -c shutdown` and a cluster
  * manager's software fence make: stop this mount now
@@ -9879,6 +9894,7 @@ enum cetrafs_param {
     Opt_nodiscard,
     Opt_discard,
     Opt_localposixlocks,
+    Opt_fsynctimes,
 };
 
 /* errors=: what a fatal error does (docs/internal/ERRORS.md, kind 3).
@@ -9916,6 +9932,12 @@ static const struct fs_parameter_spec cetrafs_fs_parameters[] = {
      * is on. Per node, mount-time only. A nofilelock mount grants them
      * so anyway. */
     fsparam_flag("localposixlocks", Opt_localposixlocks),
+    /* A full fsync also makes a time-only change durable (mtime/atime),
+     * at the cost of a record publish -- a fresh read, a lease check and
+     * a COMPARE AND WRITE -- per fsync. Off by default: fsync then leaves
+     * the times to writeback, as fdatasync does; data, size and extents
+     * are durable either way. Per node, mount-time only. */
+    fsparam_flag("fsynctimes", Opt_fsynctimes),
     {}};
 
 static int cetrafs_parse_param(struct fs_context *fc, struct fs_parameter *param)
@@ -9949,6 +9971,10 @@ static int cetrafs_parse_param(struct fs_context *fc, struct fs_parameter *param
     case Opt_localposixlocks:
         fci->posix_lock_local = true;
         fci->posix_lock_local_set = true;
+        break;
+    case Opt_fsynctimes:
+        fci->fsync_times = true;
+        fci->fsync_times_set = true;
         break;
     case Opt_discard:
         fci->inline_discard = true;
@@ -9985,6 +10011,8 @@ static bool cetrafs_opts_unmet(const struct cetrafs_fc_info *fci, const struct c
         *what = "discard";
     else if (fci->posix_lock_local_set && !sbi->posix_lock_local)
         *what = "localposixlocks";
+    else if (fci->fsync_times_set && !sbi->fsync_times)
+        *what = "fsynctimes";
     else
         return false;
     return true;

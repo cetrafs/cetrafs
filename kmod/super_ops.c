@@ -973,6 +973,8 @@ static int cetrafs_show_options(struct seq_file *m, struct dentry *root)
         seq_puts(m, ",corruption=stop");
     if (cetrafs_sb_posix_lock_local(root->d_sb))
         seq_puts(m, ",localposixlocks");
+    if (cetrafs_sb_fsync_times(root->d_sb))
+        seq_puts(m, ",fsynctimes");
     /* The switch as it stands: the `discard` control can move it after
      * the mount, and this line describes the mount now. */
     if (!cetrafs_sb_discard_enabled(root->d_sb))
