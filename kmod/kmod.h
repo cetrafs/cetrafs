@@ -665,7 +665,7 @@ int cetrafs_bg_id_of_lba(struct super_block *sb, u64 lba, u32 *out_bg_id);
 /* discard.c */
 struct fstrim_range;
 bool cetrafs_discard_supported(struct super_block *sb);
-int cetrafs_zeroout_issue(struct super_block *sb, u64 lba, u64 count, bool unmap);
+int cetrafs_zeroout_issue(struct super_block *sb, u64 lba, u64 count, bool unmap, bool witness);
 int cetrafs_discard_space_probe(struct super_block *sb, unsigned int *tries); /* BM-15, F-57, F-58 */
 /* One space probe at a time per volume, its answer shared by every failed
  * O_DIRECT write that waited for it (discard.c, F-58). */

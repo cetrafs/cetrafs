@@ -523,15 +523,23 @@ int cetrafs_discard_space_probe(struct super_block *sb, unsigned int *tries)
  * resolved here from the LBA (class 50). The caller gives a run of one
  * extent; an extent never crosses a group, so a run that does is refused
  * as -EUCLEAN, never split. -EOPNOTSUPP: the device cannot zero in place.
+ *
+ * !witness skips the device read of our row (B-18) and asks the clock
+ * only: for zeros inside a file's own extent, never unmapping -- a
+ * convert's widening (file.c cetrafs_convert_zero()). Those land next to
+ * the write being converted, which went out unwitnessed itself, so the
+ * read guards nothing the data write does not already risk; it cost a
+ * device round trip per converting write, under the witness mutex, in
+ * the O_DIRECT completion.
  */
-int cetrafs_zeroout_issue(struct super_block *sb, u64 lba, u64 count, bool unmap)
+int cetrafs_zeroout_issue(struct super_block *sb, u64 lba, u64 count, bool unmap, bool witness)
 {
     u32 bg_id;
     int ret;
 
     if (!count)
         return 0;
-    if (cetrafs_sb_fence_witnessed(sb)) /* B-18, as a discard's */
+    if (witness ? cetrafs_sb_fence_witnessed(sb) /* B-18, as a discard's */ : cetrafs_sb_is_fenced(sb))
         return -EIO;
     if (cetrafs_bg_id_of_lba(sb, lba, &bg_id))
         return -EUCLEAN;

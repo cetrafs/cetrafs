@@ -6718,12 +6718,20 @@ MODULE_PARM_DESC(convert_unit_blocks,
 atomic64_t cetrafs_convert_widened = ATOMIC64_INIT(0);
 atomic64_t cetrafs_convert_unit_busy = ATOMIC64_INIT(0);
 
+/* TEST ONLY: the convert's zeroing reads our row first, as before
+ * (tests/kernel/convert_zero_unwitnessed.sh). */
+static bool cetrafs_convert_zero_witness;
+cetrafs_test_param(convert_zero_witness, cetrafs_convert_zero_witness, bool, 0644);
+MODULE_PARM_DESC(convert_zero_witness, "TEST ONLY: a convert's zeroing asks the device about the fence first");
+
 static int cetrafs_convert_zero(struct super_block *sb, u64 lba, u64 count)
 {
     /* Through the range-checked issuer (class 50): inside one Block
-     * Group's data region, behind the witnessed fence, and NOUNMAP -- a
-     * thin array must keep the space a preallocation reserved. */
-    return cetrafs_zeroout_issue(sb, lba, count, false);
+     * Group's data region, and NOUNMAP -- a thin array must keep the
+     * space a preallocation reserved. Not witnessed: the blocks are this
+     * file's own, next to the write that converts them
+     * (cetrafs_zeroout_issue()). */
+    return cetrafs_zeroout_issue(sb, lba, count, false, READ_ONCE(cetrafs_convert_zero_witness));
 }
 
 /* Zero the blocks of [first, first + count) (at 'plba') that are not
@@ -9313,7 +9321,7 @@ static long cetrafs_zero_inplace_held(struct inode *inode, loff_t offset, loff_t
                 ret = -EIO; /* test-only; see the parameter */
                 break;
             }
-            ret = cetrafs_zeroout_issue(sb, plba, hi - lo, unmap);
+            ret = cetrafs_zeroout_issue(sb, plba, hi - lo, unmap, true);
             if (!ret)
                 zeroed += hi - lo;
             cond_resched();
