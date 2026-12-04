@@ -6,8 +6,10 @@
 # writes into a thin image -- a database, a guest filesystem -- made one
 # extent each, and the tree's 258,064-extent ceiling came after about
 # 1 GiB of scatter (audit 2026-11-15 A-1, G-1). Such a write now
-# allocates the aligned unit around it as one preallocated extent, and
-# its convert marks the unit written, zeroing the rest.
+# allocates the aligned unit around it, zeroes it, and only then names
+# it, as one WRITTEN extent: the write is an overwrite, with nothing to
+# convert afterwards (a convert's zeroing held the file's lock for two
+# device round trips per first write).
 #
 # 4,000 random 4 KiB first writes, eight into each of 500 units, into a
 # sparse file over free space poisoned with 0xAA, once with O_DIRECT and
@@ -16,7 +18,8 @@
 #   2. every written block reads back, every other block reads zeros --
 #      before and after a remount; fsck clean;
 #   3. a sequential fill of a new file allocates no unit (nothing to
-#      zero ahead of a writer that is about to write it).
+#      zero ahead of a writer that is about to write it);
+#   4. no unit went through a convert: none was widened.
 #
 # DISCRIMINATION: sparse_unit_off=1 (a block per first write): one extent
 # per write.
@@ -99,9 +102,10 @@ os.fsync(fd); os.close(fd)' "$MNT/poison"
     sync
     echo "$2" >$P/sparse_unit_off
     u0="$(info sparse_units)"
+    w0="$(info convert_units_widened)"
     python3 -I "$DRV" dio "$MNT/d" "$UNITS" "$PER"
     python3 -I "$DRV" buf "$MNT/b" "$UNITS" "$PER"
-    RES="units=$(($(info sparse_units) - u0)) dio_ext=$(extents "$MNT/d") buf_ext=$(extents "$MNT/b")"
+    RES="units=$(($(info sparse_units) - u0)) widened=$(($(info convert_units_widened) - w0)) dio_ext=$(extents "$MNT/d") buf_ext=$(extents "$MNT/b")"
     u0="$(info sparse_units)"
     dd if=/dev/urandom of="$MNT/seq" bs=4096 count=2048 oflag=direct status=none
     seq=$(($(info sparse_units) - u0))
@@ -134,4 +138,7 @@ log "units: $R"
     pass "2: written blocks read back, the rest zeros, before and after a remount; fsck clean" || fail "2: $R"
 [ "$(get seqn "$R")" = 0 ] && [ "$(get seq_ext "$R")" -le 4 ] &&
     pass "3: a sequential fill allocated no unit ($(get seq_ext "$R") extents)" || fail "3: $R"
+[ "$(get widened "$R")" = 0 ] &&
+    pass "4: $(get units "$R") units born written, none converted afterwards" ||
+    fail "4: units went through a convert ($R)"
 ct_exit

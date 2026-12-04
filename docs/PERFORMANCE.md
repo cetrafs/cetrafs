@@ -922,6 +922,42 @@ merge an extent appended out of order with its neighbour, so both
 would have to change, on the per-block path. The guidance instead is
 the one in the README: leave the disk's `aio` at its default.
 
+## 28. A sparse unit is zeroed before it is named, and born written
+
+A first O_DIRECT write into a sparse file's hole allocates the aligned
+64 KiB unit around it (`cetrafs_sparse_unit_alloc()`). It used to go in
+preallocated, and the write's completion zeroed the rest of the unit and
+marked it written: two WRITE ZEROES, one each side of the block, one
+after the other, under the file's exclusive `invalidate_lock`. Every
+other first write into the file waited behind those two round trips,
+so a 4k random fill of a thin image ran at ~800 IOPS whatever the
+queue depth (QD1 ~600).
+
+Now the whole unit is zeroed with one WRITE ZEROES before the extent is
+appended, and appended WRITTEN: the write is an overwrite, its
+completion has nothing to convert, and one device round trip leaves
+the lock path. A zeroing that fails frees the run (nothing names it)
+and the block is allocated alone.
+
+**Measured** on an FC array, 8 GiB sparse file, 4k random O_DIRECT
+writes, 30 s, 3 rounds interleaved: QD32 802-834 -> 1,157-1,222 IOPS,
+QD1 582-622 -> 865-896, QD1 p99 4.3-5.1 -> 1.8 ms; device writes per
+first write 2.8 -> 2.0.
+
+What still serialises is that one zeroing, under the inode lock of the
+allocating write. Moving it out would mean allocating outside the lock
+-- rules 17 and 18 -- and was not done. The other lever is the unit
+size (`convert_unit_blocks`), same build and array, two rounds:
+
+| unit | sparse QD32 | space after 35 s | sparse, fdatasync/32 | preallocated, fdatasync/32 |
+|---|---|---|---|---|
+| 64 KiB | 1,182-1,238 | 2.3-2.4 GiB | 700-977 | 696-903 |
+| 256 KiB | 1,829-1,847 | 5.4 GiB | 1,196-1,203 | 926-969 |
+| 1 MiB | 4,579-4,615 | 6.5 GiB | 1,649-1,784 | 1,154-1,219 |
+
+A bigger unit costs thin-provisioned space: a scattered 4 KiB first
+write takes the whole unit (OCFS2's 1 MiB clusters make the same trade).
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

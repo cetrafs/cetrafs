@@ -2934,6 +2934,7 @@ cetrafs_mkdir_unwind_named own:the-same-block-after-its-record-is-dead
 cetrafs_do_allocate own:blocks-never-published-held-in-the-reservation-registry
 cetrafs_falloc_run_give_back_span own:the-unused-rest-of-a-fallocate-run-never-published
 __cetrafs_get_block own:a-block-never-published
+cetrafs_sparse_unit_zero own:a-sparse-unit-whose-zeroing-failed-never-appended
 cetrafs_tree_append_inner own:a-leaf-never-published
 cetrafs_tpath_link own:a-node-or-child-never-named-freed-only-before-the-link
 cetrafs_tree_resv_fill own:a-tree-block-reserve-fill-nothing-references-given-back-before-its-reservation-is-unpublished
@@ -3076,6 +3077,7 @@ lock.c:cetrafs_inode_set_reservation:a reservation remainder, never written or r
 file.c:cetrafs_falloc_run_give_back_span:a fallocate run remainder, never written or referenced
 scrub.c:scrub_free_confirmed:a block re-read unreferenced, under the reservation recheck
 file.c:__cetrafs_get_block:a regular file'"'"'s sparse unit its failed append never put on the device (a leaf edit is held back; that fails only on a torn-down mount or leaf_defer_off)
+file.c:cetrafs_sparse_unit_zero:a sparse unit whose zeroing failed, freed before it is appended -- nothing on the device names it
 alloc.c:cetrafs_bg_release_one:TEST ONLY (release_noop_free): a free of a block already free'
 DOFREE_OK='file.c:__cetrafs_truncate_shrink:after the record CAS that publishes the new tree
 file.c:cetrafs_fallocate:the punch, after the record CAS that publishes the new tree'
@@ -3188,6 +3190,7 @@ scrub.c:scrub_free_confirmed:the judge itself
 file.c:cetrafs_do_allocate:blocks never published, held in the reservation registry until given back (H2)
 file.c:cetrafs_falloc_run_give_back_span:the unused rest of a fallocate run, never published, held in the reservation registry until given back (H2)
 file.c:__cetrafs_get_block:a block it allocated and never published
+file.c:cetrafs_sparse_unit_zero:a sparse unit whose zeroing failed, freed before it is appended -- never published
 file.c:cetrafs_tree_append_inner:a leaf it allocated and never published
 file.c:cetrafs_tpath_link:the nodes it allocated and the child, freed only before any node names them
 lock.c:cetrafs_tree_resv_fill:a reserve fill nothing references, given back before its reservation is unpublished

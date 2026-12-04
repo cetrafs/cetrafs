@@ -496,6 +496,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "convert_units_widened: %llu\n", atomic64_read(&cetrafs_convert_widened));
     seq_printf(m, "convert_units_healed: %llu\n", atomic64_read(&cetrafs_convert_healed));
     seq_printf(m, "sparse_units: %llu\n", atomic64_read(&cetrafs_sparse_units));
+    seq_printf(m, "sparse_unit_zero_failed: %llu\n", atomic64_read(&cetrafs_sparse_unit_zero_failed));
     seq_printf(m, "dio_hole_runs: %llu\n", atomic64_read(&cetrafs_dio_hole_runs));
     seq_printf(m, "dio_hole_run_blocks: %llu\n", atomic64_read(&cetrafs_dio_hole_run_blocks));
     seq_printf(m, "hole_cache_hits: %llu\n", atomic64_read(&cetrafs_hole_cache_hits));

@@ -6749,7 +6749,7 @@ MODULE_PARM_DESC(pending_race_delay_ms, "TEST ONLY: stall get_block after the tr
 static unsigned int cetrafs_convert_unit_blocks = 16;
 cetrafs_test_param(convert_unit_blocks, cetrafs_convert_unit_blocks, uint, 0644);
 MODULE_PARM_DESC(convert_unit_blocks,
-                 "blocks marked written together on a first write into preallocated space (power of two, 1-256; 1 = off)");
+                 "blocks marked written together on a first write into preallocated space, and allocated together on one into a sparse hole (power of two, 1-256; 1 = off)");
 
 atomic64_t cetrafs_convert_widened = ATOMIC64_INIT(0);
 atomic64_t cetrafs_convert_unit_busy = ATOMIC64_INIT(0);
@@ -6919,12 +6919,28 @@ static void cetrafs_convert_widen(struct inode *inode, cetrafs_inode_t *raw, u64
     atomic64_inc(&cetrafs_convert_widened);
 }
 
+/* The run [ulba, +unit) just allocated for a sparse unit reads as zeros
+ * on the device. 0, or the error: the run is then freed (nothing names
+ * it yet) and -EOPNOTSUPP means "allocate the block alone" -- a device
+ * that cannot zero in place. */
+static int cetrafs_sparse_unit_zero(struct super_block *sb, u64 ulba, u32 unit)
+{
+    int ret = cetrafs_convert_zero(sb, ulba, unit);
+
+    if (ret) {
+        atomic64_inc(&cetrafs_sparse_unit_zero_failed);
+        cetrafs_free_data_extent(sb, ulba, unit); /* named by nothing: never appended */
+    }
+    return ret;
+}
+
 static bool cetrafs_sparse_unit_off;
 cetrafs_test_param(sparse_unit_off, cetrafs_sparse_unit_off, bool, 0644);
 MODULE_PARM_DESC(sparse_unit_off, "TEST ONLY: a first write into a sparse hole allocates its block alone");
 
-/* TEST ONLY: units on a device that cannot zero them, as before
- * (tests/kernel/sparse_unit_no_split.sh's control). */
+/* TEST ONLY: units tried on a device that cannot zero them, so each
+ * one's zeroing fails and its run is freed
+ * (tests/kernel/sparse_unit_no_split.sh, W forced). */
 static bool cetrafs_sparse_unit_zeroes_check_off;
 cetrafs_test_param(sparse_unit_zeroes_check_off, cetrafs_sparse_unit_zeroes_check_off, bool, 0644);
 
@@ -6938,13 +6954,29 @@ atomic64_t cetrafs_dio_hole_runs = ATOMIC64_INIT(0);
 atomic64_t cetrafs_dio_hole_run_blocks = ATOMIC64_INIT(0);
 
 atomic64_t cetrafs_sparse_units = ATOMIC64_INIT(0);
+atomic64_t cetrafs_sparse_unit_zero_failed = ATOMIC64_INIT(0);
 /*
  * A first write into a SPARSE file's hole allocates the aligned unit
- * around it (convert_unit_blocks, 64 KiB by default) as one preallocated
- * extent, its block in place inside it; the write's convert then marks
- * the whole unit written (cetrafs_convert_widen()). Per block, scattered
- * first writes -- a database, a guest filesystem on a thin image -- made
- * one extent each (A-1, G-1).
+ * around it (convert_unit_blocks, 64 KiB by default) as one extent, its
+ * block in place inside it. Per block, scattered first writes -- a
+ * database, a guest filesystem on a thin image -- made one extent each
+ * (A-1, G-1).
+ *
+ * The caller zeroes the whole run and only then appends it, WRITTEN
+ * (cetrafs_sparse_unit_zero()): nothing names the run before its zeros
+ * are on the device, and the write that allocated it is an overwrite
+ * with nothing to convert. Completed is not durable, but the extent is
+ * not either until a boundary publishes it, and each one flushes the
+ * cache first (CETRAFS_FL_RECORD_PRE, CETRAFS_FL_BATCH_PRE) -- the same
+ * cover the convert's zeroing had (rule 8;
+ * tests/kernel/sparse_unit_alloc.sh checks the zeros, not the order). Allocated preallocated instead, the unit was
+ * zeroed at the write's convert in two pieces, one each side of the
+ * block, one after the other, under the file's invalidate_lock: two
+ * device round trips per first write with every other first write into
+ * the file waiting behind them, ~1,000 a second at any queue depth
+ * (docs/PERFORMANCE.md section 28). A unit born written also cannot be
+ * split by a sibling write still in flight (F-18): that write is an
+ * overwrite.
  *
  * Only where the whole unit is a hole inside i_size AND the block before
  * the write is one: a write right after mapped data is a sequential fill,
@@ -7017,6 +7049,7 @@ static int __cetrafs_get_block(struct inode *inode,
     u32 run = 1; /* contiguous blocks mappable from iblock (see below) */
     bool found, merged, uninit = false;
     bool dio_prealloc = false;
+    bool born_written = false; /* a sparse unit: zeroed, appended written, nothing to convert */
     bool fresh_record = false, tree_reader = reader; /* B-12: see the record read below */
     u32 prun = 0; /* pending blocks from iblock (see the lookup below) */
     bool relooked = false;
@@ -7442,7 +7475,12 @@ relookup:
         u32 unit = 0;
 
         if (!cetrafs_sparse_unit_alloc(inode, &raw, iblock, mode, &unit, &ws, &ulba)) {
-            ret = cetrafs_tree_append(inode, &raw, ws, ulba, unit, true, &merged, &leaf_count);
+            ret = cetrafs_sparse_unit_zero(sb, ulba, unit);
+            if (ret && ret != -EOPNOTSUPP)
+                return ret;
+        }
+        if (unit && !ret) {
+            ret = cetrafs_tree_append(inode, &raw, ws, ulba, unit, false, &merged, &leaf_count);
             if (ret) {
                 cetrafs_free_data_extent(sb, ulba, unit); /* named by nothing: the append failed */
                 return ret;
@@ -7450,8 +7488,10 @@ relookup:
             atomic64_inc(&cetrafs_sparse_units);
             lba = ulba + (iblock - ws);
             nalloc = unit;
+            born_written = true;
             goto allocated;
         }
+        ret = 0; /* -EOPNOTSUPP: the block alone, below */
     }
 
     /*
@@ -7791,7 +7831,7 @@ allocated:
            (unsigned long long) iblock, (unsigned long long) lba, (int) merged);
     /* After the stage above, so a failure leaves the block where the
      * tree says it is: preallocated, reading as zeros. */
-    if (mode == CETRAFS_GB_BUF) {
+    if (mode == CETRAFS_GB_BUF && !born_written) {
         ret = cetrafs_pending_add(inode, iblock, 1);
         if (ret)
             return ret;
@@ -7800,7 +7840,7 @@ allocated:
     set_buffer_new(bh_result);
     if (mapped > 1) /* the hole run above: map_bh() set one block */
         bh_result->b_size = (size_t) mapped << inode->i_blkbits;
-    if (mode == CETRAFS_GB_DIO) {
+    if (mode == CETRAFS_GB_DIO && !born_written) {
         ret = cetrafs_dio_mark_convert(inode, bh_result, iblock);
         if (ret)
             return ret; /* the block stays preallocated, reading as zeros */

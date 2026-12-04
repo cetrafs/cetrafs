@@ -1,28 +1,35 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# a sparse unit never leaves more extents than a block alone would
+# a unit never leaves more extents than a block alone would
 #
-# A first write into a sparse hole allocates its aligned 64 KiB unit as
-# one preallocated extent, and its convert marks the unit written. When
-# the unit cannot be widened, that convert splits it -- three extents
-# where the block alone made one (audit 2026-11-15 F-18):
-#   W. a device without WRITE ZEROES never widens: every unit split, and
-#      a thin image reached the extent ceiling at a third of the scatter.
-#      Units are now allocated only where the device can zero them.
-#   H. a sibling write into the same unit still in flight: the first
-#      convert splits the unit, and every later write into it split it
-#      again. The last write into the unit now heals it -- zeroes and
-#      converts what is still preallocated -- back to one extent.
+# A unit -- the aligned 64 KiB around a first write -- once split, cost
+# three extents where the block alone made one (audit 2026-11-15 F-18):
+#   W. a sparse unit on a device without WRITE ZEROES was never zeroed,
+#      so never widened: every unit split, and a thin image reached the
+#      extent ceiling at a third of the scatter. A sparse unit is now
+#      zeroed before it is named, and allocated only where the device
+#      can zero it; one whose zeroing fails is freed and the block goes
+#      alone.
+#   H. a sibling write into the same unit of a PREALLOCATED file still
+#      in flight: the first convert splits the unit, and every later
+#      write into it split it again. The last write into the unit now
+#      heals it -- zeroes and converts what is still preallocated --
+#      back to one extent. (A sparse unit is born written, so a sibling
+#      write into it is an overwrite and splits nothing.)
 #
 #   W: 800 scattered O_DIRECT first writes into 100 units of a sparse
 #      file on a dm-crypt (null cipher) map, which has no WRITE ZEROES:
-#      no more extents than writes; data back, the rest zeros; fsck clean.
-#   H: write A into a fresh unit held in flight while write B into the
-#      same unit completes, then A completes: the unit is one extent, both
-#      blocks read back, the rest zeros; fsck clean.
+#      no unit, no more extents than writes; data back, the rest zeros;
+#      fsck clean. W forced: the same with the device check skipped, so
+#      every unit's zeroing fails -- each run freed (fsck: nothing
+#      leaked) and the block allocated alone.
+#   H: write A into a unit of a preallocated file held in flight while
+#      write B into the same unit completes, then A completes: the unit
+#      is one extent, both blocks read back, the rest zeros; fsck clean.
 #
-# DISCRIMINATION: W with sparse_unit_zeroes_check_off=1: about three
-# extents per write. H with convert_heal_off=1: the unit stays split.
+# DISCRIMINATION: H with convert_heal_off=1: the unit stays split. W
+# forced must show the zeroing failing (sparse_unit_zero_failed), or it
+# did not reach the path it checks.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -81,7 +88,7 @@ else:
     bad = [i for i in range(len(d) // 4096) if d[i * 4096:(i + 1) * 4096] != (stamp(i) if i in want else bytes(4096))]
     print("ok" if not bad else "BAD_%d" % len(bad))
 PY
-ctrs() { awk -F': ' '$1 ~ /^(convert_units_(widened|healed|busy)|sparse_units)$/ { printf "%s=%s ", $1, $2 }' "$PROC/info"; }
+ctrs() { awk -F': ' '$1 ~ /^(convert_units_(widened|healed|busy)|sparse_units|sparse_unit_zero_failed)$/ { printf "%s=%s ", $1, $2 }' "$PROC/info"; }
 # Raw FIEMAP records, not filefrag's count: filefrag merges records that
 # are physically contiguous, and a split unit is -- one run on the device,
 # three entries in the tree, and the tree's entries are what reach the
@@ -153,7 +160,10 @@ for i in range(400):
 os.fsync(fd); os.close(fd)' "$MNT/poison"
     rm -f "$MNT/poison"
     sync
+    # The unit alone preallocated, holes around it: the heal's one
+    # extent is the file's only one.
     truncate -s $((64 * 4096)) "$MNT/g"
+    fallocate -o $((16 * 4096)) -l $((16 * 4096)) "$MNT/g"
     echo "$2" >$P/convert_heal_off
     echo 1500 >$P/dio_end_io_stall_ms
     out="$("$AIO" unit "$MNT/g" 19 25 200)"
@@ -170,17 +180,21 @@ print(sum(1 for i in range(len(d) // 4096) if i not in (19, 25) and d[i*4096:(i+
 
 wround c 1
 WC="$RES"
-log "W control (units without WRITE ZEROES): $WC"
+log "W forced (the device check skipped): $WC"
 wround f 0
 WR="$RES"
-log "W fixed: $WR"
+log "W: $WR"
 [ "$(get wz "$WR")" = 0 ] || { fail "W setup: the dm-crypt map advertises WRITE ZEROES ($WR)"; ct_exit; }
-[ "$(get ext "$WR")" -le "$(get writes "$WR")" ] && [ "$(get data "$WR")" = ok ] && [ "$(get fsck_err "$WR")" = 0 ] &&
-    pass "W: $(get writes "$WR") scattered writes on a device without WRITE ZEROES left $(get ext "$WR") extents; data back; fsck clean" ||
+[ "$(get sparse_unit_zero_failed "$WC")" -gt 0 ] ||
+    { fail "W forced setup: no unit's zeroing failed ($WC) -- the path is not reached"; ct_exit; }
+[ "$(get sparse_units "$WR")" = 0 ] && [ "$(get ext "$WR")" -le "$(get writes "$WR")" ] && [ "$(get data "$WR")" = ok ] &&
+    [ "$(get fsck_err "$WR")" = 0 ] &&
+    pass "W: $(get writes "$WR") scattered writes on a device without WRITE ZEROES: no unit, $(get ext "$WR") extents; data back; fsck clean" ||
     fail "W: $WR"
-[ "$(get ext "$WC")" -gt "$(get writes "$WC")" ] &&
-    pass "W control: units there left $(get ext "$WC") extents for $(get writes "$WC") writes" ||
-    fail "W control: units without WRITE ZEROES did not split ($WC) -- the suite cannot see it"
+[ "$(get sparse_units "$WC")" = 0 ] && [ "$(get ext "$WC")" -le "$(get writes "$WC")" ] && [ "$(get data "$WC")" = ok ] &&
+    [ "$(get fsck_err "$WC")" = 0 ] &&
+    pass "W forced: $(get sparse_unit_zero_failed "$WC") failed zeroings, each run freed and the block alone: $(get ext "$WC") extents; data back; fsck clean" ||
+    fail "W forced: $WC"
 
 hround c 1
 HC="$RES"
