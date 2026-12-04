@@ -848,12 +848,81 @@ static ssize_t cetrafs_file_write_iter(struct kiocb *iocb, struct iov_iter *from
     return ret;
 }
 
+/*
+ * An O_DIRECT read runs under the SHARED inode_lock, as ext4's and XFS's
+ * do, and as the aligned overwrite already does
+ * (cetrafs_dio_overwrite_write()). blockdev_direct_IO()'s DIO_LOCKING
+ * took it EXCLUSIVELY for every direct read, from its entry through the
+ * mapping and the submission, so readers of one file queued behind each
+ * other: qemu's io_uring engine hands a disk's requests to worker threads
+ * (a legacy direct read cannot be submitted without blocking), and those
+ * took turns -- 4k random reads 14% below libaio from one job, and the
+ * per-read cost in the helper went from 5 us to 58 us with eight
+ * (docs/PERFORMANCE.md section 30).
+ *
+ * The shared lock is enough for the same reason it is for the overwrite.
+ * Every change that frees or remaps a block holds inode_lock EXCLUSIVELY
+ * and drains direct I/O first (truncate, punch and the other fallocate
+ * modes, the defrag mover, the lock suspend), so none starts while a read
+ * is mapping and submitting, and none frees a block under one in flight:
+ * i_dio_count is raised before the first mapping and dropped at the
+ * read's completion. What holds only invalidate_lock -- a fault,
+ * writeback, a DIO completion's convert -- never frees or remaps a
+ * written block, and get_block takes invalidate_lock itself for each
+ * mapping. The page-cache flush DIO_LOCKING did for a read is done before
+ * ->direct_IO by generic_file_read_iter() (kiocb_write_and_wait()).
+ *
+ * Under nofilelock a PEER may change the file outside any local lock,
+ * as before: the extent-cache freshness gate decides what a mapping
+ * believes (a ctest matter).
+ *
+ * Proved by tests/kernel/dio_read_shared.sh: punch, truncate and defrag
+ * raced into a read held between its mapping and its I/O; with the lock
+ * removed the defrag gets in (punch and truncate still wait, on the
+ * drain).
+ *
+ * TEST ONLY: dio_read_lock 1 takes the lock exclusively, as the helper
+ * did (the gain control of tests/kernel/dio_read_shared.sh); 2 takes none
+ * (its exclusion control).
+ */
+static unsigned int cetrafs_dio_read_lock;
+cetrafs_test_param(dio_read_lock, cetrafs_dio_read_lock, uint, 0644);
+MODULE_PARM_DESC(dio_read_lock, "TEST ONLY: an O_DIRECT read's inode_lock: 0 shared, 1 exclusive, 2 none");
+atomic64_t cetrafs_dio_shared_reads = ATOMIC64_INIT(0);
+
 /* Cached pages included: see cetrafs_filemap_fault(). */
 static ssize_t cetrafs_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
 {
-    if (cetrafs_sb_is_fenced(file_inode(iocb->ki_filp)->i_sb))
+    struct inode *inode = file_inode(iocb->ki_filp);
+    unsigned int mode = READ_ONCE(cetrafs_dio_read_lock); /* sampled once: lock and unlock agree */
+    ssize_t ret;
+
+    if (cetrafs_sb_is_fenced(inode->i_sb))
         return -EIO;
-    return generic_file_read_iter(iocb, to);
+    if (!(iocb->ki_flags & IOCB_DIRECT))
+        return generic_file_read_iter(iocb, to);
+    if (mode == 0) {
+        if (iocb->ki_flags & IOCB_NOWAIT) {
+            if (!inode_trylock_shared(inode))
+                return -EAGAIN;
+        } else {
+            inode_lock_shared(inode);
+        }
+        atomic64_inc(&cetrafs_dio_shared_reads);
+    } else if (mode == 1) {
+        if (iocb->ki_flags & IOCB_NOWAIT) {
+            if (!inode_trylock(inode))
+                return -EAGAIN;
+        } else {
+            inode_lock(inode);
+        }
+    }
+    ret = generic_file_read_iter(iocb, to);
+    if (mode == 0)
+        inode_unlock_shared(inode);
+    else if (mode == 1)
+        inode_unlock(inode);
+    return ret;
 }
 
 const struct file_operations cetrafs_file_ops = {
@@ -991,9 +1060,21 @@ static inline int __cetrafs_dio_get_block(struct inode *inode, sector_t iblock, 
     return ret;
 }
 
+/* TEST ONLY: the next O_DIRECT read pauses this long after its block is
+ * mapped, before its I/O (one-shot) -- the window
+ * tests/kernel/dio_read_shared.sh races punch, truncate and defrag into. */
+static unsigned int cetrafs_dio_read_gap_ms;
+cetrafs_test_param(dio_read_gap_ms, cetrafs_dio_read_gap_ms, uint, 0644);
+MODULE_PARM_DESC(dio_read_gap_ms, "TEST ONLY: the next O_DIRECT read pauses between its mapping and its I/O (one-shot)");
+
 static int cetrafs_dio_get_block(struct inode *inode, sector_t iblock, struct buffer_head *bh_result, int create)
 {
-    return __cetrafs_dio_get_block(inode, iblock, bh_result, create, false, CETRAFS_GB_DIO);
+    int ret = __cetrafs_dio_get_block(inode, iblock, bh_result, create, false, CETRAFS_GB_DIO);
+
+    /* A read maps with create == 0 (a write, with dio_fill_holes on, never does). */
+    if (!create && unlikely(READ_ONCE(cetrafs_dio_read_gap_ms)))
+        msleep(cetrafs_test_take(cetrafs_dio_read_gap_ms)); /* TEST ONLY, one-shot */
+    return ret;
 }
 
 /*
@@ -1396,8 +1477,11 @@ static ssize_t cetrafs_direct_IO(struct kiocb *iocb, struct iov_iter *iter)
 {
     struct inode *inode = iocb->ki_filp->f_mapping->host;
 
+    /* The caller holds inode_lock (cetrafs_file_read_iter()): no
+     * DIO_LOCKING, which took it exclusively for every read. */
     if (iov_iter_rw(iter) == READ)
-        return blockdev_direct_IO(iocb, inode, iter, cetrafs_dio_get_block);
+        return __blockdev_direct_IO(iocb, inode, inode->i_sb->s_bdev, iter, cetrafs_dio_get_block, NULL,
+                                    DIO_SKIP_HOLES);
 
     if (cetrafs_sb_is_fenced(inode->i_sb))
         return -EIO; /* self-fenced: no new writes */

@@ -2035,6 +2035,7 @@ extern atomic64_t cetrafs_convert_healed;
 extern atomic64_t cetrafs_sparse_units;
 extern atomic64_t cetrafs_sparse_unit_zero_failed;
 extern atomic64_t cetrafs_sparse_unit_elsewhere;
+extern atomic64_t cetrafs_dio_shared_reads;
 extern atomic64_t cetrafs_dio_hole_runs;
 extern atomic64_t cetrafs_dio_hole_run_blocks;
 extern atomic64_t cetrafs_convert_unit_busy;

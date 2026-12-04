@@ -369,6 +369,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
      * converted preallocated blocks. The first should stay at zero. */
     seq_printf(m, "dio_fallbacks: %llu\n", atomic64_read(&cetrafs_dio_fallbacks));
     seq_printf(m, "dio_converts: %llu\n", atomic64_read(&cetrafs_dio_converts));
+    seq_printf(m, "dio_shared_reads: %llu\n", atomic64_read(&cetrafs_dio_shared_reads));
     /* O_DIRECT overwrites of written blocks that ran under the SHARED
      * inode_lock (file.c, cetrafs_dio_overwrite_write()). */
     seq_printf(m, "dio_overwrites: %llu\n", atomic64_read(&cetrafs_dio_overwrites));

@@ -1014,6 +1014,42 @@ Unchanged within the rounds' spread: sparse QD1, sparse and preallocated
 writes with fdatasync, sequential 64 KiB and 1 MiB fills (and their
 extent counts). Regression suite: `tests/kernel/sparse_unit_elsewhere.sh`.
 
+## 30. An O_DIRECT read takes the inode lock shared
+
+`blockdev_direct_IO()` (its `DIO_LOCKING`) took `inode_lock` EXCLUSIVELY
+for every direct read, from its entry through the mapping and the
+submission. Readers of one file queued behind each other: ftrace put the
+helper at 5 us a read with one job and 58 us with eight, while
+`cetrafs_get_block()` itself went from 1.4 to 2.1 us. It also hits a
+single qemu disk: a legacy direct read cannot be submitted without
+blocking, so io_uring hands it to worker threads (7-9 seen), and they
+took turns -- 4k random reads 14% below libaio from one job.
+
+Now `cetrafs_file_read_iter()` takes the lock SHARED, as ext4 and XFS
+do and as the aligned overwrite already did
+(`cetrafs_dio_overwrite_write()`), and calls the helper without
+`DIO_LOCKING`. Everything that frees or remaps a block still takes it
+exclusively and drains direct I/O first; procfs `dio_shared_reads`
+counts the reads that took it shared.
+
+**Measured** on an FC array, 8 GiB file, 20 s per case, 3 rounds
+alternating the two builds, means (ranges in brackets):
+
+| | exclusive (before) | shared (after) |
+|---|---|---|
+| libaio 4k QD32, 8 jobs | 163,433 IOPS [153k-177k], 1,571 us, sys 83% | 217,690 [210k-224k], 1,176 us, sys 76% |
+| io_uring 4k QD32 | 72,734 [70.7k-74.4k] | 76,965 [75.5k-79.2k] |
+| io_uring 4k QD1 | 2,035 [2,005-2,080] | 2,188 [2,087-2,302] |
+
+Within the rounds' spread: io_uring 64k QD32 (~4 GB/s), io_uring 8k
+70/30 QD32, libaio 4k QD32 from one job (62k-103k on the old build
+alone). Writes are untouched. Regression suite:
+`tests/kernel/dio_read_shared.sh` -- punch, truncate and defrag raced
+into a read held between its mapping and its I/O, the defrag with the
+lock removed as the control (punch and truncate also drain direct I/O,
+so they wait without it), and a 4-reader gain control against the
+exclusive lock.
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

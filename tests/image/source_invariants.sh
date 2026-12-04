@@ -2569,10 +2569,13 @@ printf 'static bool cetrafs_thing_key_matches(const struct ci *ci, const cetrafs
 # guest resumed after an ENOSPC pause would retry the flush, succeed,
 # and never learn the data is gone.
 log "checking every O_DIRECT write completion asks the device whether an EIO was a space refusal (class 58)"
-c58_dio_calls() { # <files...>: "file:line ok|bad" per __blockdev_direct_IO( call
-    # from the call to its closing ");" -- the arguments, however wrapped
-    awk '/__blockdev_direct_IO\(/ && !/^[[:space:]]*\*/ { on = 1; at = FILENAME ":" FNR; ok = 0 }
-         on { if (/cetrafs_dio_end_io/) ok = 1; if (/\);/) { on = 0; print at, (ok ? "ok" : "bad") } }' "$@"
+c58_dio_calls() { # <files...>: "file:line ok|read|bad" per __blockdev_direct_IO( call
+    # from the call to its closing ");" -- the arguments, however wrapped.
+    # A READ needs no completion probe: one guarded by the line just above
+    # being "if (iov_iter_rw(iter) == READ)" is "read".
+    awk '/__blockdev_direct_IO\(/ && !/^[[:space:]]*\*/ { on = 1; at = FILENAME ":" FNR; ok = 0; rd = (prev ~ /^[[:space:]]*if \(iov_iter_rw\(iter\) == READ\)[[:space:]]*$/) }
+         on { if (/cetrafs_dio_end_io/) ok = 1; if (/\);/) { on = 0; print at, (ok ? "ok" : (rd ? "read" : "bad")) } }
+         { prev = $0 }' "$@"
 }
 C58="$(c58_dio_calls "$K"/*.c)"
 [ -n "$C58" ] || fail "class 58: setup -- no __blockdev_direct_IO() call found; the scan is not seeing the tree"
@@ -2593,6 +2596,10 @@ C58S="$(ct_tmp c58).c"
 printf 'static ssize_t x(struct kiocb *iocb)\n{\n    return __blockdev_direct_IO(iocb, inode, bdev, iter, get_block,\n                                NULL, 0);\n}\n' >"$C58S"
 grep -q ' bad$' <<<"$(c58_dio_calls "$C58S")" && pass "class 58: control -- a planted write with no completion is found" ||
     fail "class 58: control -- a planted write with no completion is not found"
+printf 'static ssize_t r(struct kiocb *iocb)\n{\n    if (iov_iter_rw(iter) == READ)\n        return __blockdev_direct_IO(iocb, inode, bdev, iter, get_block, NULL,\n                                    DIO_SKIP_HOLES);\n    return __blockdev_direct_IO(iocb, inode, bdev, iter, get_block,\n                                NULL, 0);\n}\n' >"$C58S"
+[ "$(c58_dio_calls "$C58S" | cut -d' ' -f2 | tr '\n' ' ')" = "read bad " ] &&
+    pass "class 58: control -- a planted guarded read is let through and the write after it still found" ||
+    fail "class 58: control -- the READ guard is misjudged: $(c58_dio_calls "$C58S" | tr '\n' ' ')"
 
 # Class 59: cetrafs_sb_peer_sample() answers "moved since the watch's
 # LAST sample", and the heartbeat tick samples the same watch: a wait
