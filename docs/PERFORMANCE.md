@@ -978,6 +978,42 @@ idle at any size from 64 KiB to 4 MiB, and the array runs them one at a
 time (2,000-3,000 a second however many are queued), with or without
 unmap allowed.
 
+## 29. A sparse unit the cursor group cannot hold goes to another group
+
+`cetrafs_alloc_pick_bg()` keeps its cursor group while it has a single
+free block, to pack groups full (section 2). Near its end that group has
+blocks but no run a unit long, and a sparse unit refused there went in
+as a single block -- partly mapped for good, so every later first write
+into that unit was a single block too, each chopping the cursor group
+further. A diagnostic build counted it on a random 4k fill of an 8 GiB
+sparse file: 3,270 units refused for want of a run in the cursor group
+(always the same group), 16,785 refused afterwards because their unit
+was partly mapped, 20,120 single-block allocations in all, and 33,139
+extents for the file -- half of them in 3,328 partly mapped units.
+
+Now such a unit goes to another owned group
+(`cetrafs_sparse_unit_other_bg()`): where the last one went first, then
+the first group whose CACHED free count holds a unit -- a group without
+one is passed over on its descriptor, its bitmap never searched. The
+cursor is left alone and still takes the single blocks; nothing is
+claimed for a unit.
+
+**Measured** on an FC array, Test 2's sparse job (8 GiB, 4k random
+O_DIRECT, QD32, 30 s after a 5 s ramp), 3 rounds, a fresh volume per run:
+
+| | before | after |
+|---|---|---|
+| IOPS | 3,059-3,200 | 10,692-11,153 |
+| mean / p99 latency | 10.0-10.5 / 24-31 ms | 2.9-3.0 / 15-18 ms |
+| single-block allocations | 19,000-20,284 | 1,240-1,300 |
+| partly mapped units | 3,328-3,330 | 65 |
+| extents | 32,008-33,302 | 17,559-17,619 |
+| descriptor reads | 93.5k | 120.4k |
+
+Unchanged within the rounds' spread: sparse QD1, sparse and preallocated
+writes with fdatasync, sequential 64 KiB and 1 MiB fills (and their
+extent counts). Regression suite: `tests/kernel/sparse_unit_elsewhere.sh`.
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

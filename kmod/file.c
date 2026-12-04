@@ -6988,12 +6988,67 @@ atomic64_t cetrafs_sparse_unit_zero_failed = ATOMIC64_INIT(0);
  * 0 with the unit start and LBA set when [start, start + unit) was
  * allocated as one run; anything else: allocate the block alone.
  */
+/*
+ * The allocator's cursor group (cetrafs_alloc_pick_bg()) is kept for as
+ * long as it has a free block, to pack groups full; near its end it has
+ * blocks but no run a unit long. A unit refused there went in as a single
+ * block, which left its unit partly mapped for good: every later first
+ * write into it was a single block too, each one chopping the cursor
+ * group further. Measured on a random 4k fill of an 8 GiB sparse file:
+ * 3,270 units refused this way became 3,328 partly mapped units and
+ * 20,120 single-block allocations, half the file's 33,139 extents
+ * (docs/PERFORMANCE.md section 29).
+ *
+ * So a unit the cursor group cannot hold is placed in another group this
+ * node owns: where the last one went first, then the first with a unit's
+ * worth of free blocks by its cached count -- a group without them is
+ * passed over on the descriptor alone, its bitmap never searched. The
+ * cursor itself is left alone; its fragments still take the single
+ * blocks that need no unit. Nothing is claimed for a unit: none anywhere
+ * is -ENOSPC, and the block goes alone as before.
+ */
+static u32 cetrafs_sparse_unit_bg; /* advisory: where the last unit found room */
+atomic64_t cetrafs_sparse_unit_elsewhere = ATOMIC64_INIT(0);
+/* TEST ONLY: a unit the cursor group cannot hold goes in as a single
+ * block, as before (tests/kernel/sparse_unit_elsewhere.sh's control). */
+static bool cetrafs_sparse_unit_one_bg;
+cetrafs_test_param(sparse_unit_one_bg, cetrafs_sparse_unit_one_bg, bool, 0644);
+MODULE_PARM_DESC(sparse_unit_one_bg, "TEST ONLY: a sparse unit is tried in the allocator's cursor group only");
+
+static int cetrafs_sparse_unit_other_bg(struct super_block *sb, u32 skip, u32 unit, u64 *ulba)
+{
+    u32 hint = READ_ONCE(cetrafs_sparse_unit_bg), b;
+    int ret;
+
+    if (hint != skip && cetrafs_sb_bg_is_ours(sb, hint) && !cetrafs_alloc_data_run(sb, hint, unit, ulba))
+        goto found;
+    for (b = cetrafs_sb_next_owned_bg(sb, 0); b != U32_MAX; b = cetrafs_sb_next_owned_bg(sb, b + 1)) {
+        u64 total, free;
+
+        if (b == skip || b == hint || cetrafs_bg_data_block_stats(sb, b, &total, &free) || free < unit)
+            continue;
+        ret = cetrafs_alloc_data_run(sb, b, unit, ulba);
+        if (!ret) {
+            WRITE_ONCE(cetrafs_sparse_unit_bg, b);
+            goto found;
+        }
+        if (ret != -ENOSPC && ret != -EAGAIN)
+            return ret;
+        cond_resched();
+    }
+    return -ENOSPC;
+found:
+    atomic64_inc(&cetrafs_sparse_unit_elsewhere);
+    return 0;
+}
+
 static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t *raw, sector_t iblock,
                                      enum cetrafs_gb_mode mode, u32 *out_unit, u64 *ws, u64 *ulba)
 {
     struct super_block *sb = inode->i_sb;
     u32 unit = READ_ONCE(cetrafs_convert_unit_blocks), bg_id;
     u64 lo;
+    int ret;
 
     if (READ_ONCE(cetrafs_sparse_unit_off) || !S_ISREG(inode->i_mode) ||
         (mode != CETRAFS_GB_DIO && mode != CETRAFS_GB_BUF) || unit <= 1 || unit > 256 || !is_power_of_2(unit) ||
@@ -7013,8 +7068,13 @@ static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t 
      * unit into three extents where a block alone made one (F-18). */
     if (!bdev_write_zeroes_sectors(sb->s_bdev) && !READ_ONCE(cetrafs_sparse_unit_zeroes_check_off))
         return -EAGAIN;
-    if (cetrafs_alloc_pick_bg(sb, &bg_id) || cetrafs_alloc_data_run(sb, bg_id, unit, ulba))
-        return -EAGAIN; /* no run that long here: the block alone, through the full path */
+    if (cetrafs_alloc_pick_bg(sb, &bg_id))
+        return -EAGAIN;
+    ret = cetrafs_alloc_data_run(sb, bg_id, unit, ulba);
+    if (ret == -ENOSPC && !READ_ONCE(cetrafs_sparse_unit_one_bg))
+        ret = cetrafs_sparse_unit_other_bg(sb, bg_id, unit, ulba);
+    if (ret)
+        return -EAGAIN; /* no run that long anywhere: the block alone, through the full path */
     *out_unit = unit;
     return 0;
 }
