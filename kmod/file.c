@@ -6726,7 +6726,7 @@ MODULE_PARM_DESC(pending_race_delay_ms, "TEST ONLY: stall get_block after the tr
  * time. Every first write into a preallocated extent split it -- one
  * extent, or two for a middle block, per 4 KiB -- so scattered first
  * writes reached the per-file extent ceiling (A-1) after about a GiB of
- * scatter. Converting the aligned unit around the write (64 KiB by
+ * scatter. Converting the aligned unit around the write (512 KiB by
  * default) leaves the next writes into that unit nothing to convert, and
  * written units merge with their written neighbours.
  *
@@ -6746,7 +6746,7 @@ MODULE_PARM_DESC(pending_race_delay_ms, "TEST ONLY: stall get_block after the tr
  * Both are added under invalidate_lock, held here exclusively. And only
  * within the one preallocated extent the written block is in.
  */
-static unsigned int cetrafs_convert_unit_blocks = 16;
+static unsigned int cetrafs_convert_unit_blocks = 128;
 cetrafs_test_param(convert_unit_blocks, cetrafs_convert_unit_blocks, uint, 0644);
 MODULE_PARM_DESC(convert_unit_blocks,
                  "blocks marked written together on a first write into preallocated space, and allocated together on one into a sparse hole (power of two, 1-256; 1 = off)");
@@ -6957,7 +6957,7 @@ atomic64_t cetrafs_sparse_units = ATOMIC64_INIT(0);
 atomic64_t cetrafs_sparse_unit_zero_failed = ATOMIC64_INIT(0);
 /*
  * A first write into a SPARSE file's hole allocates the aligned unit
- * around it (convert_unit_blocks, 64 KiB by default) as one extent, its
+ * around it (convert_unit_blocks, 512 KiB by default) as one extent, its
  * block in place inside it. Per block, scattered first writes -- a
  * database, a guest filesystem on a thin image -- made one extent each
  * (A-1, G-1).

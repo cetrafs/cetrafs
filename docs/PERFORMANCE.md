@@ -957,6 +957,26 @@ size (`convert_unit_blocks`), same build and array, two rounds:
 
 A bigger unit costs thin-provisioned space: a scattered 4 KiB first
 write takes the whole unit (OCFS2's 1 MiB clusters make the same trade).
+The default is 512 KiB (`convert_unit_blocks` 128) since this
+measurement: most of the 1 MiB gain at half the space per scattered
+first write. At 64 KiB a thin image filled by scattered writes reached
+the per-file extent ceiling after ~16 GiB of them; at 512 KiB, ~125 GiB.
+
+**Tried and dropped: zeroing outside the inode lock.** The run was
+allocated (on the reservation list) and zeroed before the write took
+its lock, and get_block took it. Measured, 3 rounds against the above
+at 512 KiB: 1,618-1,625 IOPS against 2,193-3,388 -- slower. Half the
+runs were zeroed for nothing (the hint could not see a unit already
+partly mapped), and even with that fixed it could not win where it
+matters: fio, and qemu's `io_uring` and `native` engines, submit every
+write of a disk from ONE thread, so the zeroing sits on that thread's
+submission path wherever the lock is. Only zeroing off the submission
+path entirely (an async chain, which needs iomap, or a background pool
+of zeroed runs) would help, and neither is worth its complexity here.
+A raw-device probe of the same array: a WRITE ZEROES costs 200-350 us
+idle at any size from 64 KiB to 4 MiB, and the array runs them one at a
+time (2,000-3,000 a second however many are queued), with or without
+unmap allowed.
 
 ## Measured baseline
 
