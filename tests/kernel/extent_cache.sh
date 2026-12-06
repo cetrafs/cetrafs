@@ -32,6 +32,9 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# The ring and the walk under test are the sole path: the read path's whole
+# map (tests/kernel/ext_xmap.sh) would otherwise answer first.
+ct_param_set xmap_max_runs 0
 
 IMG="$(ct_image 560 extcache)"
 DEV="$(ct_loop "$IMG")"

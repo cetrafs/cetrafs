@@ -37,17 +37,28 @@
 # DISCRIMINATION: with ext_cache_ignore_gen=1 (the store as it was), step
 # 6 reads the old block through the extent stored after the drop -- its
 # key is the record the cache now holds, so nothing else refuses it.
+#
+# Run twice: against the 16-slot ring (the read path's whole map off,
+# xmap_max_runs=0, so the ring is the sole path) and against that map
+# (its build paused by xmap_build_stall_ms, refused as xmap_refused) --
+# the same drop, the same generation, the same fault.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
 require_file_lock_mode "its cold marks come from a lookup refresh of a file held open here, which nofilelock trusts without refreshing (cetrafs_lock_identity_cache_trusted()); nofilelock marks the same tree cold from a peer's file_seq (cetrafs_inode_note_stamp() -> cetrafs_tree_mark_cold_ci()), the mark and settle this suite proves in the default mode"
-for p in ext_fill_stall_ms ext_cache_ignore_gen apply_trylock_fail_once read_trust_ignore_stamp; do
+for p in ext_fill_stall_ms ext_cache_ignore_gen apply_trylock_fail_once read_trust_ignore_stamp xmap_max_runs \
+    xmap_build_stall_ms; do
     [ -w "/sys/module/cetrafs/parameters/$p" ] || { skip "$p is missing"; ct_exit; }
 done
 LEAF_POKE="$(ct_helper leaf_poke)"
 IPOKE="$(ct_helper inode_block_poke)"
 EXTENT_POKE="$(ct_helper pending_poke)"
+
+# The cache under test: ring or map (set by the loop at the bottom).
+MODE=ring
+stall_knob() { [ "$MODE" = ring ] && echo ext_fill_stall_ms || echo xmap_build_stall_ms; }
+refused_ctr() { [ "$MODE" = ring ] && echo ext_cache_stale_refused || echo xmap_refused; }
 
 # run <ignore_gen>: one round on a fresh volume; sets R0/R1 (the two
 # reads of block 0) and N (stores refused). Not in a subshell: the
@@ -102,7 +113,7 @@ PY
     waitread() { for _ in $(seq 1 200); do grep -q "^read$1 " "$OUT" && return; sleep 0.05; done; }
     got() { sed -n "s/^read$1 //p" "$OUT"; }
     abort() {
-        ct_param_set ext_fill_stall_ms 0
+        ct_param_set "$(stall_knob)" 0
         ct_param_set read_trust_ignore_stamp 0
         ct_param_set apply_trylock_fail_once 0
         go 1 0
@@ -129,17 +140,17 @@ PY
     D0="$(info file_cache_drops)"
 
     # 4. the walk: new record, old leaf, held before its store
-    A="$(info ext_cache_stale_refused)"
+    A="$(info "$(refused_ctr)")"
     ct_param_set ext_cache_ignore_gen "$1"
     ct_param_set read_trust_ignore_stamp 1
-    ct_param_set ext_fill_stall_ms 6000
+    ct_param_set "$(stall_knob)" 6000
     MARK="$(dmesg_mark)"
     go 1 0
     for _ in $(seq 1 50); do
-        dmesg_since "$MARK" | grep -q "ino=$INO: TEST pause of [0-9]*ms before an extent-cache store" && break
+        dmesg_since "$MARK" | grep -qE "ino=$INO: TEST pause of [0-9]*ms before an extent-(cache|map) store" && break
         sleep 0.1
     done
-    ct_param_set ext_fill_stall_ms 0 # the pause in progress keeps its length
+    ct_param_set "$(stall_knob)" 0 # the pause in progress keeps its length
     ct_param_set read_trust_ignore_stamp 0
     dmesg_since "$MARK" | grep -q "ino=$INO: TEST pause" || abort "setup: the walk of block 0 never paused before its store"
 
@@ -162,7 +173,7 @@ PY2
     wait "$READER" 2>/dev/null || true
     rm -f "$STEP".[0-9]
     ct_param_set ext_cache_ignore_gen 0
-    B="$(info ext_cache_stale_refused)"
+    B="$(info "$(refused_ctr)")"
     R0="$(got 1)"
     R1="$(got 2)"
     N=$((B - A))
@@ -170,19 +181,33 @@ PY2
     ct_umount "$MNT"
 }
 
-run 0
-pass "setup: the cache was dropped while a walk was paused before its store"
-[ "$R0" = VICTIM0000 ] && pass "setup: the paused walk mapped through the old leaf ($R0)" ||
-    { fail "setup: the paused walk returned '$R0', expected VICTIM0000 -- it did not read the old leaf"; ct_exit; }
-[ "$N" -ge 1 ] && pass "the store after the drop was refused ($N)" ||
-    fail "no store was refused across the drop"
-[ "$R1" = DONORDONOR ] && pass "the next read followed the device's map" ||
-    fail "the next read returned '$R1' through an extent stored after the drop"
+for MODE in ring map; do
+    [ "$MODE" = ring ] && ct_param_set xmap_max_runs 0 || ct_param_set xmap_max_runs 65536
+    log "=== $MODE"
+    run 0
+    pass "$MODE setup: the cache was dropped while a walk was paused before its store"
+    # The ring: the paused walk answers its own read from the old leaf it
+    # already read. The map: the paused BUILD is refused and its read goes
+    # on to a walk, which reads the leaf the drop refreshed -- so the old
+    # leaf shows only in the control below, where the map is published.
+    if [ "$MODE" = ring ]; then
+        [ "$R0" = VICTIM0000 ] && pass "$MODE setup: the paused walk mapped through the old leaf ($R0)" ||
+            { fail "$MODE setup: the paused walk returned '$R0', expected VICTIM0000 -- it did not read the old leaf"; ct_exit; }
+    else
+        [ "$R0" = DONORDONOR ] && pass "$MODE: the read whose build was refused followed the device's map" ||
+            fail "$MODE: the read whose build was refused returned '$R0'"
+    fi
+    [ "$N" -ge 1 ] && pass "$MODE: the store after the drop was refused ($N)" ||
+        fail "$MODE: no store was refused across the drop"
+    [ "$R1" = DONORDONOR ] && pass "$MODE: the next read followed the device's map" ||
+        fail "$MODE: the next read returned '$R1' through an extent stored after the drop"
 
-# Control: the same round with the generation ignored must go stale, or
-# this suite proves nothing about it.
-run 1
-[ "$R0" = VICTIM0000 ] || { fail "control setup: the paused walk returned '$R0'"; ct_exit; }
-[ "$R1" = VICTIM0000 ] && pass "control: with the generation ignored, the read goes stale ($R1)" ||
-    fail "control: with the generation ignored the read returned '$R1' -- this suite does not discriminate"
+    # Control: the same round with the generation ignored must go stale, or
+    # this suite proves nothing about it.
+    run 1
+    [ "$R0" = VICTIM0000 ] || { fail "$MODE control setup: the paused walk returned '$R0' -- it did not read the old leaf"; ct_exit; }
+    [ "$R1" = VICTIM0000 ] && pass "$MODE control: with the generation ignored, the read goes stale ($R1)" ||
+        fail "$MODE control: with the generation ignored the read returned '$R1' -- this suite does not discriminate"
+done
+ct_param_set xmap_max_runs 65536
 ct_exit

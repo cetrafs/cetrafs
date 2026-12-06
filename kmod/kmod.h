@@ -1502,6 +1502,16 @@ extern atomic64_t cetrafs_smap_builds;
 struct cetrafs_smap *cetrafs_inode_smap_get(struct inode *inode, u64 key);
 void cetrafs_inode_smap_store(struct inode *inode, struct cetrafs_smap *m);
 void cetrafs_inode_smap_drop(struct inode *inode);
+/* lock.c: the read path's whole sorted extent map (cetrafs_inode_info.xmap). */
+bool cetrafs_inode_xmap_current(struct inode *inode, const cetrafs_inode_t *raw);
+bool cetrafs_inode_xmap_build_begin(struct inode *inode);
+void cetrafs_inode_xmap_build_end(struct inode *inode, unsigned long pause);
+void cetrafs_inode_xmap_store(struct inode *inode, const cetrafs_inode_t *raw, struct cetrafs_smap *m, u32 gen);
+void cetrafs_inode_xmap_drop(struct inode *inode);
+extern atomic64_t cetrafs_xmap_hits;
+extern atomic64_t cetrafs_xmap_builds;
+extern atomic64_t cetrafs_xmap_refused;
+extern atomic64_t cetrafs_xmap_build_fails; /* file.c */
 int cetrafs_setattr(struct mnt_idmap *idmap, struct dentry *dentry, struct iattr *attr);
 extern const struct inode_operations cetrafs_symlink_iops;
 extern const struct file_operations cetrafs_file_ops;

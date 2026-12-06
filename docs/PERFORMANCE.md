@@ -1050,6 +1050,50 @@ lock removed as the control (punch and truncate also drain direct I/O,
 so they wait without it), and a 4-reader gain control against the
 exclusive lock.
 
+## 31. A reader looks blocks up in the whole sorted extent map
+
+Leaf arrays are append-only, so they hold extents in the order the file
+was written, not in file order. A VM image written in random order --
+any thin image a guest fills -- ends up with every leaf covering nearly
+the whole file: a lookup's index ranges exclude almost nothing, and one
+block means scanning most of the leaves, each under its buffer lock. The
+16-slot extent cache cannot help: random reads over ~30k extents miss it
+almost always. On a 33k-extent image a direct read spent 3.7 ms in
+`cetrafs_get_block()`, and 47-53 ms with four readers queued on the same
+leaf locks.
+
+Now a reader of a spilled tree that has no current map builds one: every
+extent, sorted (`cetrafs_xmap_build()`, at most `xmap_max_runs`, 65,536 by
+default, 32 bytes each), and looks blocks up by binary search
+(`cetrafs_inode_ext_cache_lookup_hole()`). It answers under the 16-slot
+cache's rules: the same key (`file_seq`, depth, root entries, blocks),
+the same drop generation, the same trust gate, holes to readers only, and
+a preallocated run never. A build is not published if a tree move
+overlapped its walk or a drop came since. One reader builds at a time,
+and not again within 50 ms, so a write burst does not flatten the tree
+on every read. The map is freed at close and evict; procfs counts
+`xmap_hits`, `xmap_builds`, `xmap_refused`, `xmap_build_fails`.
+
+**Measured** on an FC array, 16 GiB file of 33k extents written in random
+order, 8k random reads over a 2 GiB slice in the array's cache, io_uring
+QD32, 16 s per case, 3 rounds alternating builds:
+
+| | before | after |
+|---|---|---|
+| 1 job: IOPS | 7,226-7,699 | 60,467-75,821 |
+| 1 job: time in `read_iter` per read | 3.7-4.0 ms | 6.5-6.8 us |
+| 4 jobs: IOPS | 2,408-2,675 | 174,626-209,365 |
+| 4 jobs: time in `read_iter` per read | 47-53 ms | 7-24 us |
+| `get_block` per call | 3.7-53 ms | 1.0-1.8 us |
+
+PostgreSQL 19 in a VM (pgbench scale 1000, 32 read-only clients, image
+of 16k extents laid down mostly in order): 62,499 -> 68,876 TPS, p99
+2.21 -> 1.82 ms. Regression suites: `tests/kernel/ext_xmap.sh` (used;
+never stale after a punch, shrink and regrow, with a stale-map control;
+a build across a tree move refused, with the move check off as the
+control) and `tests/kernel/ext_cache_fill_fenced.sh`, which runs its
+drop-during-fill race against the map as well as the ring.
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

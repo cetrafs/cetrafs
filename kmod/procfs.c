@@ -522,6 +522,10 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
      * both look like SAN noise until the file is big enough. */
     seq_printf(m, "ext_cache_hits: %llu\n", atomic64_read(&cetrafs_ext_cache_hits));
     seq_printf(m, "ext_cache_misses: %llu\n", atomic64_read(&cetrafs_ext_cache_misses));
+    seq_printf(m, "xmap_hits: %llu\n", atomic64_read(&cetrafs_xmap_hits));
+    seq_printf(m, "xmap_builds: %llu\n", atomic64_read(&cetrafs_xmap_builds));
+    seq_printf(m, "xmap_refused: %llu\n", atomic64_read(&cetrafs_xmap_refused));
+    seq_printf(m, "xmap_build_fails: %llu\n", atomic64_read(&cetrafs_xmap_build_fails));
     seq_printf(m, "file_cache_reconciles: %llu\n", atomic64_read(&cetrafs_file_cache_reconciles));
     seq_printf(m, "file_cache_cold_parked: %u\n", cetrafs_sb_cold_parked_count(sb));
     seq_printf(m, "lock_suspends: %llu\n", atomic64_read(&cetrafs_lock_suspends));

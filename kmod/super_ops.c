@@ -573,6 +573,7 @@ static void cetrafs_evict_inode(struct inode *inode)
     /* The sorted extent map, if fiemap or a seek left one: vmalloc
      * memory, and ->free_inode runs in softirq. */
     cetrafs_inode_smap_drop(inode);
+    cetrafs_inode_xmap_drop(inode); /* the read path's, likewise */
 
     /* Last stop for a speculative allocation run. ->release() normally
      * returns it, but an inode can reach eviction without one (an

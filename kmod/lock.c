@@ -281,6 +281,25 @@ struct cetrafs_inode_info {
      * a drop never lands after it (class 41). */
     u32 ext_gen;
 
+    /* The WHOLE extent map of a spilled tree, sorted, for the read path
+     * (cetrafs_inode_xmap_store()): a VM image's random reads land
+     * anywhere in ~16k extents, so the ring above missed 87% of them
+     * and each miss walked the tree -- ~13 us of a read's ~16-32 us in
+     * the filesystem, where OCFS2 spends 2-4 us in all. Answers under
+     * exactly the ring's rules: the same key (xmap_key_*), the same
+     * generation (a drop marks it invalid; a build that began before a
+     * drop is refused), the same trust gate, holes to readers only, and
+     * a preallocated run never (it is answered as a miss). Under
+     * resv_lock; freed by the next store, at close and at evict. */
+    struct cetrafs_smap *xmap;
+    bool xmap_valid;
+    u16 xmap_key_depth;
+    u16 xmap_key_entries;
+    u64 xmap_key_blocks;
+    u64 xmap_key_seq;
+    unsigned long xmap_next_build; /* jiffies: no build before this */
+    unsigned long xmap_building;   /* bit 0: a build is running */
+
     /* The sorted extent map fiemap and SEEK_DATA/SEEK_HOLE walk
      * (cetrafs_inode_sorted_runs()), kept between calls: sorting a
      * fragmented image's ~258k extents was ~47 ms per call, and filefrag
@@ -911,6 +930,155 @@ static bool cetrafs_ext_key_matches(const struct cetrafs_inode_info *ci, const c
 }
 
 
+/* ------ the whole sorted map (see cetrafs_inode_info.xmap) ------ */
+
+static bool cetrafs_ext_cache_ignore_gen; /* below, with its knob */
+
+atomic64_t cetrafs_xmap_hits = ATOMIC64_INIT(0);
+atomic64_t cetrafs_xmap_builds = ATOMIC64_INIT(0);
+atomic64_t cetrafs_xmap_refused = ATOMIC64_INIT(0);
+
+/* TEST ONLY: answer from the map whatever its key and however many drops
+ * came since -- both, since either alone still catches the fault (see
+ * extent_cache.sh) -- and never rebuild it: the negative control of
+ * tests/kernel/ext_xmap.sh. */
+static bool cetrafs_xmap_trust_stale;
+cetrafs_test_param(xmap_trust_stale, cetrafs_xmap_trust_stale, bool, 0644);
+MODULE_PARM_DESC(xmap_trust_stale, "TEST ONLY: the read path's extent map answers after the tree changed");
+
+static bool cetrafs_xmap_key_matches(const struct cetrafs_inode_info *ci, const cetrafs_inode_t *raw)
+{
+    return ci->xmap_key_seq == cetrafs_le64(raw->file_seq) && ci->xmap_key_depth == cetrafs_le16(raw->eh.eh_depth) &&
+           ci->xmap_key_entries == cetrafs_le16(raw->eh.eh_entries) &&
+           (ci->xmap_key_blocks == cetrafs_le64(raw->blocks) || READ_ONCE(cetrafs_ext_key_no_blocks));
+}
+
+/* Is the map valid for 'raw'? Then is a build pointless. */
+bool cetrafs_inode_xmap_current(struct inode *inode, const cetrafs_inode_t *raw)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+    bool cur;
+
+    spin_lock(&ci->resv_lock);
+    cur = ci->xmap && (READ_ONCE(cetrafs_xmap_trust_stale) || (ci->xmap_valid && cetrafs_xmap_key_matches(ci, raw)));
+    spin_unlock(&ci->resv_lock);
+    return cur;
+}
+
+/* One builder at a time, and none sooner than the last one allowed:
+ * a tree that changes every few milliseconds (a write burst) would
+ * otherwise be flattened on every read. false: walk as before. */
+bool cetrafs_inode_xmap_build_begin(struct inode *inode)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+
+    if (time_before(jiffies, READ_ONCE(ci->xmap_next_build)))
+        return false;
+    return !test_and_set_bit(0, &ci->xmap_building);
+}
+
+void cetrafs_inode_xmap_build_end(struct inode *inode, unsigned long pause)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+
+    WRITE_ONCE(ci->xmap_next_build, jiffies + pause);
+    clear_bit(0, &ci->xmap_building);
+}
+
+/* Publish a map built from 'raw' by a walk that sampled generation
+ * 'gen' before reading the tree; refused (and freed) if a drop came
+ * since. The map it replaces is freed either way. */
+void cetrafs_inode_xmap_store(struct inode *inode, const cetrafs_inode_t *raw, struct cetrafs_smap *m, u32 gen)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+    struct cetrafs_smap *old;
+
+    spin_lock(&ci->resv_lock);
+    if (ci->ext_gen != gen && !cetrafs_ext_cache_ignore_gen) {
+        spin_unlock(&ci->resv_lock);
+        atomic64_inc(&cetrafs_xmap_refused);
+        cetrafs_smap_put(m);
+        return;
+    }
+    old = ci->xmap;
+    ci->xmap = m;
+    ci->xmap_valid = true;
+    ci->xmap_key_seq = cetrafs_le64(raw->file_seq);
+    ci->xmap_key_depth = cetrafs_le16(raw->eh.eh_depth);
+    ci->xmap_key_entries = cetrafs_le16(raw->eh.eh_entries);
+    ci->xmap_key_blocks = cetrafs_le64(raw->blocks);
+    spin_unlock(&ci->resv_lock);
+    atomic64_inc(&cetrafs_xmap_builds);
+    if (old)
+        cetrafs_smap_put(old);
+}
+
+/* At close and evict, with the sorted map of fiemap/SEEK. */
+void cetrafs_inode_xmap_drop(struct inode *inode)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+    struct cetrafs_smap *old;
+
+    spin_lock(&ci->resv_lock);
+    old = ci->xmap;
+    ci->xmap = NULL;
+    ci->xmap_valid = false;
+    spin_unlock(&ci->resv_lock);
+    if (old)
+        cetrafs_smap_put(old);
+}
+
+/*
+ * Under resv_lock. false: the map does not decide (invalid, another
+ * key, damaged, a preallocated run, or a hole asked by a writer) and the
+ * caller goes on as before. true: *hit says found (out_* set) or, for a
+ * reader that asked, a hole up to *out_hole_end.
+ *
+ * A complete map makes "no run covers iblock" a fact, not a guess: the
+ * build refused any walk a tree move overlapped (it could have missed an
+ * extent moving between leaves) and any map whose runs overlap.
+ */
+static bool cetrafs_xmap_lookup_locked(struct cetrafs_inode_info *ci, const cetrafs_inode_t *raw, u64 iblock,
+                                       u64 *out_lba, u32 *out_run, bool *out_uninit, u64 *out_hole_end, bool *hit)
+{
+    const struct cetrafs_smap *m = ci->xmap;
+    u32 lo = 0, hi;
+
+    *hit = false;
+    if (!m || m->overlap ||
+        !(READ_ONCE(cetrafs_xmap_trust_stale) || (ci->xmap_valid && cetrafs_xmap_key_matches(ci, raw))))
+        return false;
+    /* the last run starting at or before iblock */
+    hi = m->n;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+
+        if (m->runs[mid].start <= iblock)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo && iblock - m->runs[lo - 1].start < m->runs[lo - 1].len) {
+        const struct cetrafs_ext_run *r = &m->runs[lo - 1];
+
+        if (r->uninit)
+            return false; /* never answered: see cetrafs_tree_remember() */
+        *out_lba = r->phys + (iblock - r->start);
+        if (out_run)
+            *out_run = (u32) min_t(u64, r->len - (iblock - r->start), U32_MAX);
+        if (out_uninit)
+            *out_uninit = false;
+        *hit = true;
+        return true;
+    }
+    if (!out_hole_end || READ_ONCE(cetrafs_hole_cache_off))
+        return false; /* a writer finds out for itself */
+    *out_hole_end = lo < m->n ? m->runs[lo].start : CETRAFS_MAX_FILE_BLOCKS;
+    atomic64_inc(&cetrafs_hole_cache_hits);
+    *hit = true;
+    return true;
+}
+
 /*
  * The same, and with 'out_hole_end' a READER may also be answered "a
  * hole, up to here": true with *out_hole_end > iblock and nothing else
@@ -933,6 +1101,11 @@ bool cetrafs_inode_ext_cache_lookup_hole(struct inode *inode,
         return false;
 
     spin_lock(&ci->resv_lock);
+    if (cetrafs_xmap_lookup_locked(ci, raw, iblock, out_lba, out_run, out_uninit, out_hole_end, &hit)) {
+        spin_unlock(&ci->resv_lock);
+        atomic64_inc(hit ? &cetrafs_xmap_hits : &cetrafs_ext_cache_misses);
+        return hit;
+    }
     if (ci->ext_valid && (cetrafs_ext_cache_trust_stale || cetrafs_ext_key_matches(ci, raw))) {
         u8 i;
 
@@ -1135,6 +1308,7 @@ void cetrafs_inode_ext_cache_drop(struct inode *inode)
     spin_lock(&ci->resv_lock);
     ci->ext_valid = false;
     ci->ext_n = 0;
+    ci->xmap_valid = false; /* freed by the next store, close or evict: a drop may not sleep */
     ci->ext_gen++;
     spin_unlock(&ci->resv_lock);
 }
@@ -1732,6 +1906,7 @@ static void cetrafs_inode_identity_init_ci(struct cetrafs_inode_info *ci)
     ci->ext_valid = false;
     ci->ext_n = 0;
     ci->ext_next = 0;
+    ci->xmap_valid = false;
     /* Nor may a namespace operation's staged record: the next release
      * would publish the previous file's image onto this one. The ctor
      * runs this too, so a never-used object starts clean -- slab memory
@@ -1756,6 +1931,10 @@ static void cetrafs_inode_init_once(void *foo)
      * writer in flight). */
     atomic_set(&ci->shared_dio_writers, 0);
     ci->smap = NULL; /* evict drops it, so a recycled object has none */
+    ci->xmap = NULL; /* likewise */
+    ci->xmap_valid = false;
+    ci->xmap_building = 0;
+    ci->xmap_next_build = jiffies;
     mutex_init(&ci->lock_mutex);
     mutex_init(&ci->verdict_fill_lock);
     spin_lock_init(&ci->resv_lock);

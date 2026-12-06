@@ -2565,6 +2565,90 @@ static int cetrafs_inode_sorted_runs(struct inode *inode, const cetrafs_inode_t 
 }
 
 /*
+ * The read path's whole map (cetrafs_inode_info.xmap): every extent of a
+ * spilled tree, sorted, so a VM image's random reads are a binary search
+ * instead of a tree walk each. Built by a reader that missed, from the
+ * record 'raw' it read after sampling 'move_seq' and 'gen'; published
+ * only if no tree move overlapped the walk (a move can hide an extent
+ * from a walk, and a complete map answers "hole") and no drop came
+ * since (cetrafs_inode_xmap_store()). Overlapping runs (damage) or a
+ * zero-length one are never published: those files keep the walk.
+ * Regression: tests/kernel/ext_xmap.sh.
+ */
+static unsigned int cetrafs_xmap_max_runs = 65536;
+cetrafs_test_param(xmap_max_runs, cetrafs_xmap_max_runs, uint, 0644);
+MODULE_PARM_DESC(xmap_max_runs, "extents a file's read-path map may hold, 32 bytes each (0 = no map)");
+atomic64_t cetrafs_xmap_build_fails = ATOMIC64_INIT(0);
+/* TEST ONLY: a build pauses between its walk and its publish, so a suite
+ * can land a drop or a tree move there (tests/kernel/ext_xmap.sh). */
+static unsigned int cetrafs_xmap_build_stall_ms;
+cetrafs_test_param(xmap_build_stall_ms, cetrafs_xmap_build_stall_ms, uint, 0644);
+MODULE_PARM_DESC(xmap_build_stall_ms, "TEST ONLY: pause a read-path map build between its walk and its publish");
+
+static noinline void cetrafs_xmap_build(struct inode *inode, const cetrafs_inode_t *raw, unsigned int move_seq,
+                                        u32 gen)
+{
+    u32 max = READ_ONCE(cetrafs_xmap_max_runs), i, n = 0;
+    unsigned long pause = HZ / 20;
+    struct cetrafs_inode_extents ex;
+    struct cetrafs_smap *m;
+    int ret;
+
+    if (!max)
+        goto out;
+    ret = cetrafs_inode_extents_get_for(inode, raw, &ex, true, max); /* reports the map only */
+    if (ret) {
+        if (ret == -E2BIG)
+            pause = 30 * HZ; /* past the cap: not worth flattening again soon */
+        goto fail;
+    }
+    m = kvmalloc(struct_size(m, runs, max_t(u32, ex.entries, 1)), GFP_NOFS);
+    if (!m) {
+        cetrafs_inode_extents_put(&ex);
+        goto fail;
+    }
+    for (i = 0; i < ex.entries; i++) {
+        u64 l = cetrafs_ee_len(&ex.arr[i]);
+
+        if (!l)
+            break; /* damage: the walk keeps reporting it */
+        m->runs[n].start = cetrafs_ee_lblk(&ex.arr[i]);
+        m->runs[n].len = l;
+        m->runs[n].phys = cetrafs_ee_pblk(&ex.arr[i]);
+        m->runs[n].uninit = cetrafs_ee_uninit(&ex.arr[i]);
+        n++;
+    }
+    cetrafs_inode_extents_put(&ex);
+    refcount_set(&m->ref, 1);
+    if (i < ex.entries) {
+        cetrafs_smap_put(m);
+        goto fail;
+    }
+    sort(m->runs, n, sizeof(m->runs[0]), cetrafs_ext_run_cmp, NULL);
+    if (unlikely(READ_ONCE(cetrafs_xmap_build_stall_ms))) { /* TEST ONLY: see the knob */
+        unsigned int ms = READ_ONCE(cetrafs_xmap_build_stall_ms);
+
+        pr_info("ino=%llu: TEST pause of %ums before an extent-map store\n", (unsigned long long) inode->i_ino, ms);
+        msleep(ms);
+    }
+    if (cetrafs_runs_overlap(m->runs, n) || cetrafs_tree_move_overlapped(inode, move_seq)) {
+        cetrafs_smap_put(m);
+        goto fail;
+    }
+    m->n = n;
+    m->from = 0;
+    m->bound = U64_MAX;
+    m->overlap = false;
+    m->key = 0;
+    cetrafs_inode_xmap_store(inode, raw, m, gen);
+    goto out;
+fail:
+    atomic64_inc(&cetrafs_xmap_build_fails);
+out:
+    cetrafs_inode_xmap_build_end(inode, pause);
+}
+
+/*
  * PREALLOCATED extents (fallocate, `qemu-img create -o
  * preallocation=falloc`) read as zeros until written, so they are holes
  * to SEEK_DATA/SEEK_HOLE -- as on ext4 and XFS -- or a preallocated VM
@@ -7321,6 +7405,13 @@ relookup:
         cetrafs_le16(raw.eh.eh_entries) > ARRAY_SIZE(raw.et.leaf))
         return -EIO;
 
+    /* A reader of a spilled tree with no current map builds one first,
+     * when nobody else is (cetrafs_xmap_build()); its blocks are read
+     * under the same trust the lookup below would use. */
+    if (reader && S_ISREG(inode->i_mode) && cetrafs_le16(raw.eh.eh_depth) && cetrafs_tree_cache_trusted(inode, true) &&
+        !cetrafs_inode_xmap_current(inode, &raw) && cetrafs_inode_xmap_build_begin(inode))
+        cetrafs_xmap_build(inode, &raw, move_seq, egen);
+
     /* A read may be answered from a remembered hole; a mapping that may
      * allocate never is (cetrafs_inode_ext_cache_lookup_hole()). */
     ret = cetrafs_tree_lookup_hole(inode, &raw, iblock, &lba, &run, &uninit, &found, tree_reader, &hole_end, !create);
@@ -10931,6 +11022,7 @@ static int cetrafs_release(struct inode *inode, struct file *file)
     /* A fragmented file's sorted map is megabytes: kept only while the
      * file is open (cetrafs_inode_sorted_runs()). */
     cetrafs_inode_smap_drop(inode);
+    cetrafs_inode_xmap_drop(inode); /* the read path's, likewise */
     return cetrafs_lock_release(inode, file);
 }
 

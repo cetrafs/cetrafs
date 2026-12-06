@@ -1090,7 +1090,7 @@ spin_lines() { # <files...>: file:line:code for every line run with a spinlock h
     }' "$@"
 }
 SPIN_SLEEPERS_RE='\b(msleep|usleep_range|ssleep|mutex_lock[a-z_]*|down|down_[a-z_]+|wait_event[a-z_]*|wait_for_[a-z_]+|schedule(_timeout[a-z_]*|_hrtimeout[a-z_]*)?|cond_resched|lock_buffer|wait_on_buffer|[a-z_]*bread[a-z_]*|submit_bh|sync_dirty_buffer|iput|brelse|vmalloc|kvmalloc|copy_(to|from)_user|cancel_[a-z_]*_sync|flush_[a-z_]+|synchronize_[a-z_]+)\('
-SPIN_OK='cetrafs_test_take cetrafs_resv_chunks cetrafs_resv_left_locked cetrafs_atime_disk cetrafs_bgc_drained cetrafs_ctime_disk cetrafs_mtime_disk cetrafs_peer_window_floor_secs cetrafs_run_left cetrafs_sb_own_renewal_overdue cetrafs_defq_put_locked cetrafs_defq_take_locked cetrafs_deferred_on_list cetrafs_deferred_eager cetrafs_ext_key_matches cetrafs_inode_deferred cetrafs_inode_fd_copy cetrafs_inode_get_generation cetrafs_inode_wb_failed cetrafs_le16 cetrafs_le32 cetrafs_le64 cetrafs_nswait_is_current cetrafs_pending_any cetrafs_resv_publish cetrafs_resv_unpublish cetrafs_row_mark_of cetrafs_row_mark_same cetrafs_sb_bg_discard_pending_ignored cetrafs_sb_layout_of cetrafs_sb_stale_secs'
+SPIN_OK='cetrafs_test_take cetrafs_resv_chunks cetrafs_resv_left_locked cetrafs_atime_disk cetrafs_bgc_drained cetrafs_ctime_disk cetrafs_mtime_disk cetrafs_peer_window_floor_secs cetrafs_run_left cetrafs_sb_own_renewal_overdue cetrafs_defq_put_locked cetrafs_defq_take_locked cetrafs_deferred_on_list cetrafs_deferred_eager cetrafs_ext_key_matches cetrafs_xmap_key_matches cetrafs_xmap_lookup_locked cetrafs_inode_deferred cetrafs_inode_fd_copy cetrafs_inode_get_generation cetrafs_inode_wb_failed cetrafs_le16 cetrafs_le32 cetrafs_le64 cetrafs_nswait_is_current cetrafs_pending_any cetrafs_resv_publish cetrafs_resv_unpublish cetrafs_row_mark_of cetrafs_row_mark_same cetrafs_sb_bg_discard_pending_ignored cetrafs_sb_layout_of cetrafs_sb_stale_secs'
 SL="$(spin_lines "$K"/*.c)"
 [ "$(wc -l <<<"$SL")" -gt 100 ] || fail "class 19 spinlock: setup -- only $(wc -l <<<"$SL") lines found under a spinlock (the scan no longer matches)"
 SPIN_BAD="$(grep -E "$SPIN_SLEEPERS_RE" <<<"$SL" | grep -vE 'GFP_ATOMIC|GFP_NOWAIT' | head -5 || true)"
@@ -2048,7 +2048,8 @@ file.c:cetrafs_sb_get_node_id:early refusal of a punch; an error falls to the ch
 file.c:cetrafs_lock_foreign_user_settled:early refusal of a punch; an error falls to the check under the locks, which decides
 inode.c:cetrafs_node_get_entry:acts (judges the create gone) only on success; an error keeps the record
 ioutil.c:cetrafs_journal_node_is_dirty:true branch excuses a tear; an error counts it as damage, the strict answer
-node.c:cetrafs_node_entry_blank:returns bool, not an error'
+node.c:cetrafs_node_entry_blank:returns bool, not an error
+file.c:cetrafs_inode_xmap_current:returns bool, not an error; false only starts a build, which publishes nothing the generation and move checks refuse'
 failopen_sites() {
     for f in "$@"; do
         grep -nE '(cetrafs_[a-z0-9_]+\([^;]*&[^;]*\)[[:space:]]*==[[:space:]]*0[[:space:]]*&&)|(![[:space:]]*cetrafs_[a-z0-9_]+\([^;]*&[^;]*\)[[:space:]]*&&)' "$f" |
@@ -2494,6 +2495,8 @@ printf 'void cetrafs_thing_cache_drop(struct inode *inode)\n{\n    ci->valid = f
 log "checking every cache lookup is keyed on an identity, not a summary (class 51)"
 C51_REG='cetrafs_inode_ext_cache_lookup_hole calls:cetrafs_ext_key_matches
 cetrafs_ext_key_matches key:file_seq
+cetrafs_xmap_key_matches key:file_seq
+cetrafs_inode_xmap_current calls:cetrafs_xmap_key_matches
 cetrafs_inode_file_seq_current key:file_seq_cached
 cetrafs_dir_needs_fresh key:dirent_seq
 cetrafs_verdict_current key:verdict_gen
