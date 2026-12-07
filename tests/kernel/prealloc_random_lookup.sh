@@ -43,6 +43,9 @@ require_cetrafs_mount "$MNT"
 # unit would coalesce the scattered writes that fill it.
 ct_param_set convert_unit_blocks 1
 ct_param_set leaf_split_off 0
+# It counts tree-block reads per lookup: the extent map would answer the
+# lookups without one, and the split and append layouts would both read 0.
+ct_param_set xmap_max_runs 0
 c() { sed -n "s/^$1: //p" "/proc/fs/cetrafs/$PD/info"; }
 
 NBLK=49152 # 192 MiB

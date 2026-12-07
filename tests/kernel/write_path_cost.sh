@@ -23,6 +23,9 @@ require_module
 # The tree is filled a block-sized convert at a time; a 64 KiB convert
 # unit (1064028) would coalesce the scattered writes that fill it.
 ct_param_set convert_unit_blocks 1
+# Its lookup cost counts tree-block reads: the extent map would answer the
+# lookups without one, and the control and the bound would both read 0.
+ct_param_set xmap_max_runs 0
 
 IMG="$(ct_image 2200 wpcost)"
 DEV="$(ct_loop "$IMG")"
