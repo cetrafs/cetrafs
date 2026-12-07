@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# a streaming file's speculative runs grow, so it pays one bitmap sync per big run, not per MiB
+# a streaming file's speculative runs grow, so two files streaming together stay in long extents
 #
 # The extent tree is never edited while an allocation bit is only in
 # cache (cetrafs_tree_append()), so every speculative run costs one
@@ -11,13 +11,16 @@
 # next one twice as long, up to alloc_run_max_blocks (16 MiB), and the
 # same stream measured 90-91 MB/s. Small files stay at the base run.
 #
-# A loop device cannot show the time, so this counts the writes, with
-# the file still open (a close is a durability boundary and would flush
-# the data into the count).
+# That bitmap write is gone since a regular file's tree edit stopped
+# flushing the bitmaps (its bits reach the device once, at the file's
+# boundary), so counting device writes with the file open now reads 0
+# either way and tells nothing. What the growth still decides is how
+# far a streaming file runs on the device before another file's
+# allocation lands next to it: two files written 1 MiB at a time in turn
+# alternate on the device every run. So this counts their extents.
 #
-# DISCRIMINATION: the suite runs the same stream with the cap pinned to
-# the base run (the fixed-run behaviour) and requires it to cost several
-# times more device writes.
+# DISCRIMINATION: the same two streams with the cap pinned to the base
+# run (the fixed-run behaviour) must leave several times more extents.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -25,49 +28,43 @@ require_module
 PROBE="$(ct_tmp rungrow-probe.py)"
 cat >"$PROBE" <<'PY'
 import os, sys
-def writes():
-    return int(open(sys.argv[2]).read().split()[4])
-fd = os.open(sys.argv[1], os.O_RDWR)
+fds = [os.open(p, os.O_RDWR | os.O_CREAT, 0o644) for p in sys.argv[1:3]]
 buf = b'z' * (1 << 20)
-w0 = writes()
-for i in range(64):
-    os.pwrite(fd, buf, 65536 + i * (1 << 20))
-print(writes() - w0)  # counted with the fd still open
-os.close(fd)
+for i in range(64):  # 64 MiB each, 1 MiB at a time, in turn
+    for fd in fds:
+        os.pwrite(fd, buf, i * (1 << 20))
+for fd in fds:
+    os.fsync(fd)
+    os.close(fd)
 PY
 
-WRITES=0
-stream_writes() { # <alloc_run_max_blocks>: sets WRITES
+EXT=""
+streams_extents() { # <alloc_run_max_blocks>: sets EXT to "<f> <g>"
     local dev mnt rc=0 out
     dev="$(ct_dev 560 "rungrow$1")"
     mnt="$(ct_mnt "rungrow$1")"
     ct_mkfs_small "$dev" >/dev/null
-    ct_param_set alloc_run_blocks 0
     ct_param_set auto_defrag 0
-    ct_mount "$dev" "$mnt"
-    require_cetrafs_mount "$mnt"
-    for i in $(seq 0 7); do # spill to an external leaf
-        dd if=/dev/zero of="$mnt/f" bs=4096 seek="$i" count=1 conv=notrunc status=none
-        printf x >"$mnt/fill$i"
-    done
-    sync
     ct_param_set alloc_run_blocks 256
     ct_param_set alloc_run_max_blocks "$1"
-    WRITES="$(python3 "$PROBE" "$mnt/f" "/sys/block/$(basename "$dev")/stat")"
-    sync
+    ct_mount "$dev" "$mnt"
+    require_cetrafs_mount "$mnt"
+    python3 "$PROBE" "$mnt/f" "$mnt/g"
+    EXT="$(filefrag "$mnt/f" | sed -n 's/.*: \([0-9]*\) extents* found/\1/p') $(filefrag "$mnt/g" | sed -n 's/.*: \([0-9]*\) extents* found/\1/p')"
     ct_umount "$mnt"
     out="$(ct_fsck "$dev" 2>&1)" || rc=$?
     [ "$rc" = 0 ] || fail "max=$1: fsck rc=$rc: $(grep '^ERR' <<<"$out" | head -1)"
 }
 
-stream_writes 4096
-grow="$WRITES"
-stream_writes 256
-fixed="$WRITES"
-log "device writes during a 64 MiB stream: growing runs $grow, fixed 256-block runs $fixed"
-[ "$fixed" -ge 40 ] && pass "control: fixed runs pay about one bitmap write per MiB ($fixed)" ||
-    fail "control: fixed runs cost only $fixed writes -- the stream did not exercise the run path"
-[ "$grow" -le 16 ] && [ $((grow * 4)) -le "$fixed" ] &&
-    pass "growing runs cut the bitmap writes to $grow (from $fixed)" ||
-    fail "growing runs cost $grow device writes against $fixed fixed -- the runs are not growing"
+streams_extents 4096
+read -r gf gg <<<"$EXT"
+streams_extents 256
+read -r ff fg <<<"$EXT"
+log "extents after two interleaved 64 MiB streams: growing runs $gf+$gg, fixed 256-block runs $ff+$fg"
+[ "${ff:-0}" -ge 32 ] && [ "${fg:-0}" -ge 32 ] &&
+    pass "control: fixed runs alternate the two files every MiB ($ff+$fg extents)" ||
+    fail "control: fixed runs left only ${ff:-?}+${fg:-?} extents -- the streams did not interleave on the run path"
+[ "${gf:-999}" -le 16 ] && [ "${gg:-999}" -le 16 ] && [ $(((gf + gg) * 4)) -le $((ff + fg)) ] &&
+    pass "growing runs keep each file in long extents ($gf+$gg, from $ff+$fg)" ||
+    fail "growing runs left $gf+$gg extents against $ff+$fg fixed -- the runs are not growing"
 ct_exit
