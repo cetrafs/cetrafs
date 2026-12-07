@@ -88,7 +88,20 @@ else:
     bad = [i for i in range(len(d) // 4096) if d[i * 4096:(i + 1) * 4096] != (stamp(i) if i in want else bytes(4096))]
     print("ok" if not bad else "BAD_%d" % len(bad))
 PY
-ctrs() { awk -F': ' '$1 ~ /^(convert_units_(widened|healed|busy)|sparse_units|sparse_unit_zero_failed)$/ { printf "%s=%s ", $1, $2 }' "$PROC/info"; }
+# The counters are the module's, not the mount's: they carry every earlier
+# suite's units when the module stays loaded between suites (a full
+# make check). Each round reports what moved since its own start.
+ctrs_raw() { awk -F': ' '$1 ~ /^(convert_units_(widened|healed|busy)|sparse_units|sparse_unit_zero_failed)$/ { printf "%s=%s ", $1, $2 }' "$PROC/info"; }
+ctrs_mark() { CTRS_BASE="$(ctrs_raw)"; }
+ctrs() {
+    local now k v b
+    now="$(ctrs_raw)"
+    for kv in $now; do
+        k="${kv%%=*}"; v="${kv#*=}"
+        b="$(tr ' ' '\n' <<<"$CTRS_BASE" | sed -n "s/^$k=//p")"
+        printf '%s=%s ' "$k" $((v - ${b:-0}))
+    done
+}
 # Raw FIEMAP records, not filefrag's count: filefrag merges records that
 # are physically contiguous, and a split unit is -- one run on the device,
 # three entries in the tree, and the tree's entries are what reach the
@@ -133,6 +146,7 @@ wround() {
     ct_mkfs_small "$dev" >/dev/null
     ct_mount "$dev" "$MNT"
     PROC="$(ct_procdir "$dev")"
+    ctrs_mark
     echo "$2" >$P/sparse_unit_zeroes_check_off
     n="$(python3 -I "$DRV" write "$MNT/f")"
     echo 0 >$P/sparse_unit_zeroes_check_off
@@ -150,6 +164,7 @@ hround() {
     ct_mkfs_small "$dev" >/dev/null
     ct_mount "$dev" "$MNT"
     PROC="$(ct_procdir "$dev")"
+    ctrs_mark
     # Free space poisoned: a block the heal failed to zero reads 0xAA.
     python3 -I -c '
 import os, sys
