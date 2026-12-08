@@ -164,6 +164,9 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "corruptions: %u\n", cetrafs_sb_corruptions(sb));
     seq_printf(m, "fence_witness_reads: %llu\n", (unsigned long long) atomic64_read(&cetrafs_fence_witness_reads));
     seq_printf(m, "fallocate_alloc_calls: %ld\n", atomic_long_read(&cetrafs_falloc_alloc_calls));
+    seq_printf(m, "fallocate_publishes: %llu\n", atomic64_read(&cetrafs_falloc_publishes));
+    seq_printf(m, "zero_range_ahead: %llu\n", atomic64_read(&cetrafs_zero_range_ahead));
+    seq_printf(m, "zero_range_ahead_fallbacks: %llu\n", atomic64_read(&cetrafs_zero_range_ahead_fallbacks));
     seq_printf(m, "fallocate_tree_lookups: %ld\n", atomic_long_read(&cetrafs_falloc_tree_lookups));
     {
         u64 rstalls, rcands, rrefused;

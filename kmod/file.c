@@ -8834,6 +8834,8 @@ cetrafs_test_param(falloc_run_off, cetrafs_falloc_run_off, bool, 0644);
 MODULE_PARM_DESC(falloc_run_off, "TEST ONLY: fallocate allocates one block per allocator call, as before FD-8");
 atomic_long_t cetrafs_falloc_alloc_calls = ATOMIC_LONG_INIT(0);
 /* Read by procfs info (fallocate_alloc_calls). */
+/* Preallocations published (procfs fallocate_publishes). */
+atomic64_t cetrafs_falloc_publishes = ATOMIC64_INIT(0);
 
 /* FD-8: the planner walks the old tree's extent map (cetrafs_falloc_map)
  * instead of looking every block up in it. TEST ONLY falloc_lookup_per_block
@@ -9390,6 +9392,7 @@ static int cetrafs_do_allocate(struct inode *inode, loff_t offset, loff_t len, b
         goto out_free_added;
     }
 
+    atomic64_inc(&cetrafs_falloc_publishes);
     /* Published: the old tree's meta goes back -- unless a peer arrived
      * after the last check, as in truncate and punch, when what it may
      * still name is left for the scrub. */
@@ -9728,6 +9731,85 @@ out:
     return ret;
 }
 
+/*
+ * ZERO_RANGE's preallocation, reaching ahead. qemu turns a guest's zero
+ * writes into ZERO_RANGE, and a guest database zeroes a WAL segment or a
+ * table extension front to back: a 16 MiB segment arrives as sixteen 1
+ * MiB calls, 89% of them starting where the last one ended (pgbench -i
+ * in a VM, measured 2026-12-08). Each preallocated exactly its own
+ * megabyte -- a full publish of the extent map, ~4 ms of synchronous
+ * metadata I/O under the image's exclusive locks -- and qemu's other
+ * writes to the image queued behind every one: 88% of the calls' time
+ * was waiting for the lock.
+ *
+ * So a range inside i_size is preallocated from its start to the next
+ * zero_range_ahead_kib boundary instead, and the next calls of the
+ * sequence find their blocks already preallocated: zeroed in place with
+ * nothing to allocate (cetrafs_zero_range_inplace()'s "mapped"), no
+ * publish. What reaches ahead changes nothing anyone can read: only
+ * holes are preallocated (mapped blocks are skipped, as always), a
+ * preallocated block reads as zeros as the hole did, and the reach stops
+ * at i_size, so the size does not move (KEEP_SIZE for the whole reach;
+ * the request itself is inside i_size, so it would not have moved it
+ * either). The cost is space: up to a chunk more reserved per sequence,
+ * in a file that asked for zeros right before it.
+ *
+ * FORWARD only, and that is what keeps ENOSPC the request's own answer:
+ * cetrafs_do_allocate() allocates in logical order, so the request's
+ * blocks are taken before any block of the reach. A reach that runs out
+ * of space (ENOSPC, the tree full) has published the request and part
+ * of the reach; the request alone is then asked again, finds itself
+ * allocated, and succeeds -- where it would have succeeded before. A
+ * reach that started before the request could spend the last free
+ * blocks below it and fail a request that used to fit. On a full volume
+ * the reach may take the last chunk of free space as a reservation in
+ * this file: bounded, valid, and given back by a punch or a delete.
+ * Every other answer is the request's answer: the ALLOCATE path's peer
+ * refusal, fence and errors would have been the same for the exact
+ * range. A range reaching past i_size is preallocated exactly, as
+ * before.
+ *
+ * i_size is read here without the file's lock, as the two-step ZERO_RANGE
+ * always had a window between its steps. A truncate landing in it leaves
+ * part of the reach past the new EOF, preallocated with KEEP_SIZE: the
+ * state fallocate -n makes, and the order "zero, then truncate", which
+ * the caller could have had anyway.
+ *
+ * TEST ONLY zero_range_ahead_kib 0 restores the exact preallocation (the
+ * control of tests/kernel/zero_range_ahead.sh).
+ */
+static unsigned int cetrafs_zero_range_ahead_kib = 8192;
+cetrafs_test_param(zero_range_ahead_kib, cetrafs_zero_range_ahead_kib, uint, 0644);
+MODULE_PARM_DESC(zero_range_ahead_kib, "TEST ONLY: ZERO_RANGE inside i_size preallocates on to the next boundary of this many KiB (0: the range only)");
+atomic64_t cetrafs_zero_range_ahead = ATOMIC64_INIT(0);
+atomic64_t cetrafs_zero_range_ahead_fallbacks = ATOMIC64_INIT(0);
+
+static long cetrafs_zero_range_prealloc(struct file *file, int mode, loff_t offset, loff_t len)
+{
+    struct inode *inode = file_inode(file);
+    u64 chunk = (u64) READ_ONCE(cetrafs_zero_range_ahead_kib) * 1024;
+    loff_t isize = i_size_read(inode);
+    loff_t a_end;
+    long ret;
+
+    /* Whole blocks only, and only inside i_size. */
+    chunk -= chunk % CETRAFS_BLOCK_SIZE;
+    if (!chunk || offset + len > isize)
+        return cetrafs_fallocate(file, mode & FALLOC_FL_KEEP_SIZE, offset, len);
+    a_end = (loff_t) min_t(u64, (u64) isize, ((u64) offset + (u64) len + chunk - 1) / chunk * chunk);
+    if (a_end <= offset + len)
+        return cetrafs_fallocate(file, mode & FALLOC_FL_KEEP_SIZE, offset, len);
+
+    ret = cetrafs_fallocate(file, FALLOC_FL_KEEP_SIZE, offset, a_end - offset);
+    if (ret == -ENOSPC || ret == -EFBIG) {
+        atomic64_inc(&cetrafs_zero_range_ahead_fallbacks);
+        return cetrafs_fallocate(file, mode & FALLOC_FL_KEEP_SIZE, offset, len);
+    }
+    if (!ret)
+        atomic64_inc(&cetrafs_zero_range_ahead);
+    return ret;
+}
+
 static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
 {
     struct inode *inode = file_inode(file);
@@ -9815,7 +9897,9 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
          * the file still goes on to that refusal. */
         else if (!zrc && peer && ((mode & FALLOC_FL_KEEP_SIZE) || offset + len <= i_size_read(inode)))
             return 0;
-        if (!zrc)
+        if (!zrc && !peer)
+            zrc = cetrafs_zero_range_prealloc(file, mode, offset, len);
+        else if (!zrc)
             zrc = cetrafs_fallocate(file, mode & FALLOC_FL_KEEP_SIZE, offset, len);
         /* A peer has the file open and a step could not go on past it
          * (its lock held, no WRITE ZEROES, or a range that must grow the

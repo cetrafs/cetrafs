@@ -1548,6 +1548,9 @@ int cetrafs_alloc_block_anywhere(struct super_block *sb, u32 *out_bg, u64 *out_l
 int cetrafs_alloc_data_run(struct super_block *sb, u32 bg_id, u64 count, u64 *out_lba);
 u32 cetrafs_alloc_run_after(struct super_block *sb, u32 bg_id, u64 start_lba, u32 max);
 extern atomic_long_t cetrafs_falloc_alloc_calls; /* file.c */
+extern atomic64_t cetrafs_falloc_publishes; /* file.c */
+extern atomic64_t cetrafs_zero_range_ahead; /* file.c */
+extern atomic64_t cetrafs_zero_range_ahead_fallbacks; /* file.c */
 extern atomic_long_t cetrafs_falloc_tree_lookups; /* file.c */
 int cetrafs_free_data_extent(struct super_block *sb, u64 lba, u32 count);
 
