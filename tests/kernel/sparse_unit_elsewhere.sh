@@ -49,6 +49,12 @@ ct_param_set alloc_run_blocks 0
 ct_param_set convert_unit_blocks 128
 ct_param_set sparse_unit_off 0
 ct_param_set sparse_unit_one_bg 0
+# The setup empties group 2 (the poison file's rm) and relies on it
+# still being ours at the scatter: an empty group or Zone Group can be
+# handed back by the heartbeat meanwhile, and then no other group is
+# ours to place a unit in. Both hand-backs held for the whole suite.
+ct_param_set bg_release_off 1
+ct_param_set zg_release_hold 1
 UNIT=128
 
 DRV="$(ct_tmp spue-drv)"
@@ -141,9 +147,10 @@ os.fsync(fd); os.close(fd)' "$MNT/poison"
     u0="$(info sparse_units)"
     c0="$(info dio_converts)"
     e0="$(info sparse_unit_elsewhere)"
+    UNOWNED="$(info free_data_blocks_unowned_bgs)"
     python3 -I "$DRV" scatter "$MNT/s"
     echo 0 >$P/sparse_unit_one_bg
-    RES="punched=$k units=$(($(info sparse_units) - u0)) elsewhere=$(($(info sparse_unit_elsewhere) - e0))"
+    RES="punched=$k unowned=$UNOWNED units=$(($(info sparse_units) - u0)) elsewhere=$(($(info sparse_unit_elsewhere) - e0))"
     RES="$RES single=$(($(info dio_converts) - c0)) unit_ext=$(unit_extents "$MNT/s") data=$(python3 -I "$DRV" check "$MNT/s")"
     ct_umount "$MNT"
     RES="$RES fsck_err=$(ct_fsck "$dev" 2>&1 | grep -cE '^ERR|leaked|FREE' || true)"
@@ -155,6 +162,8 @@ log "control (the cursor group only): $C"
 round f 0
 R="$RES"
 log "fixed: $R"
+[ "$(get unowned "$C")" = 0 ] && [ "$(get unowned "$R")" = 0 ] ||
+    { fail "setup: a group was not ours at the scatter (control $C / fixed $R) -- nothing to place a unit in"; ct_exit; }
 [ "$(get single "$C")" -ge 10 ] && [ "$(get units "$C")" -le 10 ] ||
     { fail "setup: the cursor group could hold the units anyway ($C) -- nothing here tests the fallback"; ct_exit; }
 pass "control: on the cursor group alone, $(get single "$C") of 20 first writes went in as single blocks"
