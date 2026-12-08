@@ -27,6 +27,7 @@ trap 'echo "ABORT at line $LINENO: $BASH_COMMAND (rc=$?)" >&2' ERR
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+ct_janitor_old_gates # small files, every close: the janitor as these suites exercise it
 require_file_lock_mode "the defragmenter, which nofilelock disables (nofilelock_no_defrag.sh)"
 command -v filefrag >/dev/null || { skip "filefrag is missing"; ct_exit; }
 

@@ -1124,6 +1124,18 @@ ct_param_set() { # <name> <value>
     echo "$2" >"$f"
 }
 
+# The background defrag's qualifying gates as they were before it went
+# off by default and rare: 4 extents, no size, average-extent or per-file
+# interval gate. For suites that exercise the janitor itself on small
+# files; it does not switch the janitor on (a suite does that, often
+# after its setup). Set a suite's own thresholds AFTER this.
+ct_janitor_old_gates() {
+    ct_param_set auto_defrag_min_extents 4
+    ct_param_set auto_defrag_min_mib 0
+    ct_param_set auto_defrag_max_avg_kib 0
+    ct_param_set auto_defrag_interval_secs 0
+}
+
 # A box-wide sysctl, restored when the suite ends, aborted or not (the
 # same rule as a module parameter above). Suites run one at a time per box.
 ct_sysctl_set() { # <name> <value>

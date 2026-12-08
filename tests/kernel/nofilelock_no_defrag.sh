@@ -29,6 +29,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+ct_janitor_old_gates # small files, every close: the janitor as these suites exercise it
 ct_mode_own # mounts nofilelock itself
 for k in defrag_nofilelock auto_defrag alloc_run_blocks; do
     [ -w "/sys/module/cetrafs/parameters/$k" ] || { skip "$k is missing"; ct_exit; }

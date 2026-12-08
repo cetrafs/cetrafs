@@ -1694,6 +1694,10 @@ static void cetrafs_defrag_worker(struct work_struct *work)
             else if (ret)
                 pr_warn("auto-defrag: ino=%llu failed: %d\n", (unsigned long long) inode->i_ino, ret);
 
+            /* Rare by design: whatever the pass did, this file waits
+             * auto_defrag_interval_secs before any trigger queues it
+             * again (consider()). */
+            cetrafs_lock_defrag_pass_done(inode, READ_ONCE(cetrafs_auto_defrag_interval_secs));
             cetrafs_lock_defrag_end(inode);
             /*
              * A CANCELED move must hand the baton back. The mover's pin
@@ -1712,6 +1716,12 @@ static void cetrafs_defrag_worker(struct work_struct *work)
              * After a growth cancel that writer is still here, so there
              * is nothing to hand back yet: its last close re-judges the
              * file. Requeueing now only restarts the move it outran.
+             *
+             * The re-judge goes through consider(), so it too waits out
+             * auto_defrag_interval_secs (set just above): a cancelled
+             * file gets its next chance at its first append or close
+             * after that, not at once. Background defrag is meant to be
+             * rare; "eventually", not "immediately".
              */
             if (ret == -ECANCELED && !(grew && cetrafs_lock_has_local_writer(inode)))
                 cetrafs_defrag_rejudge(inode);
@@ -1790,6 +1800,14 @@ void cetrafs_defrag_consider(struct inode *inode, u32 extents, u64 nblocks)
     if (extents < cetrafs_auto_defrag_min_extents)
         return;
     if (cetrafs_frag_index_pct(nblocks, extents) < cetrafs_auto_defrag_min_pct)
+        return;
+    /* Large and badly fragmented, and not again soon (kmod.c). */
+    if (cetrafs_auto_defrag_min_mib && nblocks < (u64) cetrafs_auto_defrag_min_mib * (1024 * 1024 / CETRAFS_BLOCK_SIZE))
+        return;
+    if (cetrafs_auto_defrag_max_avg_kib &&
+        nblocks * (CETRAFS_BLOCK_SIZE / 1024) >= (u64) cetrafs_auto_defrag_max_avg_kib * extents)
+        return;
+    if (cetrafs_lock_defrag_too_soon(inode))
         return;
     if (!cetrafs_lock_defrag_try_queue(inode))
         return; /* already queued */

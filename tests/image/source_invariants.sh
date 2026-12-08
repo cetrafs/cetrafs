@@ -695,6 +695,9 @@ auto_defrag:background defrag on/off (performance)
 auto_defrag_min_pct:defrag trigger threshold (performance)
 auto_defrag_quiet_secs:defrag quiet period (performance)
 auto_defrag_min_extents:defrag trigger threshold (performance)
+auto_defrag_min_mib:defrag trigger threshold (performance)
+auto_defrag_max_avg_kib:defrag trigger threshold (performance)
+auto_defrag_interval_secs:defrag rate limit (performance); bounded by its ops
 bg_sweep_min_secs:rate limit of a statistics sweep (performance)
 ext_cache:extent-tree cache on/off; off reads the device every time
 scrub:background leak scrub on/off; off leaks until fsck, never frees
@@ -3773,7 +3776,8 @@ rm -rf "$TK_P"
 # The other direction: a knob with its own ops and NO description escapes
 # the scan above. So every parameter outside the lock is a production
 # tunable named here; a new one fails until it is judged and listed.
-TK_PROD="alloc_run_blocks alloc_run_max_blocks auto_defrag auto_defrag_min_extents auto_defrag_min_pct
+TK_PROD="alloc_run_blocks alloc_run_max_blocks auto_defrag auto_defrag_interval_secs auto_defrag_max_avg_kib
+auto_defrag_min_extents auto_defrag_min_mib auto_defrag_min_pct
 auto_defrag_quiet_secs bg_sweep_min_secs caw_probe dio_fill_holes ext_cache handback_grace_secs hb_interval_secs lock_yield_wait_ms
 node_uuid own_claim_resweep_secs pf_drain_min_ms pf_full_backoff_ms scrub scrub_gap_secs scrub_interval_secs
 space_wait_secs stale_secs trim_quarantine_secs"

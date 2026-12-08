@@ -125,6 +125,9 @@ extern bool cetrafs_auto_defrag;
 extern unsigned int cetrafs_auto_defrag_min_pct;
 extern unsigned int cetrafs_auto_defrag_quiet_secs;
 extern unsigned int cetrafs_auto_defrag_min_extents;
+extern unsigned int cetrafs_auto_defrag_min_mib;
+extern unsigned int cetrafs_auto_defrag_max_avg_kib;
+extern unsigned int cetrafs_auto_defrag_interval_secs;
 
 /* Fragmentation index (defrag.c): extents expressed as a percentage of
  * the minimum extent count a file of 'nblocks' blocks could possibly
@@ -2152,6 +2155,8 @@ void cetrafs_lock_defrag_end(struct inode *inode);
 bool cetrafs_lock_defrag_try_queue(struct inode *inode);
 void cetrafs_lock_defrag_unqueue(struct inode *inode);
 void cetrafs_lock_defrag_quiet_for(struct inode *inode, unsigned int secs);
+void cetrafs_lock_defrag_pass_done(struct inode *inode, unsigned int secs);
+bool cetrafs_lock_defrag_too_soon(struct inode *inode);
 bool cetrafs_lock_defrag_quiet(struct inode *inode);
 bool cetrafs_lock_has_local_writer(struct inode *inode);
 void cetrafs_lock_defrag_yielded_for(struct inode *inode, unsigned int secs);

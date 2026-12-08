@@ -32,6 +32,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+ct_janitor_old_gates # small files, every close: the janitor as these suites exercise it
 
 DEV="$(ct_big_dev 1200 defragalloc)"
 MNT="$(ct_mnt defragalloc)"

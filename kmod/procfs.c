@@ -857,6 +857,14 @@ static int cetrafs_proc_controls_show(struct seq_file *m, void *v)
 
     seq_printf(m, "defrag: %s\n", cetrafs_sb_defrag_enabled(sb) ? "on" : "off");
     seq_printf(m, "auto_defrag: %s\n", cetrafs_sb_auto_defrag_enabled(sb) ? "on" : "off");
+    /* Read-only: the switch above is this volume's; the module's
+     * auto_defrag (off by default) gates every volume, and "auto_defrag:
+     * on" alone would claim a janitor that never runs. */
+    seq_printf(m, "auto_defrag_active: %s\n",
+               !READ_ONCE(cetrafs_auto_defrag)        ? "no (module parameter auto_defrag=0)"
+               : !cetrafs_sb_auto_defrag_enabled(sb) ? "no (switched off here)"
+               : !cetrafs_sb_defrag_allowed(sb)      ? "no (defrag not available on this mount)"
+                                                     : "yes");
     /* Read-only, beside the switch: under nofilelock defrag is refused
      * (cetrafs_sb_defrag_allowed(), issue 13), whatever the switch says.
      * "defrag: on" alone told an operator it would run (audit 2026-11-06

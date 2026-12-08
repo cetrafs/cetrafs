@@ -59,15 +59,20 @@ CETRAFS_TEST_PARAM_OPS(ullong, 0);
 #define CETRAFS_BUILD_VERSION "unknown"
 #endif
 
-/* Automatic background defragmentation (defrag.c): on by
- * default -- the target workload (long-lived VM images) is exactly the
- * one that fragments over months with nobody watching. auto_defrag=0
- * turns the janitor off entirely (the explicit defrag.cetra ioctl keeps
- * working); auto_defrag_extents is the last-writer-close extent count
- * that queues a file for background relocation. */
-bool cetrafs_auto_defrag = true;
+/* Automatic background defragmentation (defrag.c): OFF by default.
+ * Contiguity pays on spinning disks; on SSD/NVMe and on arrays that
+ * place blocks themselves it buys nothing, and the mover's copying is
+ * not free: under a guest database's load in the default lock mode it
+ * copied the image the VM was still filling, one exclusive-lock step at
+ * a time, and the load took more than twice as long (2026-12-08). When
+ * it is on, it is meant to be rare: a file qualifies only when it is
+ * large AND badly fragmented (the gates below), and at most once per
+ * auto_defrag_interval_secs. auto_defrag=1 turns it on; the per-mount
+ * controls switch can still turn it off for one volume, and the explicit
+ * defrag.cetra ioctl works either way. */
+bool cetrafs_auto_defrag;
 module_param_named(auto_defrag, cetrafs_auto_defrag, bool, 0644);
-MODULE_PARM_DESC(auto_defrag, "automatically defragment files in the background (default 1)");
+MODULE_PARM_DESC(auto_defrag, "automatically defragment large, badly fragmented files in the background (default 0)");
 
 /* A file qualifies for background defrag only when BOTH hold: its
  * fragmentation index (cetrafs_frag_index_pct: extents as a % of the
@@ -103,11 +108,33 @@ module_param_cb(auto_defrag_quiet_secs, &cetrafs_defrag_quiet_ops, &cetrafs_auto
 MODULE_PARM_DESC(auto_defrag_quiet_secs,
                  "seconds the append trigger skips a file the janitor just declined (default 10, at most 86400)");
 
-unsigned int cetrafs_auto_defrag_min_extents = 4;
+unsigned int cetrafs_auto_defrag_min_extents = 1024;
 module_param_named(auto_defrag_min_extents, cetrafs_auto_defrag_min_extents, uint, 0644);
 MODULE_PARM_DESC(
     auto_defrag_min_extents,
-    "absolute minimum extent count below which a file never auto-defrags, regardless of index (default 4)");
+    "absolute minimum extent count below which a file never auto-defrags, regardless of index (default 1024)");
+
+/* Only a LARGE file is worth a background move (0: no size gate). */
+unsigned int cetrafs_auto_defrag_min_mib = 1024;
+module_param_named(auto_defrag_min_mib, cetrafs_auto_defrag_min_mib, uint, 0644);
+MODULE_PARM_DESC(auto_defrag_min_mib, "files smaller than this many MiB never auto-defrag (default 1024, 0: no limit)");
+
+/* Only a BADLY fragmented one: extents averaging under this size. The
+ * index above is relative to the fewest extents a file could have, which
+ * for anything below the maximum extent length is one -- so on its own it
+ * flags a 64 GiB image in 4 MiB extents, which no disk reads slower than
+ * a contiguous one (0: no average gate). */
+unsigned int cetrafs_auto_defrag_max_avg_kib = 1024;
+module_param_named(auto_defrag_max_avg_kib, cetrafs_auto_defrag_max_avg_kib, uint, 0644);
+MODULE_PARM_DESC(auto_defrag_max_avg_kib,
+                 "files whose extents average at least this many KiB never auto-defrag (default 1024, 0: no limit)");
+
+/* And rarely: after a background pass on a file ends, whatever its
+ * outcome, no trigger queues that file again for this long (0: none). */
+unsigned int cetrafs_auto_defrag_interval_secs = 3600;
+module_param_cb(auto_defrag_interval_secs, &cetrafs_defrag_quiet_ops, &cetrafs_auto_defrag_interval_secs, 0644);
+MODULE_PARM_DESC(auto_defrag_interval_secs,
+                 "seconds before a file is defragmented in the background again (default 3600, at most 86400)");
 
 static struct file_system_type cetrafs_file_system_type = {
     .owner = THIS_MODULE,

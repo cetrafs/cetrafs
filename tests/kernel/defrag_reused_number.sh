@@ -21,6 +21,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+ct_janitor_old_gates # small files, every close: the janitor as these suites exercise it
 require_file_lock_mode "defrag, which nofilelock refuses (no lock to pin)"
 [ -w /sys/module/cetrafs/parameters/auto_defrag_begin_delay_ms ] || { skip "auto_defrag_begin_delay_ms is missing"; ct_exit; }
 

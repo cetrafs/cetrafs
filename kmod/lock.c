@@ -365,6 +365,10 @@ struct cetrafs_inode_info {
      * before the ask would otherwise pin it again at once, and the
      * peer, finding the same node relocating, waits on. */
     unsigned long defrag_yielded_until;
+    /* jiffies before which no trigger queues this file again: set when a
+     * background pass on it ends, whatever its outcome
+     * (cetrafs_lock_defrag_pass_done(), auto_defrag_interval_secs). */
+    unsigned long defrag_next_pass;
     /* Lock suspends in progress that asked the mover to stop. While
      * nonzero the mover stops at its next step boundary and no new pass
      * pins the file (cetrafs_lock_defrag_begin()): held by the suspend
@@ -1886,6 +1890,7 @@ static void cetrafs_inode_identity_init_ci(struct cetrafs_inode_info *ci)
     atomic_set(&ci->defrag_queued, 0);
     ci->defrag_quiet_until = jiffies;
     ci->defrag_yielded_until = jiffies;
+    ci->defrag_next_pass = jiffies;
     atomic_set(&ci->defrag_stop_asks, 0);
     ci->explicit_lock_file = NULL;
     ci->close_owes_presence = 0;
@@ -8330,6 +8335,19 @@ void cetrafs_lock_defrag_unqueue(struct inode *inode)
 void cetrafs_lock_defrag_quiet_for(struct inode *inode, unsigned int secs)
 {
     WRITE_ONCE(CETRAFS_I(inode)->defrag_quiet_until, jiffies + (unsigned long) secs * HZ);
+}
+
+/* A background pass on this file ended: no trigger -- append, close,
+ * re-judge or hand-back -- queues it again for 'secs' (defrag.c's
+ * consider()). */
+void cetrafs_lock_defrag_pass_done(struct inode *inode, unsigned int secs)
+{
+    WRITE_ONCE(CETRAFS_I(inode)->defrag_next_pass, jiffies + (unsigned long) secs * HZ);
+}
+
+bool cetrafs_lock_defrag_too_soon(struct inode *inode)
+{
+    return time_before(jiffies, READ_ONCE(CETRAFS_I(inode)->defrag_next_pass));
 }
 
 void cetrafs_lock_defrag_yielded_for(struct inode *inode, unsigned int secs)
