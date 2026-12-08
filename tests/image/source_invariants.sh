@@ -2816,7 +2816,7 @@ cetrafs_unlink_locked calls:cetrafs_lock_foreign_user_settled
 cetrafs_rename_locked calls:cetrafs_lock_foreign_user_settled
 cetrafs_link_locked calls:cetrafs_lock_foreign_user_settled
 cetrafs_setattr_locked calls:cetrafs_lock_foreign_user_settled
-cetrafs_zero_range_inplace calls:cetrafs_lock_foreign_user_settled
+cetrafs_zero_range_inplace calls:cetrafs_lock_foreign_user_settled_fill
 cetrafs_foreign_claim_from_raw final:a-holder-judged-dead-came-back-it-is-live
 cetrafs_rebuild_recheck final:a-peer-arrived-after-the-new-map-was-computed-waiting-would-publish-a-stale-map
 cetrafs_fd_write_mutate final:a-peer-changed-the-file-since-the-plan-a-stale-map-must-not-publish

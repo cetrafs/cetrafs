@@ -9695,7 +9695,6 @@ static long cetrafs_zero_range_inplace(struct file *file, loff_t offset, loff_t 
     }
     inode_dio_wait(inode); /* before invalidate_lock: a DIO completion takes it */
     filemap_invalidate_lock(inode->i_mapping);
-    cetrafs_lock_expire_verdicts(inode);
     ret = cetrafs_sb_is_fenced(sb) ? -EIO : cetrafs_lock_write_gate(inode);
     if (ret)
         goto out;
@@ -9705,7 +9704,12 @@ static long cetrafs_zero_range_inplace(struct file *file, loff_t offset, loff_t 
     {
         bool blocked = false, reader = false;
 
-        ret = cetrafs_lock_foreign_user_settled(inode, my_node_id, &blocked, &reader, NULL, NULL);
+        /* The extent map below is read through a verdict made now, not
+         * a second ago -- the expiry a punch does -- and from this one
+         * forced-fresh read: the peer check's record refills it, so the
+         * walk does not read the record again (once per call, under
+         * the image's exclusive locks). */
+        ret = cetrafs_lock_foreign_user_settled_fill(inode, my_node_id, &blocked, &reader);
         if (ret)
             goto out;
         /* As the punch: only a peer that is IN the file, holding no

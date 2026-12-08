@@ -61,6 +61,7 @@
  * it. */
 atomic64_t cetrafs_file_cache_drops = ATOMIC64_INIT(0);
 atomic64_t cetrafs_verdict_fills = ATOMIC64_INIT(0); /* foreign-opener verdicts read from the device */
+atomic64_t cetrafs_settled_fills = ATOMIC64_INIT(0); /* ... and published by a peer check that read it anyway */
 atomic64_t cetrafs_read_stamp_fills = ATOMIC64_INIT(0); /* reader file_seq checks read from the device */
 
 /* Reconciles COMPLETED by the deferred worker. Every drop must be
@@ -8555,13 +8556,16 @@ int cetrafs_lock_foreign_reader_exists(struct super_block *sb, u64 ino, u32 my_n
  * So on that branch, and only on it, the record is re-read before the
  * reader question is asked of it.
  */
-int cetrafs_lock_foreign_user_judged(struct super_block *sb,
-                                     u64 ino,
-                                     u32 my_node_id,
-                                     bool *out_writer,
-                                     bool *out_reader,
-                                     u32 *judged_owner,
-                                     u64 *judged_readers)
+/* ... and, when 'out_raw' is set, the record the verdict was judged
+ * from: the last forced-fresh read (cetrafs_lock_foreign_user_settled_fill()). */
+static int cetrafs_lock_foreign_user_judged_raw(struct super_block *sb,
+                                                u64 ino,
+                                                u32 my_node_id,
+                                                bool *out_writer,
+                                                bool *out_reader,
+                                                u32 *judged_owner,
+                                                u64 *judged_readers,
+                                                cetrafs_inode_t *out_raw)
 {
     cetrafs_inode_t raw;
     bool repaired = false;
@@ -8576,8 +8580,11 @@ int cetrafs_lock_foreign_user_judged(struct super_block *sb,
         return ret;
 
     ret = cetrafs_foreign_claim_from_raw(sb, &raw, my_node_id, out_writer, &repaired);
-    if (ret || *out_writer)
+    if (ret || *out_writer) {
+        if (!ret && out_raw)
+            *out_raw = raw;
         return ret;
+    }
 
     if (repaired) {
         cetrafs_invalidate_raw_inode(sb, ino);
@@ -8585,6 +8592,8 @@ int cetrafs_lock_foreign_user_judged(struct super_block *sb,
         if (ret)
             return ret;
     }
+    if (out_raw)
+        *out_raw = raw;
 
     /* What was judged: a lock still here belongs to a holder found
      * stale (a live one returned above), and every presence bit is
@@ -8597,6 +8606,18 @@ int cetrafs_lock_foreign_user_judged(struct super_block *sb,
     if (judged_readers)
         *judged_readers = cetrafs_le64(raw.read_open_nodes) & ~(1ULL << (my_node_id % CETRAFS_MAX_READER_NODES));
     return cetrafs_foreign_reader_from_raw(sb, ino, &raw, my_node_id, 0, out_reader);
+}
+
+int cetrafs_lock_foreign_user_judged(struct super_block *sb,
+                                     u64 ino,
+                                     u32 my_node_id,
+                                     bool *out_writer,
+                                     bool *out_reader,
+                                     u32 *judged_owner,
+                                     u64 *judged_readers)
+{
+    return cetrafs_lock_foreign_user_judged_raw(sb, ino, my_node_id, out_writer, out_reader, judged_owner,
+                                                judged_readers, NULL);
 }
 
 int cetrafs_lock_foreign_user_exists(struct super_block *sb,
@@ -8817,16 +8838,17 @@ bool cetrafs_lock_foreign_user_would_wait(struct inode *inode, u32 my_node_id)
  * new map was computed (cetrafs_rebuild_recheck()) must not wait -- a
  * move committed meanwhile made that map stale.
  */
-int cetrafs_lock_foreign_user_settled(struct inode *inode,
-                                      u32 my_node_id,
-                                      bool *out_writer,
-                                      bool *out_reader,
-                                      u32 *judged_owner,
-                                      u64 *judged_readers)
+static int cetrafs_lock_foreign_user_settled_raw(struct inode *inode,
+                                                 u32 my_node_id,
+                                                 bool *out_writer,
+                                                 bool *out_reader,
+                                                 u32 *judged_owner,
+                                                 u64 *judged_readers,
+                                                 cetrafs_inode_t *out_raw)
 {
     for (int round = 0;; round++) {
-        int ret = cetrafs_lock_foreign_user_judged(inode->i_sb, inode->i_ino, my_node_id, out_writer, out_reader,
-                                                   judged_owner, judged_readers);
+        int ret = cetrafs_lock_foreign_user_judged_raw(inode->i_sb, inode->i_ino, my_node_id, out_writer,
+                                                       out_reader, judged_owner, judged_readers, out_raw);
 
         if (ret || !*out_writer || round >= 3)
             return ret;
@@ -8834,4 +8856,82 @@ int cetrafs_lock_foreign_user_settled(struct inode *inode,
         if (ret <= 0)
             return ret; /* 0: *out_writer stands */
     }
+}
+
+int cetrafs_lock_foreign_user_settled(struct inode *inode,
+                                      u32 my_node_id,
+                                      bool *out_writer,
+                                      bool *out_reader,
+                                      u32 *judged_owner,
+                                      u64 *judged_readers)
+{
+    return cetrafs_lock_foreign_user_settled_raw(inode, my_node_id, out_writer, out_reader, judged_owner,
+                                                 judged_readers, NULL);
+}
+
+/* TEST ONLY: cetrafs_lock_foreign_user_settled_fill() does not publish
+ * its verdict, as before: the tree walk after it reads the record again
+ * (tests/kernel/zero_range_one_read.sh, the control). */
+static bool cetrafs_settled_fill_off;
+cetrafs_test_param(settled_fill_off, cetrafs_settled_fill_off, bool, 0644);
+MODULE_PARM_DESC(settled_fill_off, "TEST ONLY: a zero range's peer check does not refill the foreign-opener verdict");
+static bool cetrafs_settled_fill_no_stamp;
+cetrafs_test_param(settled_fill_no_stamp, cetrafs_settled_fill_no_stamp, bool, 0644);
+MODULE_PARM_DESC(settled_fill_no_stamp,
+                 "TEST ONLY: a zero range's peer check refills the verdict without noting a peer's change stamp");
+
+/*
+ * cetrafs_lock_expire_verdicts() and then cetrafs_lock_foreign_user_settled(),
+ * for an operation that wants both -- and whose next step is a tree walk
+ * that would refill the verdict it just expired with a second forced-fresh
+ * read of the same record. A ZERO_RANGE paid both on every call: two
+ * record round trips under the image's exclusive locks.
+ *
+ * The settle's read IS a fill: forced-fresh, made after the expiry, and
+ * its record goes through cetrafs_inode_note_stamp() exactly as a fill's
+ * does, so a peer's file_seq marks the tree cold here as it would there
+ * (CLAUDE.md rule 10). Its verdict is "present" whenever the judge found
+ * a foreign user, writer or reader, OR the record it judged carries any
+ * foreign presence bit at all -- so never less present than the fill,
+ * which says absent only when there is no such bit. The judge alone is
+ * not enough: a dead peer's bit it fenced and then failed to clear it
+ * reports as no reader, with the bit still on the device. Same
+ * generation protocol as cetrafs_inode_foreign_opener_cached(): the
+ * generation is read after the expiry and before the device read, so an
+ * invalidation landing after it makes this word stale. Published only
+ * under the single-flight
+ * lock, taken without waiting: a fill in flight owns the publish (its
+ * read is newer), and a lockless reader therefore never pairs this
+ * word with another fill's time.
+ */
+int cetrafs_lock_foreign_user_settled_fill(struct inode *inode, u32 my_node_id, bool *out_writer, bool *out_reader)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+    cetrafs_inode_t *raw;
+    unsigned long now;
+    unsigned int gen;
+    int ret;
+
+    cetrafs_verdicts_invalidate(ci);
+    raw = kmalloc(sizeof(*raw), GFP_NOFS);
+    if (!raw)
+        return cetrafs_lock_foreign_user_settled(inode, my_node_id, out_writer, out_reader, NULL, NULL);
+    now = jiffies;
+    gen = atomic_read_acquire(&ci->verdict_gen); /* BEFORE the device read */
+    ret = cetrafs_lock_foreign_user_settled_raw(inode, my_node_id, out_writer, out_reader, NULL, NULL, raw);
+    if (!ret && !READ_ONCE(cetrafs_settled_fill_off)) {
+        bool v = *out_writer || *out_reader || cetrafs_force_foreign_opener ||
+                 (cetrafs_le64(raw->read_open_nodes) & ~(1ULL << (my_node_id % CETRAFS_MAX_READER_NODES)));
+
+        if (!READ_ONCE(cetrafs_settled_fill_no_stamp))
+            cetrafs_inode_note_stamp(inode, raw, my_node_id);
+        if (mutex_trylock(&ci->verdict_fill_lock)) {
+            cetrafs_verdict_publish(&ci->foreign_open_word, &ci->foreign_open_checked, cetrafs_verdict_word(gen, v),
+                                    now);
+            mutex_unlock(&ci->verdict_fill_lock);
+            atomic64_inc(&cetrafs_settled_fills);
+        }
+    }
+    kfree(raw);
+    return ret;
 }

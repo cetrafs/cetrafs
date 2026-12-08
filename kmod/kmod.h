@@ -1959,6 +1959,7 @@ void cetrafs_tree_resv_drop(struct inode *inode);
 void cetrafs_tree_mark_convert_append(struct inode *inode, bool on);
 bool cetrafs_inode_foreign_opener_cached(struct inode *inode);
 void cetrafs_lock_expire_verdicts(struct inode *inode);
+int cetrafs_lock_foreign_user_settled_fill(struct inode *inode, u32 my_node_id, bool *out_writer, bool *out_reader);
 void cetrafs_inode_set_generation(struct inode *inode, u64 gen);
 
 /*
@@ -2034,6 +2035,7 @@ void cetrafs_refresh_cache_counters(u64 *drops, u64 *kept); /* inode.c */
 u64 cetrafs_inode_local_file_seq_at(struct inode *inode);
 extern atomic64_t cetrafs_file_cache_drops; /* lock.c */
 extern atomic64_t cetrafs_verdict_fills;
+extern atomic64_t cetrafs_settled_fills;
 extern atomic64_t cetrafs_read_stamp_fills; /* lock.c: reader file_seq checks read from the device */
 extern atomic64_t cetrafs_verdict_fill_fences; /* lock.c: fences a fill issued inline (test control) */
 extern atomic64_t cetrafs_reader_reclaims_deferred; /* lock.c */

@@ -384,6 +384,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "journal_replay_declines: %llu\n", atomic64_read(&cetrafs_journal_replay_declines));
     seq_printf(m, "file_cache_drops: %llu\n", (u64) atomic64_read(&cetrafs_file_cache_drops));
     seq_printf(m, "verdict_fills: %llu\n", atomic64_read(&cetrafs_verdict_fills));
+    seq_printf(m, "settled_fills: %llu\n", atomic64_read(&cetrafs_settled_fills));
     seq_printf(m, "read_stamp_fills: %llu\n", atomic64_read(&cetrafs_read_stamp_fills));
     seq_printf(m, "verdict_fill_fences: %llu\n", atomic64_read(&cetrafs_verdict_fill_fences));
     seq_printf(m, "reader_reclaims_deferred: %llu\n", atomic64_read(&cetrafs_reader_reclaims_deferred));
