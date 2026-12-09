@@ -1572,7 +1572,15 @@ int cetrafs_free_inode_finish(struct super_block *sb, u64 ino, u64 generation, u
 void cetrafs_free_inode_abort(struct super_block *sb, u64 ino, u64 generation, u64 seq);
 int cetrafs_free_inode_number_claimed(struct super_block *sb, u64 ino);
 int cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 *out_lba);
-int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferred_lba, u64 *out_lba);
+/* A file block of 'no file offset' (metadata): placed with no alignment rule. */
+#define CETRAFS_ALLOC_ANY_LBLK U64_MAX
+/* The most data placement may align to, in blocks (1 MiB). */
+#define CETRAFS_ALLOC_ALIGN_MAX 256U
+u32 cetrafs_alloc_align_probe(struct super_block *sb);
+u32 cetrafs_sb_alloc_align(struct super_block *sb);
+extern atomic64_t cetrafs_alloc_aligned;
+extern atomic64_t cetrafs_alloc_align_fallbacks;
+int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferred_lba, u64 logical, u64 *out_lba);
 int cetrafs_alloc_block_anywhere(struct super_block *sb, u32 *out_bg, u64 *out_lba);
 int cetrafs_alloc_data_run(struct super_block *sb, u32 bg_id, u64 count, u64 *out_lba);
 u32 cetrafs_alloc_run_after(struct super_block *sb, u32 bg_id, u64 start_lba, u32 max);
@@ -1907,7 +1915,7 @@ void cetrafs_free_vfs_inode(struct inode *inode);
 int cetrafs_lock_open(struct inode *inode, struct file *file);
 int cetrafs_lock_release(struct inode *inode, struct file *file);
 void cetrafs_inode_drop_reservation(struct inode *inode);
-bool cetrafs_inode_take_reserved(struct inode *inode, u64 want_lba, u64 *out_lba);
+bool cetrafs_inode_take_reserved(struct inode *inode, u64 want_lba, u64 logical, u64 *out_lba);
 u32 cetrafs_inode_take_reserved_run(struct inode *inode, u64 at_lba, u32 max);
 void cetrafs_inode_set_reservation(struct inode *inode, u64 next, u32 count, u32 bg);
 u32 cetrafs_inode_next_run_len(struct inode *inode, u32 base, u32 max);

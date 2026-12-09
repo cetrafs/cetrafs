@@ -255,6 +255,7 @@ static bool cetrafs_bmap_hold_flip(struct cetrafs_bmap_hold *h, u64 off, bool se
  */
 struct cetrafs_find_run_ctx {
     u64 nbits, minlen, run_start, start, len;
+    u64 mask, phase; /* the run's head is the first bit with (bit & mask) == phase; 0, 0: no rule */
     bool in_run;
     int ret; /* 0: found; -ENOSPC: past the bitmap's tail */
 };
@@ -288,9 +289,13 @@ static int cetrafs_find_run_blk(u64 blk, struct buffer_head *bh, u64 off, u64 nb
                    c->nbits);
         if (end >= CETRAFS_BMAP_BUF_BITS && stop < c->nbits)
             return 0;
-        if (stop - c->run_start >= c->minlen) {
-            c->start = c->run_start;
-            c->len = stop - c->run_start;
+        /* The head: the run's first bit, or with an alignment rule the
+         * first one in it on the asked phase -- which may lie past the
+         * run's end, so compared before it is subtracted. */
+        if (c->run_start + ((c->phase - c->run_start) & c->mask) < stop &&
+            stop - (c->run_start + ((c->phase - c->run_start) & c->mask)) >= c->minlen) {
+            c->start = c->run_start + ((c->phase - c->run_start) & c->mask);
+            c->len = stop - c->start;
             c->ret = 0;
             return CETRAFS_BW_STOP;
         }
@@ -304,9 +309,10 @@ static int cetrafs_find_run_blk(u64 blk, struct buffer_head *bh, u64 off, u64 nb
 }
 
 static int cetrafs_bitmap_find_run(struct super_block *sb, u64 bmap_lba, u64 nblocks, u64 nbits, u64 from,
-                                   u64 minlen, u64 *out_start, u64 *out_len)
+                                   u64 minlen, u64 mask, u64 phase, u64 *out_start, u64 *out_len)
 {
-    struct cetrafs_find_run_ctx c = {.nbits = nbits, .minlen = minlen, .ret = -ENOSPC};
+    struct cetrafs_find_run_ctx c = {
+        .nbits = nbits, .minlen = minlen, .mask = mask, .phase = phase & mask, .ret = -ENOSPC};
     int err = cetrafs_bmap_walk(sb, bmap_lba, nblocks, nbits, from, CETRAFS_BW_SCAN, cetrafs_find_run_blk, &c);
 
     if (err < 0)
@@ -393,14 +399,17 @@ static long cetrafs_bitmap_alloc_run_start(struct super_block *sb,
                                            u64 bmap_lba,
                                            u64 nblocks,
                                            u64 nbits,
-                                           u64 run_min)
+                                           u64 run_min,
+                                           u64 mask,
+                                           u64 phase)
 {
     u64 start, len;
     int err;
 
-    if (run_min <= 1)
+    if (run_min <= 1 && !mask)
         return cetrafs_bitmap_alloc_bit(sb, bmap_lba, nblocks, nbits);
-    err = cetrafs_bitmap_find_run(sb, bmap_lba, nblocks, nbits, 0, run_min, &start, &len);
+    err = cetrafs_bitmap_find_run(sb, bmap_lba, nblocks, nbits, 0, max_t(u64, run_min, 1), mask, phase, &start,
+                                  &len);
     /* Allocate the run's FIRST bit via the exact-claim helper (it
      * re-reads the bit's own block; the run's head can't have been taken
      * meanwhile -- callers hold the node-local alloc mutex, and this node
@@ -2694,7 +2703,58 @@ static unsigned int cetrafs_alloc_pause_before_geom_ms;
 cetrafs_test_param(alloc_pause_before_geom_ms, cetrafs_alloc_pause_before_geom_ms, uint, 0644);
 MODULE_PARM_DESC(alloc_pause_before_geom_ms, "TEST ONLY: one-shot pause before an allocation reads its group's descriptor");
 
-int cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 *out_lba)
+/*
+ * Data placement on the device's I/O boundary. An array that works in
+ * pages larger than our block (a thin LUN's 16 KiB, reported as the
+ * device's minimum I/O size) does a write that straddles two of its
+ * pages as two page updates: 16 KiB random overwrites measured 26-29k
+ * IOPS on a file whose disk offsets matched its file offsets modulo
+ * 16 KiB, 19-20k on one shifted by 12 KiB, p99 3.7 ms against 10 ms
+ * (docs/PERFORMANCE.md). So a new data run starts where its disk
+ * position matches its file offset modulo that size, and everything
+ * extended from it contiguously keeps the match.
+ *
+ * Only what the device states: its minimum I/O size, larger than a
+ * block and a power of two, at alignment offset 0. A device that
+ * reports nothing gets 1 -- placement exactly as before. Read once at
+ * mount, never per block. alloc_align_blocks overrides it: 1 is off, a
+ * power of two up to CETRAFS_ALLOC_ALIGN_MAX is that alignment (a loop
+ * device reports 512 bytes; the suites force it).
+ */
+static unsigned int cetrafs_alloc_align_blocks;
+module_param_named(alloc_align_blocks, cetrafs_alloc_align_blocks, uint, 0644);
+MODULE_PARM_DESC(alloc_align_blocks,
+                 "data placement alignment in blocks, taken at mount: 0 = the device's minimum I/O size (default), "
+                 "1 = none, a power of two up to 256 = that");
+atomic64_t cetrafs_alloc_aligned = ATOMIC64_INIT(0);
+atomic64_t cetrafs_alloc_align_fallbacks = ATOMIC64_INIT(0);
+
+u32 cetrafs_alloc_align_probe(struct super_block *sb)
+{
+    unsigned int want = READ_ONCE(cetrafs_alloc_align_blocks);
+    unsigned int io_min = bdev_io_min(sb->s_bdev);
+    int off = bdev_alignment_offset(sb->s_bdev);
+    u32 a = 1;
+
+    if (!want) {
+        if (!off && io_min > CETRAFS_BLOCK_SIZE && is_power_of_2(io_min) &&
+            io_min / CETRAFS_BLOCK_SIZE <= CETRAFS_ALLOC_ALIGN_MAX)
+            a = io_min / CETRAFS_BLOCK_SIZE;
+    } else if (is_power_of_2(want) && want <= CETRAFS_ALLOC_ALIGN_MAX) {
+        a = want;
+    }
+    pr_info("%s: data placement aligned to %u block%s (device minimum I/O %u bytes, alignment offset %d%s)\n",
+            sb->s_id, a, a == 1 ? "" : "s", io_min, off, want ? ", set by alloc_align_blocks" : "");
+    return a;
+}
+
+/*
+ * 'logical' is the file block the new block will map, so its position
+ * can be matched to it modulo the device's I/O size
+ * (cetrafs_alloc_align_probe()); CETRAFS_ALLOC_ANY_LBLK for metadata
+ * and anything else with no file offset.
+ */
+static int __cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 logical, u64 *out_lba)
 {
     struct cetrafs_bg_geom bg;
     long bit;
@@ -2731,13 +2791,26 @@ int cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 *out_lba)
      * cascade later. */
     {
         static const u64 run_targets[] = {1024, 256, 32, 1};
+        u64 mask = logical == CETRAFS_ALLOC_ANY_LBLK ? 0 : cetrafs_sb_alloc_align(sb) - 1;
+        u64 phase = (logical - (bg.start_block + bg.off_data_region)) & mask;
         unsigned int t;
 
         bit = -ENOSPC;
         for (t = 0; t < ARRAY_SIZE(run_targets) && bit == -ENOSPC; t++)
             bit = cetrafs_bitmap_alloc_run_start(sb, bg.start_block + bg.off_data_bmap,
                                                  bg.off_data_region - bg.off_data_bmap, bg.data_block_count,
-                                                 run_targets[t]);
+                                                 run_targets[t], mask, phase);
+        /* No free block on the phase anywhere in the group: an unaligned
+         * one rather than ENOSPC with space free. */
+        if (bit == -ENOSPC && mask) {
+            bit = cetrafs_bitmap_alloc_run_start(sb, bg.start_block + bg.off_data_bmap,
+                                                 bg.off_data_region - bg.off_data_bmap, bg.data_block_count, 1, 0,
+                                                 0);
+            if (bit >= 0)
+                atomic64_inc(&cetrafs_alloc_align_fallbacks);
+        } else if (bit >= 0 && mask) {
+            atomic64_inc(&cetrafs_alloc_aligned);
+        }
     }
     if (bit >= 0) {
         cetrafs_bg_adjust_free_blocks(sb, bg_id, -1);
@@ -2752,6 +2825,11 @@ int cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 *out_lba)
     cetrafs_shadow_set(sb, *out_lba, 1, "alloc_data_block");
     ctrace("BLKALLOC lba=%llu bg=%u from=%pS\n", (unsigned long long) *out_lba, bg_id, __builtin_return_address(0));
     return 0;
+}
+
+int cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 *out_lba)
+{
+    return __cetrafs_alloc_data_block(sb, bg_id, CETRAFS_ALLOC_ANY_LBLK, out_lba);
 }
 
 /*
@@ -2822,9 +2900,10 @@ int cetrafs_alloc_block_anywhere(struct super_block *sb, u32 *out_bg, u64 *out_l
     return ret == -EAGAIN ? -ENOSPC : ret;
 }
 
-int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferred_lba, u64 *out_lba)
+int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferred_lba, u64 logical, u64 *out_lba)
 {
     struct cetrafs_bg_geom bg;
+    u64 mask = logical == CETRAFS_ALLOC_ANY_LBLK ? 0 : cetrafs_sb_alloc_align(sb) - 1;
     int ret;
 
     if (unlikely(cetrafs_alloc_test_enospc(sb, bg_id)))
@@ -2832,7 +2911,10 @@ int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferr
     if (cetrafs_sb_is_fenced(sb))
         return -EIO; /* self-fenced */
 
-    if (preferred_lba) {
+    /* The hint only where it keeps the file's offsets lined up with the
+     * device's (it is the block after the file's last extent, which the
+     * write at 'logical' need not continue). */
+    if (preferred_lba && !((preferred_lba - logical) & mask)) {
         ret = cetrafs_read_bg_geom(sb, bg_id, &bg);
         if (ret)
             return ret;
@@ -2870,7 +2952,7 @@ int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferr
         }
     }
 
-    return cetrafs_alloc_data_block(sb, bg_id, out_lba);
+    return __cetrafs_alloc_data_block(sb, bg_id, logical, out_lba);
 }
 
 /* TEST ONLY: a run claim looks the bitmap block up per bit, as before --
@@ -3103,7 +3185,24 @@ int cetrafs_alloc_data_run_resv(struct super_block *sb, u32 bg_id, u64 count, u6
         u64 len = 0, off;
 
         atomic64_inc(&cetrafs_defrag_run_bmap_lookups); /* the search */
-        ret = cetrafs_bitmap_find_run(sb, bmap_lba, bmap_blocks, bg.data_block_count, 0, count, &run_start, &len);
+        {
+            /* Its first block on the device's I/O boundary, so a unit's
+             * whole extents line up with their file offsets
+             * (cetrafs_alloc_align_probe()); a group with no aligned run
+             * left still gives an unaligned one. */
+            u64 mask = cetrafs_sb_alloc_align(sb) - 1, base = bg.start_block + bg.off_data_region;
+
+            ret = cetrafs_bitmap_find_run(sb, bmap_lba, bmap_blocks, bg.data_block_count, 0, count, mask,
+                                          (0 - base) & mask, &run_start, &len);
+            if (ret == -ENOSPC && mask) {
+                ret = cetrafs_bitmap_find_run(sb, bmap_lba, bmap_blocks, bg.data_block_count, 0, count, 0, 0,
+                                              &run_start, &len);
+                if (!ret)
+                    atomic64_inc(&cetrafs_alloc_align_fallbacks);
+            } else if (!ret && mask) {
+                atomic64_inc(&cetrafs_alloc_aligned);
+            }
+        }
         if (ret)
             goto out_unlock; /* -ENOSPC, or the read's error */
         for (b = 0; b < count; b++) {
@@ -6673,7 +6772,8 @@ atomic64_t cetrafs_trim_leaked_blocks = ATOMIC64_INIT(0);
 static int cetrafs_bitmap_find_free_run(struct super_block *sb, u64 bmap_lba, u64 nblocks, u64 nbits, u64 from,
                                         u64 minlen, u64 maxlen, u64 *out_start, u64 *out_len)
 {
-    int err = cetrafs_bitmap_find_run(sb, bmap_lba, nblocks, nbits, from, max_t(u64, minlen, 1), out_start, out_len);
+    int err = cetrafs_bitmap_find_run(sb, bmap_lba, nblocks, nbits, from, max_t(u64, minlen, 1), 0, 0, out_start,
+                                      out_len);
 
     if (!err)
         *out_len = min(*out_len, maxlen);

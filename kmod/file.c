@@ -7896,7 +7896,7 @@ relookup:
          * contiguity hint, so taking it can never create an extent the
          * allocator would not have created anyway.
          */
-        if (!cetrafs_inode_take_reserved(inode, preferred_lba, &lba)) {
+        if (!cetrafs_inode_take_reserved(inode, preferred_lba, iblock, &lba)) {
             unsigned int attempt;
 
             /*
@@ -7939,7 +7939,7 @@ relookup:
                 /* PERF(7): a hint MISS costs a new extent, hence a journalled
                  * extent-leaf write (~38 ms on a shared LUN).
                  * docs/PERFORMANCE.md */
-                ret = cetrafs_alloc_data_block_near(sb, bg_id, preferred_lba, &lba);
+                ret = cetrafs_alloc_data_block_near(sb, bg_id, preferred_lba, iblock, &lba);
                 if (ret == -EAGAIN) /* the group was released after we chose it: choose again */
                     continue;
                 if (ret != -ENOSPC)
@@ -9334,7 +9334,7 @@ static int cetrafs_do_allocate(struct inode *inode, loff_t offset, loff_t len, b
             if (loop_ret)
                 break;
             atomic_long_inc(&cetrafs_falloc_alloc_calls);
-            loop_ret = cetrafs_alloc_data_block_near(sb, bg_id, hint, &lba);
+            loop_ret = cetrafs_alloc_data_block_near(sb, bg_id, hint, b, &lba);
             if (loop_ret == -ENOSPC || loop_ret == -EAGAIN) { /* count lying, or group released since the pick -- see the helper */
                 atomic_long_inc(&cetrafs_falloc_alloc_calls);
                 loop_ret = cetrafs_alloc_block_anywhere(sb, &bg_id, &lba);

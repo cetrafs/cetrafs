@@ -749,15 +749,20 @@ bool cetrafs_inode_wb_failed(struct inode *inode)
  * merge, which is the entire point of reserving.
  *
  * want_lba == 0 means "no preference" (a file's first block), and the
- * reservation is taken.
+ * reservation is taken -- if it is on the right phase for 'logical'.
  */
-bool cetrafs_inode_take_reserved(struct inode *inode, u64 want_lba, u64 *out_lba)
+bool cetrafs_inode_take_reserved(struct inode *inode, u64 want_lba, u64 logical, u64 *out_lba)
 {
     struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+    u64 mask = cetrafs_sb_alloc_align(inode->i_sb) - 1;
     bool got = false;
 
     spin_lock(&ci->resv_lock);
-    if (ci->resv_remaining && (!want_lba || want_lba == ci->resv_next)) {
+    /* And only where it keeps the file block 'logical' on the device's
+     * I/O boundary (cetrafs_alloc_align_probe()): an O_DIRECT write has no
+     * hint, and handed the next reserved block wherever it lands it
+     * straddles the array's pages. */
+    if (ci->resv_remaining && (!want_lba || want_lba == ci->resv_next) && !((ci->resv_next - logical) & mask)) {
         *out_lba = ci->resv_next++;
         ci->resv_remaining--;
         got = true;

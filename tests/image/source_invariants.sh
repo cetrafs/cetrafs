@@ -710,6 +710,7 @@ stale_secs:stale window for new mounts; refused above 240, clamped 3..240 and to
 handback_grace_secs:how long a Zone Group in use keeps its empty Block Groups for new mounts; clamped 30..1800 (cetrafs_handback_grace_default); space only, a kept group stays owned by this node either way
 node_uuid:load-time only (0444): this node identity
 pf_full_backoff_ms:pending-free queue backoff (latency)
+alloc_align_blocks:data placement alignment, read at mount (performance); 0 is the device minimum I/O size, 1 is off, a power of two up to 256 is that -- a placement choice only, with an unaligned fallback (cetrafs_alloc_align_probe)
 prezero_units:size of the stock of sparse units zeroed ahead (performance); 0 is off, first writes zero inline as before; clamped to 1024 (cetrafs_pz_target)
 prezero_idle_secs:how long an unused zeroed stock is kept before it is freed; clamped 1..86400, space only (cetrafs_pz_work)
 pf_drain_min_ms:pending-free drain rate limit (latency)
@@ -2728,7 +2729,7 @@ C43_REG_ENOSPC='cetrafs_alloc_pick_bg waits:cetrafs_sb_release_wait
 cetrafs_alloc_block_anywhere calls:cetrafs_alloc_pick_bg
 cetrafs_do_allocate calls:cetrafs_alloc_pick_bg
 __cetrafs_get_block calls:cetrafs_alloc_pick_bg
-cetrafs_alloc_data_block below:one-group-full-the-pick-chooses-again
+__cetrafs_alloc_data_block below:one-group-full-the-pick-chooses-again
 cetrafs_alloc_data_block_near below:one-group-full-the-pick-chooses-again
 cetrafs_alloc_data_run_resv below:one-group-has-no-run
 cetrafs_alloc_pick_run_resv final:defrag-only-cannot-defrag-now-is-not-user-visible
@@ -3789,7 +3790,7 @@ rm -rf "$TK_P"
 # The other direction: a knob with its own ops and NO description escapes
 # the scan above. So every parameter outside the lock is a production
 # tunable named here; a new one fails until it is judged and listed.
-TK_PROD="alloc_run_blocks alloc_run_max_blocks auto_defrag auto_defrag_interval_secs auto_defrag_max_avg_kib
+TK_PROD="alloc_align_blocks alloc_run_blocks alloc_run_max_blocks auto_defrag auto_defrag_interval_secs auto_defrag_max_avg_kib
 auto_defrag_min_extents auto_defrag_min_mib auto_defrag_min_pct
 auto_defrag_quiet_secs bg_sweep_min_secs caw_probe dio_fill_holes ext_cache handback_grace_secs hb_interval_secs lock_yield_wait_ms
 node_uuid own_claim_resweep_secs pf_drain_min_ms pf_full_backoff_ms prezero_idle_secs prezero_units scrub scrub_gap_secs scrub_interval_secs

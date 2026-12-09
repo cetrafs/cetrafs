@@ -924,6 +924,9 @@ struct cetrafs_sb_info {
      * rejected by the first check.
      */
     u32 alloc_bg_cursor;
+    /* Data placement alignment in blocks, from the device at mount
+     * (cetrafs_alloc_align_probe()); 0 before it is set reads as 1. */
+    u32 alloc_align;
 
 
 
@@ -3727,6 +3730,8 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
         }
 
         sb->s_fs_info = sbi;
+        /* Before anything allocates; read per allocation, never per block. */
+        sbi->alloc_align = cetrafs_alloc_align_probe(sb);
 
         spin_lock_init(&sbi->cold_lock);
         INIT_LIST_HEAD(&sbi->cold_parked);
@@ -8591,6 +8596,13 @@ u32 cetrafs_sb_alloc_cursor(struct super_block *sb)
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
 
     return sbi ? READ_ONCE(sbi->alloc_bg_cursor) : 0;
+}
+
+u32 cetrafs_sb_alloc_align(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    return sbi && sbi->alloc_align ? sbi->alloc_align : 1;
 }
 
 void cetrafs_sb_set_alloc_cursor(struct super_block *sb, u32 bg_id)
