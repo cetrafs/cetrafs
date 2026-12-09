@@ -378,28 +378,34 @@ static bool cetrafs_caw_fail_discover;
 cetrafs_test_param(caw_fail_discover, cetrafs_caw_fail_discover, bool, 0644);
 MODULE_PARM_DESC(caw_fail_discover, "test-only: force CAW capability discovery to fail");
 
-void cetrafs_caw_probe_at_load(void)
+static bool cetrafs_caw_probe_blank_stack(struct block_device *bdev, const char *name);
+
+/* The probe proper: one device, by path; logs the verdict, holds nothing after. */
+static void cetrafs_caw_probe_report(const char *path)
 {
     struct file *f;
     struct block_device *bdev;
     struct cetrafs_caw_info info;
     int ret;
 
-    if (!caw_probe || !*caw_probe)
-        return;
-
-    f = bdev_file_open_by_path(caw_probe, BLK_OPEN_READ, &caw_probe, NULL);
+    f = bdev_file_open_by_path(path, BLK_OPEN_READ, NULL, NULL);
     if (IS_ERR(f)) {
-        pr_info("caw probe: cannot open %s read-only: %ld\n", caw_probe, PTR_ERR(f));
+        pr_info("caw probe: cannot open %s read-only: %ld\n", path, PTR_ERR(f));
         return;
     }
     bdev = file_bdev(f);
 
+    /* A multipath map with no volume on it yet: report its paths. */
+    if (cetrafs_caw_probe_blank_stack(bdev, path)) {
+        bdev_fput(f);
+        return;
+    }
+
     ret = cetrafs_caw_discover(bdev, &info);
     if (ret)
-        pr_info("caw probe: discover(%s) failed: %d\n", caw_probe, ret);
+        pr_info("caw probe: discover(%s) failed: %d\n", path, ret);
     else
-        pr_info("caw probe: %s -> class=%s logical_block_size=%u max_caw_blocks=%u (atomic CAW %s)\n", caw_probe,
+        pr_info("caw probe: %s -> class=%s logical_block_size=%u max_caw_blocks=%u (atomic CAW %s)\n", path,
                 cetrafs_caw_class_name(info.klass), info.logical_block_size, info.max_caw_blocks,
                 info.max_caw_blocks ? "available" : "unavailable");
 
@@ -416,6 +422,32 @@ void cetrafs_caw_probe_at_load(void)
     cetrafs_dmpath_forget(bdev);
     bdev_fput(f);
 }
+
+void cetrafs_caw_probe_at_load(void)
+{
+    if (caw_probe && *caw_probe)
+        cetrafs_caw_probe_report(caw_probe);
+}
+
+/* TEST ONLY: run the probe now, on the device written, as caw_probe= does
+ * at load -- the batch runner loads the module once for every suite
+ * (tests/kernel/caw_probe_blank_multipath.sh). */
+static int cetrafs_caw_probe_now_do(const char *val, const struct kernel_param *kp)
+{
+    char path[64];
+
+    if (sscanf(val, "%63s", path) != 1 || path[0] != '/')
+        return -EINVAL;
+    cetrafs_caw_probe_report(path);
+    return 0;
+}
+static int cetrafs_caw_probe_now_set(const char *val, const struct kernel_param *kp)
+{
+    return cetrafs_test_param_set(val, kp, cetrafs_caw_probe_now_do);
+}
+static const struct kernel_param_ops cetrafs_caw_probe_now_ops = {.set = cetrafs_caw_probe_now_set};
+module_param_cb(caw_probe_now, &cetrafs_caw_probe_now_ops, NULL, CETRAFS_TEST_PARAM_PERM(0200));
+MODULE_PARM_DESC(caw_probe_now, "TEST ONLY: run the caw_probe report on this device now");
 
 const char *cetrafs_caw_class_name(enum cetrafs_caw_class klass)
 {
@@ -709,6 +741,123 @@ static int cetrafs_caw_vpd_b0(struct scsi_device *sdev, unsigned char *vpd)
         if (vpd[i] == 0xB0)
             return -EIO; /* listed, and still not given: not an answer */
     return -ENODATA;
+}
+
+/*
+ * The probe on a multipath map that holds no cetrafs volume yet.
+ *
+ * Discovery sends CAW down a path only once the path is proven to map
+ * the device 1:1, and the proof is the volume's superblock read both
+ * ways (cetrafs_dmpath_identical()). Before mkfs there is none, every
+ * path was refused, and the probe said class=none on a LUN that has
+ * COMPARE AND WRITE -- the very check an admin runs before mkfs. The
+ * mount keeps the proof; this diagnostic asks each SCSI path of the
+ * map's size for its own Block Limits page instead, and says that the
+ * path's identity is checked at mount. Nothing is written or sent but
+ * INQUIRY.
+ *
+ * true: handled (logged). false: not a stacked device, or it carries a
+ * volume, or its block 0 could not be read -- the usual discovery runs.
+ */
+/* TEST ONLY: the probe as before, a blank map's paths unreported
+ * (tests/kernel/caw_probe_blank_multipath.sh's control). */
+static bool cetrafs_caw_probe_blank_off;
+cetrafs_test_param(caw_probe_blank_off, cetrafs_caw_probe_blank_off, bool, 0644);
+MODULE_PARM_DESC(caw_probe_blank_off, "TEST ONLY: the probe does not report a blank multipath map's paths");
+
+static bool cetrafs_caw_probe_blank_stack(struct block_device *bdev, const char *name)
+{
+    dev_t devs[CETRAFS_DM_MAX_SLAVES];
+    unsigned int n = 0, i, nscsi = 0, max_caw = UINT_MAX;
+    bool unknown = false;
+    struct scsi_device *sdev;
+    unsigned char *vpd;
+    void *buf;
+    u64 off;
+
+    if (READ_ONCE(cetrafs_caw_probe_blank_off) || bdev_is_partition(bdev))
+        return false;
+    sdev = cetrafs_caw_get_sdev(bdev);
+    if (sdev) {
+        scsi_device_put(sdev);
+        return false; /* SCSI itself: discovery asks it directly */
+    }
+    if (cetrafs_dm_underlying(bdev, devs, ARRAY_SIZE(devs), &n) || !n)
+        return false;
+
+    /* A volume (block 0, or its copy where a wipe leaves it): the mount's
+     * own discovery is the answer, identity check included. */
+    buf = kmalloc(CETRAFS_BLOCK_SIZE, GFP_KERNEL);
+    if (!buf)
+        return false;
+    for (off = 0; off <= CETRAFS_SB_REPLICA_NR * CETRAFS_BLOCK_SIZE; off += CETRAFS_SB_REPLICA_NR * CETRAFS_BLOCK_SIZE) {
+        if (off + CETRAFS_BLOCK_SIZE > bdev_nr_bytes(bdev))
+            break;
+        if (bdev_rw_virt(bdev, off >> SECTOR_SHIFT, buf, CETRAFS_BLOCK_SIZE, REQ_OP_READ) ||
+            cetrafs_le32(((cetrafs_superblock_t *) buf)->magic) == CETRAFS_MAGIC) {
+            kfree(buf);
+            return false;
+        }
+    }
+    kfree(buf);
+
+    vpd = kzalloc(64, GFP_KERNEL);
+    if (!vpd)
+        return false;
+    for (i = 0; i < n; i++) {
+        struct file *pf = bdev_file_open_by_dev(devs[i], BLK_OPEN_READ, NULL, NULL);
+        struct block_device *pb;
+        u32 got = 0;
+        int rc;
+
+        if (IS_ERR(pf)) {
+            pr_info("caw probe: %s: path %u:%u cannot be opened: %ld\n", name, MAJOR(devs[i]), MINOR(devs[i]),
+                    PTR_ERR(pf));
+            unknown = true;
+            continue;
+        }
+        pb = file_bdev(pf);
+        /* A multipath map is its paths' size; anything else is another
+         * kind of map (an offset, a segment), not a path of this one. */
+        if (bdev_nr_sectors(pb) != bdev_nr_sectors(bdev)) {
+            pr_info("caw probe: %s: %pg is not the map's size -- not a path of it\n", name, pb);
+            fput(pf);
+            continue;
+        }
+        sdev = cetrafs_caw_get_sdev(pb);
+        if (!sdev) {
+            pr_info("caw probe: %s: %pg is not a SCSI device\n", name, pb);
+            fput(pf);
+            continue;
+        }
+        memset(vpd, 0, 64);
+        rc = cetrafs_caw_vpd_b0(sdev, vpd);
+        if (rc == 0)
+            got = vpd[5];
+        else if (rc != -ENODATA)
+            unknown = true;
+        if (rc == 0 || rc == -ENODATA) {
+            pr_info("caw probe: %s: path %pg -> class=scsi max_caw_blocks=%u\n", name, pb, got);
+            nscsi++;
+            max_caw = min(max_caw, got);
+        } else {
+            pr_info("caw probe: %s: path %pg did not answer for its Block Limits VPD page (%d)\n", name, pb, rc);
+        }
+        scsi_device_put(sdev);
+        fput(pf);
+    }
+    kfree(vpd);
+
+    if (unknown)
+        pr_info("caw probe: discover(%s) failed: a path could not be asked\n", name);
+    else if (!nscsi)
+        pr_info("caw probe: %s -> class=none logical_block_size=%u max_caw_blocks=0 (atomic CAW unavailable)\n",
+                name, bdev_logical_block_size(bdev));
+    else
+        pr_info("caw probe: %s -> class=scsi logical_block_size=%u max_caw_blocks=%u (atomic CAW %s; no cetrafs "
+                "volume on it yet, so a mount checks that the path maps it 1:1 before sending CAW down it)\n",
+                name, bdev_logical_block_size(bdev), max_caw, max_caw ? "available" : "unavailable");
+    return true;
 }
 
 /*
