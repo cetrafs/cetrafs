@@ -710,6 +710,8 @@ stale_secs:stale window for new mounts; refused above 240, clamped 3..240 and to
 handback_grace_secs:how long a Zone Group in use keeps its empty Block Groups for new mounts; clamped 30..1800 (cetrafs_handback_grace_default); space only, a kept group stays owned by this node either way
 node_uuid:load-time only (0444): this node identity
 pf_full_backoff_ms:pending-free queue backoff (latency)
+prezero_units:size of the stock of sparse units zeroed ahead (performance); 0 is off, first writes zero inline as before; clamped to 1024 (cetrafs_pz_target)
+prezero_idle_secs:how long an unused zeroed stock is kept before it is freed; clamped 1..86400, space only (cetrafs_pz_work)
 pf_drain_min_ms:pending-free drain rate limit (latency)
 lock_yield_wait_ms:how long an open waits for a background defrag to yield (latency); killable, clamped to 10 min, 0 refuses at once as before
 own_claim_resweep_secs:delay of the late own-claim sweep; every clear is judged under the inode lock_mutex, 0 (off) leaves stray claims as they were'
@@ -805,6 +807,7 @@ scrub.c|s->work|cancel_delayed_work_sync(&s->work)|cetrafs_scrub_stop(
 heartbeat.c|hb->work|cancel_delayed_work_sync(&hb->work)|cetrafs_heartbeat_stop(
 heartbeat.c|hb->maint|cancel_delayed_work_sync(&hb->maint)|cetrafs_heartbeat_stop(
 discard.c|d->dwork|cancel_delayed_work_sync(&d->dwork)|cetrafs_inline_discard_close(
+prezero.c|p->dwork|cancel_delayed_work_sync(&p->dwork)|cetrafs_prezero_close(
 '
 UNDRAINED=""
 SHARED_SEEN=""
@@ -1093,7 +1096,7 @@ spin_lines() { # <files...>: file:line:code for every line run with a spinlock h
     }' "$@"
 }
 SPIN_SLEEPERS_RE='\b(msleep|usleep_range|ssleep|mutex_lock[a-z_]*|down|down_[a-z_]+|wait_event[a-z_]*|wait_for_[a-z_]+|schedule(_timeout[a-z_]*|_hrtimeout[a-z_]*)?|cond_resched|lock_buffer|wait_on_buffer|[a-z_]*bread[a-z_]*|submit_bh|sync_dirty_buffer|iput|brelse|vmalloc|kvmalloc|copy_(to|from)_user|cancel_[a-z_]*_sync|flush_[a-z_]+|synchronize_[a-z_]+)\('
-SPIN_OK='cetrafs_test_take cetrafs_resv_chunks cetrafs_resv_left_locked cetrafs_atime_disk cetrafs_bgc_drained cetrafs_ctime_disk cetrafs_mtime_disk cetrafs_peer_window_floor_secs cetrafs_run_left cetrafs_sb_own_renewal_overdue cetrafs_defq_put_locked cetrafs_defq_take_locked cetrafs_deferred_on_list cetrafs_deferred_eager cetrafs_ext_key_matches cetrafs_xmap_key_matches cetrafs_xmap_lookup_locked cetrafs_inode_deferred cetrafs_inode_fd_copy cetrafs_inode_get_generation cetrafs_inode_wb_failed cetrafs_le16 cetrafs_le32 cetrafs_le64 cetrafs_nswait_is_current cetrafs_pending_any cetrafs_resv_publish cetrafs_resv_unpublish cetrafs_row_mark_of cetrafs_row_mark_same cetrafs_sb_bg_discard_pending_ignored cetrafs_sb_layout_of cetrafs_sb_stale_secs'
+SPIN_OK='cetrafs_test_take cetrafs_pz_kick_locked cetrafs_sb_bg_is_ours cetrafs_pz_target cetrafs_resv_chunks cetrafs_resv_left_locked cetrafs_atime_disk cetrafs_bgc_drained cetrafs_ctime_disk cetrafs_mtime_disk cetrafs_peer_window_floor_secs cetrafs_run_left cetrafs_sb_own_renewal_overdue cetrafs_defq_put_locked cetrafs_defq_take_locked cetrafs_deferred_on_list cetrafs_deferred_eager cetrafs_ext_key_matches cetrafs_xmap_key_matches cetrafs_xmap_lookup_locked cetrafs_inode_deferred cetrafs_inode_fd_copy cetrafs_inode_get_generation cetrafs_inode_wb_failed cetrafs_le16 cetrafs_le32 cetrafs_le64 cetrafs_nswait_is_current cetrafs_pending_any cetrafs_resv_publish cetrafs_resv_unpublish cetrafs_row_mark_of cetrafs_row_mark_same cetrafs_sb_bg_discard_pending_ignored cetrafs_sb_layout_of cetrafs_sb_stale_secs'
 SL="$(spin_lines "$K"/*.c)"
 [ "$(wc -l <<<"$SL")" -gt 100 ] || fail "class 19 spinlock: setup -- only $(wc -l <<<"$SL") lines found under a spinlock (the scan no longer matches)"
 SPIN_BAD="$(grep -E "$SPIN_SLEEPERS_RE" <<<"$SL" | grep -vE 'GFP_ATOMIC|GFP_NOWAIT' | head -5 || true)"
@@ -2052,6 +2055,7 @@ file.c:cetrafs_lock_foreign_user_settled:early refusal of a punch; an error fall
 inode.c:cetrafs_node_get_entry:acts (judges the create gone) only on success; an error keeps the record
 ioutil.c:cetrafs_journal_node_is_dirty:true branch excuses a tear; an error counts it as damage, the strict answer
 node.c:cetrafs_node_entry_blank:returns bool, not an error
+file.c:cetrafs_sparse_unit_alloc:acts (skips the inline zeroing) only on success with a unit from the zeroed stock; an error allocates no unit and the block goes alone
 file.c:cetrafs_inode_xmap_current:returns bool, not an error; false only starts a build, which publishes nothing the generation and move checks refuse'
 failopen_sites() {
     for f in "$@"; do
@@ -2728,6 +2732,7 @@ cetrafs_alloc_data_block below:one-group-full-the-pick-chooses-again
 cetrafs_alloc_data_block_near below:one-group-full-the-pick-chooses-again
 cetrafs_alloc_data_run_resv below:one-group-has-no-run
 cetrafs_alloc_pick_run_resv final:defrag-only-cannot-defrag-now-is-not-user-visible
+cetrafs_pz_alloc_batch final:no-owned-group-keeps-the-margin-the-stock-stays-short-and-first-writes-zero-inline-never-user-visible
 cetrafs_sparse_unit_other_bg final:no-owned-group-has-a-unit-long-run-the-block-goes-alone-through-the-pick-which-claims-and-waits
 cetrafs_bg_claim_free below:nothing-to-claim-the-pick-goes-on-to-wait-for-a-release
 cetrafs_find_run_blk below:one-bitmap
@@ -2961,6 +2966,7 @@ cetrafs_patch_open own:punches-its-own-copy-of-a-leaf-with-do_free-false-nothing
 cetrafs_inode_set_reservation own:a-reservation-run-never-published
 cetrafs_inode_drop_reservation own:the-unused-rest-of-a-reservation-run
 cetrafs_tree_resv_release own:the-unused-tree-block-reserve-of-a-convert-never-published
+cetrafs_pz_batch_end own:units-of-the-zeroed-stock-never-named-by-a-file-freed-while-still-registered
 cetrafs_evict_inode recheck:cetrafs_free_inode_begin
 __cetrafs_truncate_shrink recheck:cetrafs_rebuild_free_old
 cetrafs_fallocate recheck:cetrafs_rebuild_free_old
@@ -3092,6 +3098,7 @@ file.c:cetrafs_falloc_run_give_back_span:a fallocate run remainder, never writte
 scrub.c:scrub_free_confirmed:a block re-read unreferenced, under the reservation recheck
 file.c:__cetrafs_get_block:a regular file'"'"'s sparse unit its failed append never put on the device (a leaf edit is held back; that fails only on a torn-down mount or leaf_defer_off)
 file.c:cetrafs_sparse_unit_zero:a sparse unit whose zeroing failed, freed before it is appended -- nothing on the device names it
+prezero.c:cetrafs_pz_batch_end:units of the zeroed stock, allocated ahead of need and named by no file -- a unit leaves the batch before a file can name it
 alloc.c:cetrafs_bg_release_one:TEST ONLY (release_noop_free): a free of a block already free'
 DOFREE_OK='file.c:__cetrafs_truncate_shrink:after the record CAS that publishes the new tree
 file.c:cetrafs_fallocate:the punch, after the record CAS that publishes the new tree'
@@ -3218,7 +3225,8 @@ file.c:cetrafs_patch_open:punches its own copy of a leaf with do_free false, not
 dir.c:cetrafs_mkdir_locked:a dirent block it allocated and never published
 lock.c:cetrafs_inode_set_reservation:a reservation run, never published
 lock.c:cetrafs_inode_drop_reservation:the unused rest of a reservation run, never published
-lock.c:cetrafs_tree_resv_release:the unused tree-block reserve of a convert, never published (FD-1)'
+lock.c:cetrafs_tree_resv_release:the unused tree-block reserve of a convert, never published (FD-1)
+prezero.c:cetrafs_pz_batch_end:units of the zeroed stock, never published, held in the reservation registry until freed (H2)'
 free_callers() {
     for f in "$@"; do
         awk -v F="$(basename "$f")" '
@@ -3436,7 +3444,9 @@ log "checking every discard is issued through the one range-checked issuer"
 # the root directory and every file). cetrafs_discard_issue() checks the
 # range against the Block Group's data region and resolves both ends; a
 # second caller of the block layer's discard would skip that.
-DISC="$(awk '/^(static )?(int|long|void) [a-z_]+\(/ { fn = $0 } /blkdev_issue_(discard|secure_erase|zeroout)|__blkdev_issue_discard/ && fn !~ /cetrafs_(discard|zeroout)_issue\(/ { print FILENAME ":" FNR }' $(ls "$K"/*.c | grep -v '\.mod\.c$') || true)"
+# cetrafs_zeroout_issue_split() is the zeroout issuer: the same check,
+# once over the run, before its pieces go out.
+DISC="$(awk '/^(static )?(int|long|void) [a-z_]+\(/ { fn = $0 } /blkdev_issue_(discard|secure_erase|zeroout)|__blkdev_issue_discard/ && fn !~ /cetrafs_(discard_issue|zeroout_issue(_split)?)\(/ { print FILENAME ":" FNR }' $(ls "$K"/*.c | grep -v '\.mod\.c$') || true)"
 NDISC="$(grep -c 'blkdev_issue_discard' "$K"/discard.c || true)"
 [ "$NDISC" -ge 1 ] || fail "discard issuer: no blkdev_issue_discard in discard.c -- the scan is not seeing the issuer"
 [ -z "$DISC" ] && pass "discard issuer: blkdev_issue_discard/zeroout appear only in the range-checked issuers (discard.c)" ||
@@ -3779,7 +3789,7 @@ rm -rf "$TK_P"
 TK_PROD="alloc_run_blocks alloc_run_max_blocks auto_defrag auto_defrag_interval_secs auto_defrag_max_avg_kib
 auto_defrag_min_extents auto_defrag_min_mib auto_defrag_min_pct
 auto_defrag_quiet_secs bg_sweep_min_secs caw_probe dio_fill_holes ext_cache handback_grace_secs hb_interval_secs lock_yield_wait_ms
-node_uuid own_claim_resweep_secs pf_drain_min_ms pf_full_backoff_ms scrub scrub_gap_secs scrub_interval_secs
+node_uuid own_claim_resweep_secs pf_drain_min_ms pf_full_backoff_ms prezero_idle_secs prezero_units scrub scrub_gap_secs scrub_interval_secs
 space_wait_secs stale_secs trim_quarantine_secs"
 tk_unlocked() {
     python3 - "$1" <<'PY'

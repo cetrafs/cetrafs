@@ -503,6 +503,15 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "sparse_units: %llu\n", atomic64_read(&cetrafs_sparse_units));
     seq_printf(m, "sparse_unit_zero_failed: %llu\n", atomic64_read(&cetrafs_sparse_unit_zero_failed));
     seq_printf(m, "sparse_unit_elsewhere: %llu\n", atomic64_read(&cetrafs_sparse_unit_elsewhere));
+    seq_printf(m, "prezero_held: %u\n", cetrafs_prezero_held(sb));
+    seq_printf(m, "prezero_taken: %llu\n", atomic64_read(&cetrafs_prezero_taken));
+    seq_printf(m, "prezero_misses: %llu\n", atomic64_read(&cetrafs_prezero_misses));
+    seq_printf(m, "prezero_refilled: %llu\n", atomic64_read(&cetrafs_prezero_refilled));
+    seq_printf(m, "prezero_zero_failed: %llu\n", atomic64_read(&cetrafs_prezero_zero_failed));
+    seq_printf(m, "prezero_pressure_freed: %llu\n", atomic64_read(&cetrafs_prezero_pressure_freed));
+    seq_printf(m, "prezero_expired: %llu\n", atomic64_read(&cetrafs_prezero_expired));
+    seq_printf(m, "prezero_close_freed: %llu\n", atomic64_read(&cetrafs_prezero_close_freed));
+    seq_printf(m, "prezero_left: %llu\n", atomic64_read(&cetrafs_prezero_left));
     seq_printf(m, "dio_hole_runs: %llu\n", atomic64_read(&cetrafs_dio_hole_runs));
     seq_printf(m, "dio_hole_run_blocks: %llu\n", atomic64_read(&cetrafs_dio_hole_run_blocks));
     seq_printf(m, "hole_cache_hits: %llu\n", atomic64_read(&cetrafs_hole_cache_hits));
@@ -530,6 +539,13 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "xmap_builds: %llu\n", atomic64_read(&cetrafs_xmap_builds));
     seq_printf(m, "xmap_refused: %llu\n", atomic64_read(&cetrafs_xmap_refused));
     seq_printf(m, "xmap_build_fails: %llu\n", atomic64_read(&cetrafs_xmap_build_fails));
+    seq_printf(m, "xmap_carried: %llu\n", atomic64_read(&cetrafs_xmap_carried));
+    seq_printf(m, "xmap_carry_refused: %llu\n", atomic64_read(&cetrafs_xmap_carry_refused));
+    seq_printf(m, "xmap_carry_refused_why: nomap=%llu retired=%llu drop=%llu stamp=%llu shape=%llu full=%llu overlap=%llu\n",
+               atomic64_read(&cetrafs_xmap_carry_why[0]), atomic64_read(&cetrafs_xmap_carry_why[1]),
+               atomic64_read(&cetrafs_xmap_carry_why[2]), atomic64_read(&cetrafs_xmap_carry_why[3]),
+               atomic64_read(&cetrafs_xmap_carry_why[4]), atomic64_read(&cetrafs_xmap_carry_why[5]),
+               atomic64_read(&cetrafs_xmap_carry_why[6]));
     seq_printf(m, "file_cache_reconciles: %llu\n", atomic64_read(&cetrafs_file_cache_reconciles));
     seq_printf(m, "file_cache_cold_parked: %u\n", cetrafs_sb_cold_parked_count(sb));
     seq_printf(m, "lock_suspends: %llu\n", atomic64_read(&cetrafs_lock_suspends));

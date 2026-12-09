@@ -534,8 +534,23 @@ int cetrafs_discard_space_probe(struct super_block *sb, unsigned int *tries)
  */
 int cetrafs_zeroout_issue(struct super_block *sb, u64 lba, u64 count, bool unmap, bool witness)
 {
+    return cetrafs_zeroout_issue_split(sb, lba, count, unmap, witness, count);
+}
+
+/*
+ * cetrafs_zeroout_issue(), with the run sent as commands of at most
+ * 'chunk' blocks ALL IN FLIGHT AT ONCE, waited for together: a run the
+ * device would take as one or two large commands is spread over its
+ * queues and paths instead (the prezero refill, prezero.c). Same checks,
+ * once, over the whole run; the first error any piece reports is the
+ * answer, after every piece already sent has completed.
+ */
+int cetrafs_zeroout_issue_split(struct super_block *sb, u64 lba, u64 count, bool unmap, bool witness, u64 chunk)
+{
+    struct bio *bio = NULL;
+    u64 done;
     u32 bg_id;
-    int ret;
+    int ret = 0, wret;
 
     if (!count)
         return 0;
@@ -546,9 +561,23 @@ int cetrafs_zeroout_issue(struct super_block *sb, u64 lba, u64 count, bool unmap
     ret = cetrafs_issue_range_ok(sb, "zeroout", bg_id, lba, count);
     if (ret)
         return ret;
-    return blkdev_issue_zeroout(sb->s_bdev, (sector_t) lba * (CETRAFS_BLOCK_SIZE >> SECTOR_SHIFT),
-                                (sector_t) count * (CETRAFS_BLOCK_SIZE >> SECTOR_SHIFT), GFP_NOFS,
-                                BLKDEV_ZERO_NOFALLBACK | (unmap ? 0 : BLKDEV_ZERO_NOUNMAP));
+    if (!chunk || chunk >= count)
+        return blkdev_issue_zeroout(sb->s_bdev, (sector_t) lba * (CETRAFS_BLOCK_SIZE >> SECTOR_SHIFT),
+                                    (sector_t) count * (CETRAFS_BLOCK_SIZE >> SECTOR_SHIFT), GFP_NOFS,
+                                    BLKDEV_ZERO_NOFALLBACK | (unmap ? 0 : BLKDEV_ZERO_NOUNMAP));
+    for (done = 0; done < count && !ret; done += chunk)
+        ret = __blkdev_issue_zeroout(sb->s_bdev, (sector_t) (lba + done) * (CETRAFS_BLOCK_SIZE >> SECTOR_SHIFT),
+                                     (sector_t) min(chunk, count - done) * (CETRAFS_BLOCK_SIZE >> SECTOR_SHIFT),
+                                     GFP_NOFS, &bio, BLKDEV_ZERO_NOFALLBACK | (unmap ? 0 : BLKDEV_ZERO_NOUNMAP));
+    if (bio) {
+        /* Wait for what was sent even when a later piece failed to start:
+         * nothing of this run may still be in flight when we return. */
+        wret = submit_bio_wait(bio);
+        bio_put(bio);
+        if (!ret)
+            ret = wret;
+    }
+    return ret;
 }
 
 /* Would cetrafs_discard_handback(pending=false) send anything? */

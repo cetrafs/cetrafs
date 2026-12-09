@@ -2585,28 +2585,50 @@ static unsigned int cetrafs_xmap_build_stall_ms;
 cetrafs_test_param(xmap_build_stall_ms, cetrafs_xmap_build_stall_ms, uint, 0644);
 MODULE_PARM_DESC(xmap_build_stall_ms, "TEST ONLY: pause a read-path map build between its walk and its publish");
 
+/* TEST ONLY: a build never takes the tree lock (as before the carry). */
+static bool cetrafs_xmap_build_unlocked;
+cetrafs_test_param(xmap_build_unlocked, cetrafs_xmap_build_unlocked, bool, 0644);
+MODULE_PARM_DESC(xmap_build_unlocked, "TEST ONLY: the read path's map is built without trying the tree lock");
+
 static noinline void cetrafs_xmap_build(struct inode *inode, const cetrafs_inode_t *raw, unsigned int move_seq,
                                         u32 gen)
 {
-    u32 max = READ_ONCE(cetrafs_xmap_max_runs), i, n = 0;
+    u32 max = READ_ONCE(cetrafs_xmap_max_runs), i, n = 0, cap;
     unsigned long pause = HZ / 20;
+    bool tree_locked = false;
     struct cetrafs_inode_extents ex;
     struct cetrafs_smap *m;
     int ret;
 
     if (!max)
         goto out;
+    /*
+     * Shared on the tree lock, when it can be had without waiting: a
+     * first write appends a unit under it held exclusively, so no append
+     * lands between this walk and the store, and the map it stores is
+     * current for the record it carries on from (cetrafs_inode_xmap_carry()).
+     * Built while a unit went in every ~2 ms, a map was out of date before
+     * it was stored and every carry after it was refused. Only tried:
+     * this runs where the lock may already be held (writeback), and a map
+     * built without it is what was built before.
+     */
+    tree_locked = !READ_ONCE(cetrafs_xmap_build_unlocked) && down_read_trylock(&inode->i_mapping->invalidate_lock);
     ret = cetrafs_inode_extents_get_for(inode, raw, &ex, true, max); /* reports the map only */
     if (ret) {
         if (ret == -E2BIG)
             pause = 30 * HZ; /* past the cap: not worth flattening again soon */
         goto fail;
     }
-    m = kvmalloc(struct_size(m, runs, max_t(u32, ex.entries, 1)), GFP_NOFS);
+    /* Room for the units this node's own first writes add to it
+     * (cetrafs_inode_xmap_carry()); a full map is retired and rebuilt. */
+    cap = max_t(u32, ex.entries, 1);
+    cap = max_t(u32, cap, min_t(u32, max, cap + cap / 2 + 1024));
+    m = kvmalloc(struct_size(m, runs, cap), GFP_NOFS);
     if (!m) {
         cetrafs_inode_extents_put(&ex);
         goto fail;
     }
+    m->cap = cap;
     for (i = 0; i < ex.entries; i++) {
         u64 l = cetrafs_ee_len(&ex.arr[i]);
 
@@ -2645,6 +2667,8 @@ static noinline void cetrafs_xmap_build(struct inode *inode, const cetrafs_inode
 fail:
     atomic64_inc(&cetrafs_xmap_build_fails);
 out:
+    if (tree_locked)
+        up_read(&inode->i_mapping->invalidate_lock);
     cetrafs_inode_xmap_build_end(inode, pause);
 }
 
@@ -7210,8 +7234,32 @@ found:
     return 0;
 }
 
+/* The unit a first write into a sparse hole allocates, in blocks; 0 when
+ * none is (the stock of zeroed units, prezero.c, follows it). */
+u32 cetrafs_sparse_unit_size(void)
+{
+    u32 unit = READ_ONCE(cetrafs_convert_unit_blocks);
+
+    if (READ_ONCE(cetrafs_sparse_unit_off) || unit <= 1 || unit > 256 || !is_power_of_2(unit))
+        return 0;
+    return unit;
+}
+
+/*
+ * *prezeroed: the unit came from the mount's stock of units zeroed ahead
+ * (cetrafs_prezero_take()) and is already zeros on the device; 'hold'
+ * then covers it on the reservation registry until the caller has it in
+ * the map or freed, and the caller unpublishes it.
+ */
+/* TEST ONLY: a write starting a unit after any mapped block keeps the
+ * block path, as before the stream hint (cetrafs_inode_alloc_end()). */
+static bool cetrafs_sparse_unit_seq_by_map;
+cetrafs_test_param(sparse_unit_seq_by_map, cetrafs_sparse_unit_seq_by_map, bool, 0644);
+MODULE_PARM_DESC(sparse_unit_seq_by_map, "TEST ONLY: a first write starting a unit after any mapped block allocates the block alone");
+
 static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t *raw, sector_t iblock,
-                                     enum cetrafs_gb_mode mode, u32 *out_unit, u64 *ws, u64 *ulba)
+                                     enum cetrafs_gb_mode mode, u32 *out_unit, u64 *ws, u64 *ulba,
+                                     struct cetrafs_resv_span *hold, bool *prezeroed)
 {
     struct super_block *sb = inode->i_sb;
     u32 unit = READ_ONCE(cetrafs_convert_unit_blocks), bg_id;
@@ -7228,7 +7276,16 @@ static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t 
      * written zeros beyond its end. */
     if (*ws + unit > CETRAFS_MAX_FILE_BLOCKS || (*ws + unit) * CETRAFS_BLOCK_SIZE > (u64) i_size_read(inode))
         return -EAGAIN;
-    lo = *ws == iblock ? iblock - 1 : *ws; /* the unit, and the block before the write */
+    /* The unit, and -- for a write starting it -- the block before, when
+     * that block is where this node's last allocation in the file ended:
+     * a sequential fill keeps the block path (it merges, and must not
+     * zero what it is about to write). A random first write that only
+     * happens to start a unit after an allocated one is not a stream:
+     * sent down the block path it was the one first write in 128 that
+     * converted, and each convert retired the file's read-path map. */
+    lo = *ws == iblock && (READ_ONCE(cetrafs_sparse_unit_seq_by_map) || cetrafs_inode_alloc_end(inode) == iblock)
+             ? iblock - 1
+             : *ws;
     if (cetrafs_tree_range_mapped(inode, raw, lo, *ws + unit) != 0)
         return -EAGAIN;
     /* The convert widens a unit by zeroing it (WRITE ZEROES). A device
@@ -7236,6 +7293,12 @@ static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t 
      * unit into three extents where a block alone made one (F-18). */
     if (!bdev_write_zeroes_sectors(sb->s_bdev) && !READ_ONCE(cetrafs_sparse_unit_zeroes_check_off))
         return -EAGAIN;
+    /* Zeroed ahead, when the stock has one: no device round trip here. */
+    if (cetrafs_prezero_take(sb, unit, ulba, hold)) {
+        *prezeroed = true;
+        *out_unit = unit;
+        return 0;
+    }
     if (cetrafs_alloc_pick_bg(sb, &bg_id))
         return -EAGAIN;
     ret = cetrafs_alloc_data_run(sb, bg_id, unit, ulba);
@@ -7278,6 +7341,9 @@ static int __cetrafs_get_block(struct inode *inode,
     bool found, merged, uninit = false;
     bool dio_prealloc = false;
     bool born_written = false; /* a sparse unit: zeroed, appended written, nothing to convert */
+    struct cetrafs_xmap_key xpre = {0}; /* born_written: the map key before its append */
+    u32 xgen = 0;
+    u64 xws = 0, xlba = 0;
     bool fresh_record = false, tree_reader = reader; /* B-12: see the record read below */
     u32 prun = 0; /* pending blocks from iblock (see the lookup below) */
     bool relooked = false;
@@ -7708,19 +7774,34 @@ relookup:
     {
         u64 ws = 0, ulba = 0;
         u32 unit = 0;
+        bool prezeroed = false;
+        /* A unit from the zeroed stock stays on the reservation registry,
+         * on this span, until it is in the map or freed: at no instant is
+         * it allocated, unnamed and unregistered (prezero.c). On the
+         * stack: unpublished on every way out of this block. */
+        struct cetrafs_resv_span hold = {.link = LIST_HEAD_INIT(hold.link)};
 
-        if (!cetrafs_sparse_unit_alloc(inode, &raw, iblock, mode, &unit, &ws, &ulba)) {
+        if (!cetrafs_sparse_unit_alloc(inode, &raw, iblock, mode, &unit, &ws, &ulba, &hold, &prezeroed) &&
+            !prezeroed) {
             ret = cetrafs_sparse_unit_zero(sb, ulba, unit);
             if (ret && ret != -EOPNOTSUPP)
                 return ret;
         }
         if (unit && !ret) {
+            /* What the read path's map must have been current for, to be
+             * carried across this append (below, after the stage). */
+            cetrafs_xmap_key_of(&raw, &xpre);
+            xgen = cetrafs_inode_ext_cache_gen(inode);
             ret = cetrafs_tree_append(inode, &raw, ws, ulba, unit, false, &merged, &leaf_count);
             if (ret) {
                 cetrafs_free_data_extent(sb, ulba, unit); /* named by nothing: the append failed */
+                cetrafs_resv_unpublish(sb, &hold);        /* after the free: see prezero.c */
                 return ret;
             }
+            cetrafs_resv_unpublish(sb, &hold); /* in the map now: the shadow names it */
             atomic64_inc(&cetrafs_sparse_units);
+            xws = ws;
+            xlba = ulba;
             lba = ulba + (iblock - ws);
             nalloc = unit;
             born_written = true;
@@ -7973,6 +8054,8 @@ relookup:
     }
 
 allocated:
+    if (S_ISREG(inode->i_mode))
+        cetrafs_inode_set_alloc_end(inode, born_written ? xws + nalloc : (u64) iblock + mapped);
     raw.blocks = cetrafs_cpu_to_le64(cetrafs_le64(raw.blocks) +
                                      (u64) nalloc * (CETRAFS_BLOCK_SIZE / 512)); /* the newly allocated data blocks */
 
@@ -8059,6 +8142,8 @@ allocated:
     } else {
         cetrafs_inode_fd_stage(inode, &raw);
         mark_inode_dirty(inode);
+        if (born_written)
+            cetrafs_inode_xmap_carry(inode, &xpre, xgen, &raw, xws, nalloc, xlba);
     }
 
     inode->i_blocks = cetrafs_le64(raw.blocks);

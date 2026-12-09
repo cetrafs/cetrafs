@@ -813,6 +813,9 @@ struct cetrafs_sb_info {
      * in our own groups and the worker that discards them. From mount
      * to cetrafs_inline_discard_close() in cetrafs_free_sb_info(). */
     struct cetrafs_inline_discard *inline_discard;
+    /* Sparse units zeroed ahead of first writes (prezero.c). From mount
+     * to cetrafs_prezero_close() in cetrafs_free_sb_info(). */
+    struct cetrafs_prezero *prezero;
 
     /* The cross-node whole-file EXCLUSIVE open lock (lock.c): on by
      * default, turned off at mount time with the `nofilelock` option.
@@ -3706,9 +3709,11 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
             const struct cetrafs_fc_info *fci = fc ? fc->fs_private : NULL;
 
             sbi->inline_discard = cetrafs_inline_discard_create(sb, fci && fci->inline_discard);
+            sbi->prezero = cetrafs_prezero_create(sb);
         }
-        if (!sbi->layout || !sbi->inline_discard) {
+        if (!sbi->layout || !sbi->inline_discard || !sbi->prezero) {
             cetrafs_inline_discard_destroy(sbi->inline_discard);
+            cetrafs_prezero_destroy(sbi->prezero);
             cetrafs_layout_free_chain(sbi->layout);
             bitmap_free(sbi->alloc_shadow);
             kfree(sbi->zg_pf_residue);
@@ -4905,6 +4910,12 @@ bool cetrafs_free_sb_info(struct super_block *sb)
      * the evictions, the scrub, defrag and the heartbeat's queue drain,
      * all finished by now. Nothing queues after this (rule 20). */
     cetrafs_inline_discard_close(sbi->inline_discard);
+    /* The zeroed stock: its refill allocates and zeroes, and its units
+     * go back to the allocator here, BEFORE the final bitmap and
+     * free-count flush below -- or stay allocated for the scrub if the
+     * mount is stopped (cetrafs_prezero_close()). The writers that take
+     * from it are gone: every inode was evicted before put_super. */
+    cetrafs_prezero_close(sbi->prezero);
     /*
      * A stopped mount -- fenced, its lease lost, a fatal error -- writes
      * NOTHING on the way out (docs/internal/ERRORS.md). The journal park
@@ -5117,6 +5128,8 @@ departed:
     xa_destroy(&sbi->discard_pending);
     cetrafs_inline_discard_destroy(sbi->inline_discard); /* closed above; a late free found it closed */
     sbi->inline_discard = NULL;
+    cetrafs_prezero_destroy(sbi->prezero); /* closed above */
+    sbi->prezero = NULL;
     /* Last: every work item that could read the layout is drained above
      * (rule 20). The raw copy used to be freed before lease_work and
      * stop_work were cancelled. */
@@ -7758,6 +7771,13 @@ struct cetrafs_inline_discard *cetrafs_sb_inline_discard(struct super_block *sb)
     struct cetrafs_sb_info *sbi = sb ? sb->s_fs_info : NULL;
 
     return sbi ? sbi->inline_discard : NULL;
+}
+
+struct cetrafs_prezero *cetrafs_sb_prezero(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb ? sb->s_fs_info : NULL;
+
+    return sbi ? sbi->prezero : NULL;
 }
 
 void cetrafs_sb_set_discard_enabled(struct super_block *sb, bool on)

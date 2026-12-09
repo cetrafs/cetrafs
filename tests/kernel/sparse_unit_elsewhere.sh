@@ -49,6 +49,7 @@ ct_param_set alloc_run_blocks 0
 ct_param_set convert_unit_blocks 128
 ct_param_set sparse_unit_off 0
 ct_param_set sparse_unit_one_bg 0
+ct_param_set prezero_units 0 # the inline path's placement: a stock unit comes from wherever the stock was cut
 # The setup empties group 2 (the poison file's rm) and relies on it
 # still being ours at the scatter: an empty group or Zone Group can be
 # handed back by the heartbeat meanwhile, and then no other group is

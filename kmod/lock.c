@@ -541,6 +541,11 @@ struct cetrafs_inode_info {
      * as dirent_seq_cached above. */
     u64 file_seq_cached;
     u64 file_seq_noted_at; /* this mount's stamp clock when file_seq_cached was noted (TEST ONLY age compare) */
+    /* The logical block after this node's last allocation in the file: a
+     * write starting a sparse unit right there is a stream continuing, and
+     * keeps the block path (cetrafs_sparse_unit_alloc()). A hint only --
+     * it picks between two correct paths -- so read and written racily. */
+    u64 alloc_end;
     /* A tree boundary's claim on the record (leafdefer.c, F-71) stamps
      * it as this node's. claims[] keeps the recent ones, each with the
      * stamp it replaced -- a peer's, possibly never seen here -- and
@@ -1018,6 +1023,98 @@ void cetrafs_inode_xmap_store(struct inode *inode, const cetrafs_inode_t *raw, s
         cetrafs_smap_put(old);
 }
 
+void cetrafs_xmap_key_of(const cetrafs_inode_t *raw, struct cetrafs_xmap_key *k)
+{
+    k->seq = cetrafs_le64(raw->file_seq);
+    k->blocks = cetrafs_le64(raw->blocks);
+    k->depth = cetrafs_le16(raw->eh.eh_depth);
+    k->entries = cetrafs_le16(raw->eh.eh_entries);
+}
+
+atomic64_t cetrafs_xmap_carried = ATOMIC64_INIT(0);
+atomic64_t cetrafs_xmap_carry_refused = ATOMIC64_INIT(0);
+/* Why: no map, retired, a drop since, another stamp, another shape, full, overlap. */
+atomic64_t cetrafs_xmap_carry_why[7];
+
+/* TEST ONLY: a carry moves the key and leaves the run out -- the negative
+ * control of tests/kernel/ext_xmap_carry.sh (the map then answers "hole"
+ * for a block the tree has). */
+static bool cetrafs_xmap_carry_drop_run;
+cetrafs_test_param(xmap_carry_drop_run, cetrafs_xmap_carry_drop_run, bool, 0644);
+MODULE_PARM_DESC(xmap_carry_drop_run, "TEST ONLY: carrying the read path's map across an append leaves the run out");
+
+/*
+ * Carry the read path's map across THIS node's append of one written run
+ * [block, block + len) -> lba: the sparse unit of a first write
+ * (cetrafs_get_block()). Without it every unit a file gained retired the
+ * map -- 450 times a second under a random first-write load -- and every
+ * write in between walked a tree of unordered leaves, 59% of the writer's
+ * CPU on an 18,000-extent file.
+ *
+ * Exact, not approximate: the map is moved only if it was current for
+ * 'pre' -- the record the append started from, under the same key the
+ * lookup trusts -- and no drop came since 'gen' was sampled before the
+ * append. The caller holds the tree lock exclusively (invalidate_lock),
+ * so between 'pre' and 'post' the tree changed by this run and nothing
+ * else; the new map is the old one plus the run, keyed to 'post'. Any
+ * doubt -- no room, a run it would overlap -- retires the map instead,
+ * which is what happened to it before.
+ */
+void cetrafs_inode_xmap_carry(struct inode *inode, const struct cetrafs_xmap_key *pre, u32 gen,
+                              const cetrafs_inode_t *post, u64 block, u32 len, u64 lba)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+    struct cetrafs_smap *m;
+    u32 lo = 0, hi, why;
+
+    if (!len)
+        return;
+    spin_lock(&ci->resv_lock);
+    m = ci->xmap;
+    why = !m ? 0 : (!ci->xmap_valid || m->overlap) ? 1 : ci->ext_gen != gen ? 2 : ci->xmap_key_seq != pre->seq ? 3
+        : (ci->xmap_key_blocks != pre->blocks || ci->xmap_key_depth != pre->depth || ci->xmap_key_entries != pre->entries) ? 4
+        : 7;
+    if (why < 7)
+        goto refuse; /* not current for 'pre': nothing to carry */
+    why = 5;
+    if (m->n >= m->cap)
+        goto retire;
+    why = 6;
+    /* the first run starting after 'block' */
+    hi = m->n;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+
+        if (m->runs[mid].start <= block)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if ((lo && m->runs[lo - 1].start + m->runs[lo - 1].len > block) || (lo < m->n && m->runs[lo].start < block + len))
+        goto retire; /* the map already has some of it: not ours to explain */
+    if (!READ_ONCE(cetrafs_xmap_carry_drop_run)) {
+        memmove(&m->runs[lo + 1], &m->runs[lo], (size_t) (m->n - lo) * sizeof(m->runs[0]));
+        m->runs[lo].start = block;
+        m->runs[lo].len = len;
+        m->runs[lo].phys = lba;
+        m->runs[lo].uninit = false;
+        m->n++;
+    }
+    ci->xmap_key_seq = cetrafs_le64(post->file_seq);
+    ci->xmap_key_blocks = cetrafs_le64(post->blocks);
+    ci->xmap_key_depth = cetrafs_le16(post->eh.eh_depth);
+    ci->xmap_key_entries = cetrafs_le16(post->eh.eh_entries);
+    spin_unlock(&ci->resv_lock);
+    atomic64_inc(&cetrafs_xmap_carried);
+    return;
+retire:
+    ci->xmap_valid = false;
+refuse:
+    spin_unlock(&ci->resv_lock);
+    atomic64_inc(&cetrafs_xmap_carry_refused);
+    atomic64_inc(&cetrafs_xmap_carry_why[why]);
+}
+
 /* At close and evict, with the sorted map of fiemap/SEEK. */
 void cetrafs_inode_xmap_drop(struct inode *inode)
 {
@@ -1455,6 +1552,16 @@ void cetrafs_inode_note_local_file_seq(struct inode *inode, u64 seq)
 
 /* When the note above was taken, on this mount's stamp clock. Read only
  * by the TEST ONLY age compare (refresh_seq_age_compare). */
+u64 cetrafs_inode_alloc_end(struct inode *inode)
+{
+    return READ_ONCE(CETRAFS_I(inode)->alloc_end);
+}
+
+void cetrafs_inode_set_alloc_end(struct inode *inode, u64 end)
+{
+    WRITE_ONCE(CETRAFS_I(inode)->alloc_end, end);
+}
+
 u64 cetrafs_inode_local_file_seq_at(struct inode *inode)
 {
     return CETRAFS_I(inode)->file_seq_noted_at;
@@ -1900,6 +2007,7 @@ static void cetrafs_inode_identity_init_ci(struct cetrafs_inode_info *ci)
     ci->lock_suspended = false;
     ci->dirent_seq_cached = U64_MAX;
     ci->file_seq_cached = U64_MAX;
+    ci->alloc_end = 0;
     memset(ci->claims, 0, sizeof(ci->claims));
     ci->claim_next = 0;
     atomic_set(&ci->tree_cold_marks, 0);

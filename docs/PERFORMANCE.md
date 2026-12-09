@@ -972,7 +972,7 @@ matters: fio, and qemu's `io_uring` and `native` engines, submit every
 write of a disk from ONE thread, so the zeroing sits on that thread's
 submission path wherever the lock is. Only zeroing off the submission
 path entirely (an async chain, which needs iomap, or a background pool
-of zeroed runs) would help, and neither is worth its complexity here.
+of zeroed runs) would help. The pool was built later: section 32.
 A raw-device probe of the same array: a WRITE ZEROES costs 200-350 us
 idle at any size from 64 KiB to 4 MiB, and the array runs them one at a
 time (2,000-3,000 a second however many are queued), with or without
@@ -1093,6 +1093,68 @@ never stale after a punch, shrink and regrow, with a stale-map control;
 a build across a tree move refused, with the move check off as the
 control) and `tests/kernel/ext_cache_fill_fenced.sh`, which runs its
 drop-during-fill race against the map as well as the ring.
+
+## 32. First writes take a unit zeroed ahead
+
+Section 28's one WRITE ZEROES still ran under the allocating write's
+exclusive lock, on the submitting thread. Now each mount keeps a stock
+of units zeroed in the background (`prezero.c`, `prezero_units`, 128 by
+default: 64 MiB per mount at the 512 KiB unit), and a first write takes
+one already zeroed; with the stock empty it zeroes inline as before.
+The stock is refilled below half: up to 64 units allocated as one run,
+zeroed as 4 MiB WRITE ZEROES all in flight together
+(`cetrafs_zeroout_issue_split()`), not one after another -- one at a
+time the refill made ~380 units a second against ~450 asked for under
+load, and a deeper stock did not help (1,024 units: 8.6k IOPS against
+9.0k at 32). It is registered against the scrub, given back before any
+allocation answers ENOSPC, freed when idle for `prezero_idle_secs`, and
+freed at unmount (`tests/kernel/prezero_*.sh`).
+
+**Measured** on an FC array, 8 GiB sparse file, fio 4k random O_DIRECT
+QD32, alone: 11.6k -> 15.7k IOPS, p99 7.1 -> 5.2 ms. Under load (OCFS2
+and GFS2 running the same job on the same array at once) the misses
+fell from 21% to 8% of first writes, but IOPS stayed at about half of
+OCFS2's: the next limit was the CPU (section 33).
+
+## 33. A first write carries the read path's map, it does not retire it
+
+Profiled under load after section 32, 59% of the fio thread's CPU was
+the leaf scan (`cetrafs_leaf_array_lookup()`, `cetrafs_lookup_leaf()`):
+an O_DIRECT write inside the file's size maps through the READ path, and
+the sorted map of section 31 was never current -- every unit a first
+write added moved the key, 450 times a second. Three changes:
+
+- the append of a born-written unit carries the map
+  (`cetrafs_inode_xmap_carry()`): if the map was current for the record
+  the append started from, with no drop since, the run is inserted in
+  order and the key moved to the new record; anything else (no room, an
+  overlap) retires it as before. The map is built with room to grow;
+- a build takes `invalidate_lock` shared when it can without waiting
+  (trylock: it can run where the lock is held), so no append lands
+  between its walk and its store and the map it stores can be carried;
+- a first write starting a unit after a mapped block went down the
+  single-block path as a stream (section 28's sequential rule), one write
+  in 128 under random load, and each one's convert at completion dropped
+  the map. A stream is now "starts where this node's last allocation in
+  the file ended" (`cetrafs_inode_alloc_end()`), and anything else takes
+  its unit.
+
+procfs: `xmap_carried`, `xmap_carry_refused` and
+`xmap_carry_refused_why` (no map, retired, a drop since, another stamp,
+another shape, full, overlap).
+
+**Measured**, same file and job. Alone: 16.5k -> 27.1-27.6k IOPS, p99 5.0
+-> 3.9-4.1 ms. Under load, three runs back to back: 13.4-14.9k IOPS
+against OCFS2's 12.5-14.0k (before: 8.6-10.2k against 12.9-15.9k),
+p99 6.1-7.2 ms against OCFS2's 8.7-13.8 ms. pgbench load in a guest
+unchanged (142 s; OCFS2 148 s in the same round). The guest image ends
+with ~12% more extents (5,195 against 4,647): a guest write starting a
+unit now takes the unit instead of merging. Regression suites:
+`tests/kernel/ext_xmap_carry.sh` (every block read through a carried
+map, before and after a remount; control: the run left out) and
+`tests/kernel/sparse_unit_alloc.sh` cases 5 and 6 (a sequential fill of
+a sized file allocates no unit; a write starting a unit after another
+takes it; control: the old rule).
 
 ## Measured baseline
 

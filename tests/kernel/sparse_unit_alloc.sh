@@ -20,14 +20,22 @@
 #   3. a sequential fill of a new file allocates no unit (nothing to
 #      zero ahead of a writer that is about to write it);
 #   4. no unit went through a convert: none was widened.
+#   5. a sequential fill INSIDE a sized sparse file allocates no unit
+#      either: a write starting a unit right where this node's last
+#      allocation ended is a stream (cetrafs_inode_alloc_end());
+#   6. a first write starting a unit, after an allocated unit it did not
+#      just write, allocates its unit (it is no stream).
 #
 # DISCRIMINATION: sparse_unit_off=1 (a block per first write): one extent
-# per write.
+# per write. For 6, sparse_unit_seq_by_map=1 (any mapped block before a
+# unit start means a stream, as before the hint): no unit.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
-[ -w /sys/module/cetrafs/parameters/sparse_unit_off ] || { skip "sparse_unit_off is missing"; ct_exit; }
+for k in sparse_unit_off sparse_unit_seq_by_map; do
+    [ -w /sys/module/cetrafs/parameters/$k ] || { skip "$k is missing"; ct_exit; }
+done
 # A unit is zeroed with WRITE ZEROES, which a loop device serves as
 # FALLOC_FL_ZERO_RANGE on its backing file; without it no unit is
 # allocated at all (sparse_unit_no_split.sh).
@@ -47,6 +55,7 @@ ct_param_set scrub 0
 ct_param_set alloc_run_blocks 0
 ct_param_set convert_unit_blocks 16
 ct_param_set sparse_unit_off 0
+ct_param_set sparse_unit_seq_by_map 0
 P=/sys/module/cetrafs/parameters
 UNITS=500
 PER=8
@@ -82,7 +91,7 @@ PY
 extents() { filefrag "$1" | sed -n 's/.*: \([0-9]*\) extents\? found/\1/p'; }
 info() { sed -n "s/^$1: //p" "$PROC/info"; }
 
-# <tag> <off 0|1> -> RES
+# <tag> <off 0|1> <seq_by_map 0|1> -> RES
 round() {
     local img dev u0 seq
     img="$(ct_image 560 "spu$1")"
@@ -109,6 +118,27 @@ os.fsync(fd); os.close(fd)' "$MNT/poison"
     u0="$(info sparse_units)"
     dd if=/dev/urandom of="$MNT/seq" bs=4096 count=2048 oflag=direct status=none
     seq=$(($(info sparse_units) - u0))
+    # 5: sequential inside the size
+    u0="$(info sparse_units)"
+    truncate -s 8M "$MNT/seqin"
+    dd if=/dev/urandom of="$MNT/seqin" bs=4096 count=2048 oflag=direct conv=notrunc status=none
+    RES="$RES seqin=$(($(info sparse_units) - u0)) seqin_ext=$(extents "$MNT/seqin")"
+    # 6: unit starts after allocated units, every other unit: units 2,4,..
+    # first (block 5 of each), then the start of units 3,5,..
+    u0="$(info sparse_units)"
+    echo "$3" >$P/sparse_unit_seq_by_map
+    python3 -I -c '
+import os, sys, mmap
+f = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_DIRECT, 0o644)
+os.ftruncate(f, 64 * 16 * 4096)
+b = mmap.mmap(-1, 4096); b.write(b"\x5a" * 4096)
+for u in range(2, 62, 2):
+    os.pwritev(f, [b], (u * 16 + 15) * 4096)
+for u in range(3, 62, 2):
+    os.pwritev(f, [b], (u * 16) * 4096)
+os.close(f)' "$MNT/starts"
+    echo 0 >$P/sparse_unit_seq_by_map
+    RES="$RES starts=$(($(info sparse_units) - u0))"
     echo 0 >$P/sparse_unit_off
     RES="$RES seqn=$seq seq_ext=$(extents "$MNT/seq")"
     RES="$RES dio=$(python3 -I "$DRV" check "$MNT/d" "$UNITS" "$PER") buf=$(python3 -I "$DRV" check "$MNT/b" "$UNITS" "$PER")"
@@ -120,10 +150,13 @@ os.fsync(fd); os.close(fd)' "$MNT/poison"
 }
 get() { sed -n "s/.*$1=\([^ ]*\).*/\1/p" <<<"$2"; }
 
-round c 1
+round c 1 0
 C="$RES"
 log "control (a block per first write): $C"
-round f 0
+round m 0 1
+M="$RES"
+log "control (a mapped block before a unit start means a stream): $M"
+round f 0 0
 R="$RES"
 log "units: $R"
 [ "$(get dio_ext "$C")" -ge $((UNITS * PER / 2)) ] && [ "$(get buf_ext "$C")" -ge $((UNITS * PER / 2)) ] &&
@@ -141,4 +174,9 @@ log "units: $R"
 [ "$(get widened "$R")" = 0 ] &&
     pass "4: $(get units "$R") units born written, none converted afterwards" ||
     fail "4: units went through a convert ($R)"
+[ "$(get seqin "$R")" = 0 ] && [ "$(get seqin_ext "$R")" -le 4 ] &&
+    pass "5: a sequential fill inside a sized file allocated no unit ($(get seqin_ext "$R") extents)" || fail "5: $R"
+[ "$(get starts "$M")" = 30 ] && [ "$(get starts "$R")" = 60 ] &&
+    pass "6: first writes starting a unit after an allocated one took their unit (60 units; 30 by the old rule)" ||
+    fail "6: units: hint $(get starts "$R"), old rule $(get starts "$M") -- want 60 and 30"
 ct_exit

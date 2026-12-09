@@ -669,6 +669,7 @@ int cetrafs_bg_id_of_lba(struct super_block *sb, u64 lba, u32 *out_bg_id);
 struct fstrim_range;
 bool cetrafs_discard_supported(struct super_block *sb);
 int cetrafs_zeroout_issue(struct super_block *sb, u64 lba, u64 count, bool unmap, bool witness);
+int cetrafs_zeroout_issue_split(struct super_block *sb, u64 lba, u64 count, bool unmap, bool witness, u64 chunk);
 int cetrafs_discard_space_probe(struct super_block *sb, unsigned int *tries); /* BM-15, F-57, F-58 */
 /* One space probe at a time per volume, its answer shared by every failed
  * O_DIRECT write that waited for it (discard.c, F-58). */
@@ -704,6 +705,19 @@ void cetrafs_inline_discard_note(struct super_block *sb, u32 bg, u64 lba, u32 co
 void cetrafs_inline_discard_counts(struct super_block *sb, u64 *queued, u64 *dropped, u64 *gave_up, u64 *cmds,
                                    u64 *blocks);
 struct cetrafs_inline_discard *cetrafs_sb_inline_discard(struct super_block *sb); /* fs.c */
+
+/* prezero.c: the per-mount stock of sparse units zeroed ahead of need */
+struct cetrafs_prezero;
+struct cetrafs_prezero *cetrafs_prezero_create(struct super_block *sb);
+void cetrafs_prezero_close(struct cetrafs_prezero *p);
+void cetrafs_prezero_destroy(struct cetrafs_prezero *p);
+bool cetrafs_prezero_take(struct super_block *sb, u32 unit, u64 *lba, struct cetrafs_resv_span *hold);
+u32 cetrafs_prezero_pressure(struct super_block *sb);
+u32 cetrafs_prezero_held(struct super_block *sb);
+struct cetrafs_prezero *cetrafs_sb_prezero(struct super_block *sb); /* fs.c */
+u32 cetrafs_sparse_unit_size(void);                                 /* file.c */
+extern atomic64_t cetrafs_prezero_taken, cetrafs_prezero_misses, cetrafs_prezero_refilled, cetrafs_prezero_zero_failed,
+    cetrafs_prezero_pressure_freed, cetrafs_prezero_expired, cetrafs_prezero_close_freed, cetrafs_prezero_left;
 /* BG free counts (v0x0004): accrued per BG, applied by one epoch-guarded
  * CAS per dirty BG at the durability boundaries -- never left dirty in
  * the buffer cache (background writeback could land a stale count on a
@@ -1494,6 +1508,7 @@ struct cetrafs_smap {
     u64 key;
     u64 from, bound;
     u32 n;
+    u32 cap; /* runs[] room: the read path's map only (cetrafs_inode_xmap_carry()), else 0 */
     bool overlap;
     struct cetrafs_ext_run runs[];
 };
@@ -1511,6 +1526,17 @@ bool cetrafs_inode_xmap_build_begin(struct inode *inode);
 void cetrafs_inode_xmap_build_end(struct inode *inode, unsigned long pause);
 void cetrafs_inode_xmap_store(struct inode *inode, const cetrafs_inode_t *raw, struct cetrafs_smap *m, u32 gen);
 void cetrafs_inode_xmap_drop(struct inode *inode);
+/* The record key a map is valid for, sampled before a tree edit. */
+struct cetrafs_xmap_key {
+    u64 seq, blocks;
+    u16 depth, entries;
+};
+void cetrafs_xmap_key_of(const cetrafs_inode_t *raw, struct cetrafs_xmap_key *k);
+void cetrafs_inode_xmap_carry(struct inode *inode, const struct cetrafs_xmap_key *pre, u32 gen,
+                              const cetrafs_inode_t *post, u64 block, u32 len, u64 lba);
+extern atomic64_t cetrafs_xmap_carried;
+extern atomic64_t cetrafs_xmap_carry_refused;
+extern atomic64_t cetrafs_xmap_carry_why[7];
 extern atomic64_t cetrafs_xmap_hits;
 extern atomic64_t cetrafs_xmap_builds;
 extern atomic64_t cetrafs_xmap_refused;
@@ -1882,6 +1908,8 @@ bool cetrafs_inode_take_reserved(struct inode *inode, u64 want_lba, u64 *out_lba
 u32 cetrafs_inode_take_reserved_run(struct inode *inode, u64 at_lba, u32 max);
 void cetrafs_inode_set_reservation(struct inode *inode, u64 next, u32 count, u32 bg);
 u32 cetrafs_inode_next_run_len(struct inode *inode, u32 base, u32 max);
+u64 cetrafs_inode_alloc_end(struct inode *inode);
+void cetrafs_inode_set_alloc_end(struct inode *inode, u64 end);
 int cetrafs_lock_foreign_reader_exists(struct super_block *sb, u64 ino, u32 my_node_id, bool *out_exists);
 /* Both of the above from ONE forced-fresh read, for the callers that ask
  * both before destroying a file or its blocks: evict, the orphan

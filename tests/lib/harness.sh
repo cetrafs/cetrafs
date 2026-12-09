@@ -1064,12 +1064,19 @@ require_module() {
     # compiled out and the suites that need those lines fail loudly,
     # which is the honest outcome rather than a silent skip.
     echo 'module cetrafs +p' >/sys/kernel/debug/dynamic_debug/control 2>/dev/null || true
-    # Auto-defrag is on by default in production but must be OFF for the
-    # suites at large: many build deliberately fragmented files for
-    # unrelated reasons, and the background janitor would relocate them
-    # mid-test. The defrag suites turn it on locally and off again.
+    # Auto-defrag is off by default in production, and must be OFF for the
+    # suites at large whatever the default: many build deliberately
+    # fragmented files for unrelated reasons, and the background janitor
+    # would relocate them mid-test. The defrag suites turn it on locally.
     [ -w /sys/module/cetrafs/parameters/auto_defrag ] &&
         echo 0 >/sys/module/cetrafs/parameters/auto_defrag
+    # The stock of zeroed sparse units (prezero.c) allocates in the
+    # background, which suites counting free blocks exactly would see.
+    # Off unless CT_PREZERO says otherwise -- a full run with it on is
+    # how its interactions with everything else get tested; the prezero
+    # suites set it themselves.
+    [ -w /sys/module/cetrafs/parameters/prezero_units ] &&
+        echo "${CT_PREZERO:-0}" >/sys/module/cetrafs/parameters/prezero_units
     CT_DMESG_MARK="${CT_DMESG_MARK:-$(dmesg_mark)}"
     ct_snapshot_params
     return 0

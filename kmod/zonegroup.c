@@ -4066,7 +4066,7 @@ int cetrafs_alloc_pick_bg(struct super_block *sb, u32 *out_bg_id)
     u32 my_node_id, zg_count;
     bool tried_claim_more = false, tried_claim_bg = false, waited_release = false, waited_adopt = false;
     s64 adopt_pending = -1; /* a dead owner's group, waited for only after the pool claim */
-    bool refreshed_layout = false, waited_drain = false;
+    bool refreshed_layout = false, waited_drain = false, drained_prezero = false;
     int release_seq = cetrafs_sb_release_seq(sb); /* one plain read; see waited_release */
     int ret;
 
@@ -4303,6 +4303,20 @@ retry_scan:
         if (ret)
             return ret;
         goto retry_scan;
+    }
+
+    /* Every owned group is full: the stock of zeroed units goes back to
+     * the allocator first -- an ENOSPC is never answered with space held
+     * ahead of need (prezero.c). It waits out a refill in flight. Once,
+     * on its own flag: the steps below run as before after it. */
+    if (!drained_prezero) {
+        drained_prezero = true;
+        if (cetrafs_prezero_pressure(sb)) {
+            atomic64_inc(&cetrafs_enospc_rescans);
+            tried_claim_more = false;
+            tried_claim_bg = false;
+            goto retry_scan;
+        }
     }
 
     /* A surplus release may have had the space this needs drained out
