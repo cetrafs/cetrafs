@@ -4060,6 +4060,64 @@ atomic64_t cetrafs_enospc_drain_rescans = ATOMIC64_INIT(0);
  * with the mount-time side's "claim just the minimum" fix -- a node
  * should ask for more exactly when it needs more, never speculatively.
  */
+/*
+ * A Block Group from the pool for an allocation that needs a RUN no
+ * group this node holds has -- a sparse unit, a cut of the zeroed stock.
+ * cetrafs_alloc_pick_bg() claims only when every held group is full by
+ * COUNT, which a fragmented one never is: a fill left the held groups
+ * with blocks free in pieces under a unit, 74% of the unit allocations
+ * failed, and each of those first writes took the converting block path
+ * instead -- 16,421 converts in 23 s, every one retiring the read path's
+ * map, the writer CPU-bound in the leaf walk at 4.8k IOPS against 26k
+ * (docs/PERFORMANCE.md). The same claim pick_bg makes, one per caller
+ * round: 'seen' is cetrafs_alloc_pool_claims() read before the caller
+ * looked, and a claim made since then by anyone answers -EAGAIN -- look
+ * again, there is a new group -- so threads failing together take one
+ * group, not one each. A pool with none is remembered for a second, so
+ * a full volume does not pay a table scan per write.
+ */
+static DEFINE_MUTEX(cetrafs_pool_claim_mutex);
+static atomic_t cetrafs_pool_claim_count = ATOMIC_INIT(0);
+static unsigned long cetrafs_pool_empty_until;
+atomic64_t cetrafs_alloc_run_claims = ATOMIC64_INIT(0);
+
+int cetrafs_alloc_pool_claims(void)
+{
+    return atomic_read(&cetrafs_pool_claim_count);
+}
+
+int cetrafs_alloc_claim_pool_bg(struct super_block *sb, int seen, u32 *out_bg_id)
+{
+    u32 mine, got = 0;
+    int ret;
+
+    if (time_before(jiffies, READ_ONCE(cetrafs_pool_empty_until)))
+        return -ENOSPC;
+    mutex_lock(&cetrafs_pool_claim_mutex);
+    if (atomic_read(&cetrafs_pool_claim_count) != seen) {
+        mutex_unlock(&cetrafs_pool_claim_mutex);
+        return -EAGAIN;
+    }
+    ret = cetrafs_sb_release_read_lock(sb);
+    if (ret) {
+        mutex_unlock(&cetrafs_pool_claim_mutex);
+        return ret;
+    }
+    ret = cetrafs_sb_first_owned_zg(sb, &mine) ? -ENOSPC : cetrafs_bg_claim_free(sb, mine, &got);
+    cetrafs_sb_release_read_unlock(sb);
+    if (!ret) {
+        /* Claimed to be filled: the hand-back grace, as pick_bg's. */
+        cetrafs_sb_zg_touch(sb, mine);
+        atomic_inc(&cetrafs_pool_claim_count);
+        atomic64_inc(&cetrafs_alloc_run_claims);
+        *out_bg_id = got;
+    } else if (ret == -ENOSPC) {
+        WRITE_ONCE(cetrafs_pool_empty_until, jiffies + HZ);
+    }
+    mutex_unlock(&cetrafs_pool_claim_mutex);
+    return ret;
+}
+
 int cetrafs_alloc_pick_bg(struct super_block *sb, u32 *out_bg_id)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);

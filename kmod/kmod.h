@@ -1848,6 +1848,9 @@ int cetrafs_zg_pending_free_for_each(struct super_block *sb, u32 zg_id, void (*c
 int cetrafs_alloc_pick_bg(struct super_block *sb, u32 *out_bg_id);
 int cetrafs_alloc_pick_run(struct super_block *sb, u64 count, u64 *out_lba);
 int cetrafs_alloc_pick_run_resv(struct super_block *sb, u64 count, u64 *out_lba, struct cetrafs_resv_span *span);
+int cetrafs_alloc_pool_claims(void);
+int cetrafs_alloc_claim_pool_bg(struct super_block *sb, int seen, u32 *out_bg_id);
+extern atomic64_t cetrafs_alloc_run_claims;
 int cetrafs_alloc_data_run_resv(struct super_block *sb, u32 bg_id, u64 count, u64 *out_lba,
                                 struct cetrafs_resv_span *span);
 int cetrafs_free_data_extent_unless_reserved(struct super_block *sb, u64 lba, u32 count, u64 resv_seq,

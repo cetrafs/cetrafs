@@ -2734,6 +2734,9 @@ cetrafs_alloc_data_run_resv below:one-group-has-no-run
 cetrafs_alloc_pick_run_resv final:defrag-only-cannot-defrag-now-is-not-user-visible
 cetrafs_pz_alloc_batch final:no-owned-group-keeps-the-margin-the-stock-stays-short-and-first-writes-zero-inline-never-user-visible
 cetrafs_sparse_unit_other_bg final:no-owned-group-has-a-unit-long-run-the-block-goes-alone-through-the-pick-which-claims-and-waits
+cetrafs_sparse_unit_pool final:the-pool-has-no-group-the-block-goes-alone-through-the-pick-which-claims-and-waits
+cetrafs_alloc_claim_pool_bg final:the-pool-had-no-group-under-a-second-ago-or-no-zone-group-is-ours-the-caller-falls-back
+cetrafs_pz_cut below:one-group-has-no-run
 cetrafs_bg_claim_free below:nothing-to-claim-the-pick-goes-on-to-wait-for-a-release
 cetrafs_find_run_blk below:one-bitmap
 cetrafs_bitmap_try_alloc_exact below:one-bitmap

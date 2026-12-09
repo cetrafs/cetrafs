@@ -235,22 +235,35 @@ static bool cetrafs_pz_may_refill(struct cetrafs_prezero *p)
 /*
  * One batch: 'n' units (or fewer) from the owned, non-empty Block Group
  * with the least free space that keeps the margin -- packing, as the
- * allocator does -- allocated and registered in one step. Never a claim.
+ * allocator does -- allocated and registered in one step. A group with
+ * the free COUNT but no run a unit long (a fill leaves them so) gives
+ * nothing, and the stock then ran dry exactly when first writes needed
+ * it: the next fullest is tried, a few at most. Still never a claim
+ * (DISK FULL above): a group from the pool is the first write's to take
+ * (cetrafs_sparse_unit_pool()), and once it holds data the stock is cut
+ * from it like any other.
  */
-static int cetrafs_pz_alloc_batch(struct cetrafs_prezero *p, u32 unit, u32 n, struct cetrafs_pz_batch **out)
+#define CETRAFS_PZ_GROUP_TRIES 4U
+
+/* TEST ONLY: the stock is cut only from the one fullest held group, as
+ * before (tests/kernel/sparse_unit_pool.sh's control). */
+static bool cetrafs_prezero_one_group;
+cetrafs_test_param(prezero_one_group, cetrafs_prezero_one_group, bool, 0644);
+MODULE_PARM_DESC(prezero_one_group, "TEST ONLY: the zeroed stock is cut from the fullest held group only");
+
+/* The held group with the least free space above 'floor' that can keep
+ * 'n' units and the margin; U32_MAX if none. */
+static u32 cetrafs_pz_pick(struct super_block *sb, u32 unit, u32 n, u64 floor, u64 *out_free)
 {
-    struct super_block *sb = p->sb;
-    struct cetrafs_pz_batch *b;
-    u64 best_free = U64_MAX, lba;
+    u64 best_free = U64_MAX;
     u32 g, best = U32_MAX;
-    int ret = -ENOSPC;
 
     for (g = cetrafs_sb_next_owned_bg(sb, 0); g != U32_MAX; g = cetrafs_sb_next_owned_bg(sb, g + 1)) {
         u64 total, free;
 
         if (cetrafs_bg_data_block_stats(sb, g, &total, &free) || free >= total)
             continue; /* unreadable, or empty: left for its hand-back */
-        if (free < (u64) unit * (n + CETRAFS_PZ_MARGIN_UNITS))
+        if (free < (u64) unit * (n + CETRAFS_PZ_MARGIN_UNITS) || free <= floor)
             continue;
         if (free < best_free) {
             best_free = free;
@@ -258,27 +271,58 @@ static int cetrafs_pz_alloc_batch(struct cetrafs_prezero *p, u32 unit, u32 n, st
         }
         cond_resched();
     }
-    if (best == U32_MAX)
-        return -ENOSPC;
+    *out_free = best_free;
+    return best;
+}
+
+/* As many of 'n' units as one run in 'g' holds, halving: 0 or an error. */
+static int cetrafs_pz_cut(struct super_block *sb, struct cetrafs_pz_batch *b, u32 g, u32 unit, u32 n)
+{
+    u64 lba;
+    int ret = -ENOSPC;
+
+    for (; n; n /= 2) {
+        ret = cetrafs_alloc_data_run_resv(sb, g, (u64) n * unit, &lba,
+                                          READ_ONCE(cetrafs_prezero_unregistered) ? NULL : &b->span);
+        if (ret != -ENOSPC)
+            break;
+    }
+    if (!ret) {
+        b->lba = lba;
+        b->bg = g;
+        b->n = n;
+    }
+    return ret;
+}
+
+static int cetrafs_pz_alloc_batch(struct cetrafs_prezero *p, u32 unit, u32 n, struct cetrafs_pz_batch **out)
+{
+    struct super_block *sb = p->sb;
+    struct cetrafs_pz_batch *b;
+    bool one = READ_ONCE(cetrafs_prezero_one_group);
+    int ret = -ENOSPC;
+    u64 floor = 0, free;
+    u32 g, tries;
+
     b = kzalloc(sizeof(*b), GFP_NOFS);
     if (!b)
         return -ENOMEM;
     INIT_LIST_HEAD(&b->link);
     INIT_LIST_HEAD(&b->span.link);
-    for (; n; n /= 2) {
-        ret = cetrafs_alloc_data_run_resv(sb, best, (u64) n * unit, &lba,
-                                          READ_ONCE(cetrafs_prezero_unregistered) ? NULL : &b->span);
+    b->unit = unit;
+    for (tries = 0; tries < (one ? 1 : CETRAFS_PZ_GROUP_TRIES); tries++) {
+        g = cetrafs_pz_pick(sb, unit, n, floor, &free);
+        if (g == U32_MAX)
+            break;
+        ret = cetrafs_pz_cut(sb, b, g, unit, n);
         if (ret != -ENOSPC)
             break;
+        floor = free; /* the next fullest */
     }
     if (ret) {
         kfree(b);
         return ret;
     }
-    b->lba = lba;
-    b->bg = best;
-    b->unit = unit;
-    b->n = n;
     *out = b;
     return 0;
 }

@@ -7207,6 +7207,38 @@ static bool cetrafs_sparse_unit_one_bg;
 cetrafs_test_param(sparse_unit_one_bg, cetrafs_sparse_unit_one_bg, bool, 0644);
 MODULE_PARM_DESC(sparse_unit_one_bg, "TEST ONLY: a sparse unit is tried in the allocator's cursor group only");
 
+/* TEST ONLY: no Block Group is claimed from the pool for a unit
+ * (tests/kernel/sparse_unit_pool.sh's control). */
+static bool cetrafs_sparse_unit_claim_off;
+cetrafs_test_param(sparse_unit_claim_off, cetrafs_sparse_unit_claim_off, bool, 0644);
+MODULE_PARM_DESC(sparse_unit_claim_off, "TEST ONLY: a unit no held group has room for is never given a pool group");
+
+/*
+ * No held group has a run a unit long: a group from the pool
+ * (cetrafs_alloc_claim_pool_bg()), which then is where units go next
+ * (cetrafs_sparse_unit_bg, tried first by the next one's other_bg). A
+ * claim another thread made meanwhile answers -EAGAIN: its group is
+ * the hint now, tried once.
+ */
+static int cetrafs_sparse_unit_pool(struct super_block *sb, int seen, u32 unit, u64 *ulba)
+{
+    u32 bg;
+    int ret = cetrafs_alloc_claim_pool_bg(sb, seen, &bg);
+
+    if (ret == -EAGAIN) {
+        bg = READ_ONCE(cetrafs_sparse_unit_bg);
+        return cetrafs_sb_bg_is_ours(sb, bg) ? cetrafs_alloc_data_run(sb, bg, unit, ulba) : -ENOSPC;
+    }
+    if (ret)
+        return ret == -EINTR ? ret : -ENOSPC;
+    ret = cetrafs_alloc_data_run(sb, bg, unit, ulba);
+    if (!ret) {
+        WRITE_ONCE(cetrafs_sparse_unit_bg, bg);
+        atomic64_inc(&cetrafs_sparse_unit_elsewhere);
+    }
+    return ret;
+}
+
 static int cetrafs_sparse_unit_other_bg(struct super_block *sb, u32 skip, u32 unit, u64 *ulba)
 {
     u32 hint = READ_ONCE(cetrafs_sparse_unit_bg), b;
@@ -7264,7 +7296,7 @@ static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t 
     struct super_block *sb = inode->i_sb;
     u32 unit = READ_ONCE(cetrafs_convert_unit_blocks), bg_id;
     u64 lo;
-    int ret;
+    int ret, seen;
 
     if (READ_ONCE(cetrafs_sparse_unit_off) || !S_ISREG(inode->i_mode) ||
         (mode != CETRAFS_GB_DIO && mode != CETRAFS_GB_BUF) || unit <= 1 || unit > 256 || !is_power_of_2(unit) ||
@@ -7299,11 +7331,14 @@ static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t 
         *out_unit = unit;
         return 0;
     }
+    seen = cetrafs_alloc_pool_claims();
     if (cetrafs_alloc_pick_bg(sb, &bg_id))
         return -EAGAIN;
     ret = cetrafs_alloc_data_run(sb, bg_id, unit, ulba);
     if (ret == -ENOSPC && !READ_ONCE(cetrafs_sparse_unit_one_bg))
         ret = cetrafs_sparse_unit_other_bg(sb, bg_id, unit, ulba);
+    if (ret == -ENOSPC && !READ_ONCE(cetrafs_sparse_unit_one_bg) && !READ_ONCE(cetrafs_sparse_unit_claim_off))
+        ret = cetrafs_sparse_unit_pool(sb, seen, unit, ulba);
     if (ret)
         return -EAGAIN; /* no run that long anywhere: the block alone, through the full path */
     *out_unit = unit;

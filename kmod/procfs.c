@@ -503,6 +503,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "sparse_units: %llu\n", atomic64_read(&cetrafs_sparse_units));
     seq_printf(m, "sparse_unit_zero_failed: %llu\n", atomic64_read(&cetrafs_sparse_unit_zero_failed));
     seq_printf(m, "sparse_unit_elsewhere: %llu\n", atomic64_read(&cetrafs_sparse_unit_elsewhere));
+    seq_printf(m, "alloc_run_claims: %llu\n", atomic64_read(&cetrafs_alloc_run_claims));
     seq_printf(m, "prezero_held: %u\n", cetrafs_prezero_held(sb));
     seq_printf(m, "prezero_taken: %llu\n", atomic64_read(&cetrafs_prezero_taken));
     seq_printf(m, "prezero_misses: %llu\n", atomic64_read(&cetrafs_prezero_misses));
