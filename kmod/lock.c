@@ -791,6 +791,31 @@ bool cetrafs_inode_take_reserved(struct inode *inode, u64 want_lba, u64 logical,
 }
 
 /*
+ * The last resort before ENOSPC: the next block of the reservation,
+ * wherever the hint and the alignment phase would have it. The run is
+ * this file's and unused, so a write must not fail while it holds one --
+ * the allocator counts these blocks as in use, and on a full volume they
+ * are the only ones left (a write past a hole, or one whose phase lay
+ * beyond the run's end, refused them, got ENOSPC, and the close then gave
+ * them back free).
+ */
+bool cetrafs_inode_take_reserved_any(struct inode *inode, u64 *out_lba, u32 *out_bg)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+    bool got = false;
+
+    spin_lock(&ci->resv_lock);
+    if (ci->resv_remaining) {
+        *out_lba = ci->resv_next++;
+        *out_bg = ci->resv_bg;
+        ci->resv_remaining--;
+        got = true;
+    }
+    spin_unlock(&ci->resv_lock);
+    return got;
+}
+
+/*
  * Take up to 'max' blocks of the reservation in one go, but only if it
  * continues exactly at 'at_lba' -- the block after the one the caller
  * just got -- so what is taken extends that block's extent. Returns how

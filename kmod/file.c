@@ -7896,6 +7896,7 @@ relookup:
          */
         if (!cetrafs_inode_take_reserved(inode, preferred_lba, iblock, &lba)) {
             unsigned int attempt;
+            bool last_resort = false;
 
             /*
              * One pick is not enough. cetrafs_alloc_pick_bg() chooses a
@@ -7929,7 +7930,7 @@ relookup:
                     pr_warn_ratelimited(
                         "alloc: ino=%llu iblock=%llu pick_bg failed: %d (no BG with free space in an owned ZG)\n",
                         (unsigned long long) inode->i_ino, (unsigned long long) iblock, ret);
-                    return ret;
+                    break; /* the file's own reservation below, before an ENOSPC */
                 }
 
                 /* Land right after this file's last extent when we can (keeps a
@@ -7960,6 +7961,15 @@ relookup:
             }
             if (ret == -EAGAIN) /* every attempt lost its group to a release: as out of retries */
                 ret = -ENOSPC;
+            /* Nothing free but this file's own reserved run, which the
+             * hint or the alignment phase turned down: take it rather
+             * than fail (cetrafs_inode_take_reserved_any()). No new run
+             * after it -- the volume is full. */
+            if (ret == -ENOSPC && cetrafs_inode_take_reserved_any(inode, &lba, &bg_id)) {
+                atomic64_inc(&cetrafs_alloc_resv_last_resort);
+                ret = 0;
+                last_resort = true;
+            }
             if (ret)
                 return ret;
 
@@ -7974,7 +7984,7 @@ relookup:
              * by construction -- no search, and no scan to waste when
              * the volume has no long free run left.
              */
-            if (S_ISREG(inode->i_mode) && cetrafs_alloc_run_blocks) {
+            if (!last_resort && S_ISREG(inode->i_mode) && cetrafs_alloc_run_blocks) {
                 u32 want = cetrafs_inode_next_run_len(inode, cetrafs_alloc_run_blocks, cetrafs_alloc_run_max_blocks);
                 u32 got = cetrafs_alloc_run_after(sb, bg_id, lba + 1, want);
 

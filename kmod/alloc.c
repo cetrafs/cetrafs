@@ -2728,6 +2728,7 @@ MODULE_PARM_DESC(alloc_align_blocks,
                  "1 = none, a power of two up to 256 = that");
 atomic64_t cetrafs_alloc_aligned = ATOMIC64_INIT(0);
 atomic64_t cetrafs_alloc_align_fallbacks = ATOMIC64_INIT(0);
+atomic64_t cetrafs_alloc_resv_last_resort = ATOMIC64_INIT(0);
 
 u32 cetrafs_alloc_align_probe(struct super_block *sb)
 {

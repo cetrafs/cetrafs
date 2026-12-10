@@ -21,7 +21,11 @@
 #      phase, giving back the ones it skips, instead of being refused and
 #      a new run claimed per write -- a synchronous bitmap write each, and
 #      a fresh page of a thin LUN each. Data reads back, fsck clean, the
-#      free count matches the bitmaps.
+#      free count matches the bitmaps;
+#   5. a volume filled to ENOSPC by one writer has nothing left free: the
+#      last blocks the allocator has are the writer's own reserved run,
+#      which a write off its phase turned down -- the write failed ENOSPC
+#      and the close gave the run back free. It now takes them.
 #
 # DISCRIMINATION: the same files with alignment 1 (off) must show
 # misaligned extents, or 2 proves nothing.
@@ -185,6 +189,25 @@ log "stride: misaligned=$M runs=$RUNS span=$SPAN readback=$RB fsck=$FSOK"
     fail "4: a run per write past a hole ($RUNS runs claimed, 128 blocks over $SPAN)"
 [ "$RB" = ok ] && [ "$FSOK" = ok ] && ! grep -qiE 'leak|mismatch' <<<"$FS" &&
     pass "4: data reads back; fsck clean, nothing leaked" || fail "4: readback=$RB fsck=$FSOK $(grep -iE 'leak|mismatch|^ERR' <<<"$FS" | head -3)"
+
+# 5: a fill to ENOSPC leaves nothing free
+img="$(ct_image 560 alnfill)"
+dev="$(ct_loop "$img")"
+ct_mkfs "$dev" -z 1 -b 512 -J 0 -N 1024 -f >/dev/null
+ct_param_set alloc_align_blocks 4
+ct_mount "$dev" "$MNT"
+PROC="$(ct_procdir "$dev")"
+r0="$(info alloc_resv_last_resort)"
+dd if=/dev/zero of="$MNT/hole" bs=1M count=1 conv=fsync status=none
+dd if=/dev/zero of="$MNT/fill" bs=1M conv=fsync status=none 2>/dev/null || true
+sync
+LEFT="$(info free_data_blocks)"
+LR=$(($(info alloc_resv_last_resort) - r0))
+ct_umount "$MNT"
+log "fill: free_data_blocks=$LEFT last_resort=$LR"
+[ "$LEFT" = 0 ] && pass "5: the fill left nothing free ($LR block(s) from the writer's own run)" ||
+    fail "5: ENOSPC with $LEFT blocks free after the fill"
+ct_fsck "$dev" >/dev/null 2>&1 && pass "5: fsck clean after the fill" || fail "5: fsck after the fill"
 
 # 3: free space all misaligned gaps -- one-block files at file offset 0
 # land on the boundary and leave three-block gaps; then fill to the end.
