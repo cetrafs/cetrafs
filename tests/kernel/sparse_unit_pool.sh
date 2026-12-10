@@ -35,6 +35,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# The punched holes are laid out so that no free run a unit needs is
+# left in the held group; with data aligned to a minimum I/O size
+# (CT_ALIGN) the file sits differently and the holes leave one.
+ct_param_set alloc_align_blocks 1
 P=/sys/module/cetrafs/parameters
 for k in sparse_unit_claim_off prezero_one_group prezero_units sparse_unit_off pool_claim_nodedupe pool_claim_delay_ms; do
     [ -w "$P/$k" ] || { skip "$k is missing"; ct_exit; }

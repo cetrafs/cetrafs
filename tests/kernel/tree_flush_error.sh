@@ -24,6 +24,10 @@ set -euo pipefail
 export CETRAFS_PEER_PROBE_SECS=3
 require_root
 require_module
+# Its file spills to a leaf by interleaving its blocks with another
+# file's; with data aligned to a minimum I/O size (CT_ALIGN) they pack
+# back together and the file never spills.
+ct_param_set alloc_align_blocks 1
 IPOKE="$(ct_helper inode_block_poke)"
 LOCK_POKE="$(ct_helper inode_lock_poke)"
 

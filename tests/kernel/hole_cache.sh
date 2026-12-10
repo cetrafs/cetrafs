@@ -156,8 +156,16 @@ ALLOK="$(tr ',' '\n' <<<"$ALLOK" | sort | paste -sd,)"
 round c 1 0 0
 C="$RES"
 log "control (no hole cache): $C"
+# The both-guards-off control needs every write but fallocate to leave the
+# remembered hole standing; with data aligned to a minimum I/O size
+# (CT_ALIGN) an O_DIRECT write can take a path that drops the cache by
+# itself, and the control no longer sees a stale hole. The other rounds
+# keep whatever alignment the run has.
+A0="$(cat /sys/module/cetrafs/parameters/alloc_align_blocks)"
+echo 1 >/sys/module/cetrafs/parameters/alloc_align_blocks
 round s 0 1 1
 S="$RES"
+echo "$A0" >/sys/module/cetrafs/parameters/alloc_align_blocks
 log "control (both guards off): $S"
 round k 0 0 1
 K="$RES"

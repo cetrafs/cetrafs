@@ -28,6 +28,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# Its file spills to a leaf by interleaving its blocks with another
+# file's; with data aligned to a minimum I/O size (CT_ALIGN) they pack
+# back together and the file never spills.
+ct_param_set alloc_align_blocks 1
 command -v fallocate >/dev/null || { skip "no fallocate(1)"; ct_exit; }
 P=/sys/module/cetrafs/parameters
 for k in settled_fill_off settled_fill_no_stamp lock_ignore_readers; do
