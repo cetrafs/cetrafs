@@ -1,3 +1,29 @@
+cetrafs (0.10.7) unstable; urgency=medium
+
+  A speed release: VM disks and databases run faster. Recommended for
+  everyone; just upgrade, nothing to configure.
+
+  * Writing to a new or empty VM disk is much faster, also when several
+    hosts create or fill disks at the same time.
+
+  * Reading large VM disks, and random writes on storage arrays that
+    state their preferred block size, are faster.
+
+  * Background defragmentation is now off by default. It could slow a
+    busy VM down; turn it on only if you need it.
+
+  * Fixed: a nearly full volume could say "no space left" too early.
+
+  * fsck and growfs are now as safe as the kernel when the volume sits
+    on a slice of a LUN.
+
+  * New: a short benchmark (bench/cluster) to compare cluster
+    filesystems on your own hardware, running on all hosts at once.
+
+  No format change: 0.10.6 volumes mount as they are.
+
+ -- Massimo Cetra <mcetra@gmail.com>  Thu, 10 Dec 2026 23:17:33 +0000
+
 cetrafs (0.10.6) unstable; urgency=medium
 
   A small performance release: one change, to fsync.
