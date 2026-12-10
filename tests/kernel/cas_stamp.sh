@@ -76,7 +76,12 @@ round_row() {
     row="$(sed -n 's/^this_node_id: //p' "$proc/info")"
     echo "$1" >/sys/module/cetrafs/parameters/cas_stamp_off
     echo "${2:-0}" >/sys/module/cetrafs/parameters/cas_token_random
-    a="$(beat_past "$img" "$row" 0)"
+    # The first sample from a beat AFTER the switch: the row may already
+    # hold a stamp written before it, and a token from then names its
+    # writer legitimately -- the random control then rested on one
+    # random byte and failed one run in 256.
+    a="$(row_now "$img" "$row")"
+    a="$(beat_past "$img" "$row" "$(field hb "$a")")"
     b="$(beat_past "$img" "$row" "$(field hb "$a")")"
     b="$(beat_past "$img" "$row" "$(field hb "$b")")"
     echo 0 >/sys/module/cetrafs/parameters/cas_stamp_off
