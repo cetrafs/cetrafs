@@ -34,6 +34,9 @@ SEGPOKE="$(ct_helper seg_poke)"
 ct_param_set hb_interval_secs 2
 ct_param_set layout_iseg_unpinned 0
 
+# Every superblock forgery below lands in one write (ct_sb_edit): edited
+# field by field, a heartbeat between two edits stopped the mount, which
+# refused the chain without the message this suite looks for.
 # probe <A|B> <unpinned 0|1> -> "<adopted yes|no> <refused yes|no> <named yes|no>"
 probe() {
     local img dev mnt S X gen r0 i adopted=no refused=no named=no mark
@@ -56,14 +59,13 @@ probe() {
     r0="$(info layout_refresh_refused)"
     mark="$(dmesg_mark)"
     SEG_POKE_CHAIN=inode "$SEGPOKE" "$img" copyto "$X" >/dev/null
-    "$SBPOKE" "$img" inode_seg_next "$X" >/dev/null
     if [ "$1" = B ]; then
-        SEG_POKE_CHAIN=inode "$SEGPOKE" "$img" firstid 1300 >/dev/null # the head is the copy now
-        "$SBPOKE" "$img" inode_seg_next "$S" >/dev/null
+        SEG_POKE_HEAD="$X" SEG_POKE_CHAIN=inode "$SEGPOKE" "$img" firstid 1300 >/dev/null # the copy's ids follow S's
         SEG_POKE_CHAIN=inode "$SEGPOKE" "$img" dangle "$X" >/dev/null # S -> X
-        "$SBPOKE" "$img" inodes_count $((1300 + 276)) >/dev/null
+        ct_sb_edit "$img" inodes_count $((1300 + 276)) layout_gen $((gen + 1))
+    else
+        ct_sb_edit "$img" inode_seg_next "$X" layout_gen $((gen + 1))
     fi
-    "$SBPOKE" "$img" layout_gen $((gen + 1)) >/dev/null
     for i in $(seq 1 20); do
         [ "$(info layout_gen)" = $((gen + 1)) ] && { adopted=yes; break; }
         [ "$(info layout_refresh_refused)" -gt "$r0" ] && { refused=yes; break; }
@@ -74,10 +76,8 @@ probe() {
     [ "$named" = yes ] || dmesg_since "$mark" | grep -i "refus\|segment\|inode table" | head -4 >&2
     ct_param_set layout_iseg_unpinned 0
     # Put the chain back (the bumped layout_gen stays, and is adopted).
-    "$SBPOKE" "$img" inode_seg_next "$S" >/dev/null
-    "$SBPOKE" "$img" inodes_count 1300 >/dev/null
     SEG_POKE_CHAIN=inode "$SEGPOKE" "$img" dangle 0 >/dev/null 2>&1 || true
-    "$SBPOKE" "$img" layout_gen $((gen + 2)) >/dev/null
+    ct_sb_edit "$img" inode_seg_next "$S" inodes_count 1300 layout_gen $((gen + 2))
     umount "$mnt" 2>/dev/null || umount -l "$mnt"
     echo "$adopted $refused $named"
 }

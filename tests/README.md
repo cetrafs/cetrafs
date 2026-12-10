@@ -469,6 +469,7 @@ The harness gives you:
 | `ct_image` `ct_loop` `ct_dev` `ct_mnt` `ct_tmp` | resources, auto-removed in reverse on **every** exit path |
 | `ct_mkfs` `ct_mkfs_small` `ct_fsck` `ct_mount` | the tools |
 | `ct_helper <name>` | compiles `helpers/<name>.c` on demand, cached in `.build/` |
+| `ct_sb_edit <img> <field> <value>...` | superblock edits landed in one write of block 0 (and its copy) -- never edit a MOUNTED volume's superblock field by field: a heartbeat between two edits sees block 0 changed without a grow and stops the mount |
 | `require_root` `require_module` `require_cetrafs_mount` | preconditions |
 | `require_file_lock_mode <premise>` | skips, naming the premise, under `CT_MOUNT_OPTS=nofilelock` -- only for behaviour that does not exist in that mode; a hazard the mode reaches by another path is tested on that path |
 | `ct_mode_own` | the suite sets each mount's mode itself (it compares the two), so `CT_MOUNT_OPTS` is ignored |

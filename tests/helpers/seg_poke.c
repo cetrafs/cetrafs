@@ -22,6 +22,11 @@
  *
  * SEG_POKE_CHAIN=inode aims every injection at the inode table's chain
  * (cetrafs_superblock_t.inode_seg_next) instead.
+ *
+ * SEG_POKE_HEAD=<lba> takes the chain's head from there instead of the
+ * superblock: a suite that forges a chain AND a superblock can then write
+ * the superblock last, in one write, rather than leave a mounted node a
+ * half-edited block 0 to read.
  */
 #define _GNU_SOURCE
 #include <fcntl.h>
@@ -84,6 +89,8 @@ int main(int argc, char **argv)
     const uint32_t magic = inodes ? CETRAFS_INOSEG_MAGIC : CETRAFS_BGSEG_MAGIC;
 
     head = inodes ? cetrafs_le64(sb.inode_seg_next) : cetrafs_le64(sb.bg_table_next);
+    if (getenv("SEG_POKE_HEAD"))
+        head = strtoull(getenv("SEG_POKE_HEAD"), NULL, 0);
     if (!head)
         die("no appended segment: grow the volume first");
 

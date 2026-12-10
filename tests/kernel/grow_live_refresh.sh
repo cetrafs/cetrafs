@@ -167,8 +167,9 @@ gen3="$(info layout_gen)"; bgs3="$(info block_group_count)"; f0="$(info layout_r
 TOT="$("$SBPOKE" "$IMG" | sed -n 's/^total_blocks=//p')"
 BDE="$("$SBPOKE" "$IMG" | sed -n 's/^bg_data_end=//p')"
 [ -n "$TOT" ] && [ -n "$BDE" ] || { fail "D: setup: could not read total_blocks/bg_data_end"; ct_exit; }
-"$SBPOKE" "$IMG" bg_data_end "$((TOT + 64))" >/dev/null # a field a grow may change, out of its bounds
-"$SBPOKE" "$IMG" layout_gen "$((gen3 + 1))" >/dev/null
+# a field a grow may change, out of its bounds; with the bump, in one write
+# (ct_sb_edit): a beat between two edits stops the mount instead
+ct_sb_edit "$IMG" bg_data_end "$((TOT + 64))" layout_gen "$((gen3 + 1))"
 for _ in $(seq 1 40); do [ "$(info layout_refresh_refused)" -gt "$f0" ] && break; sleep 0.25; done
 [ "$(info layout_refresh_refused)" -gt "$f0" ] && [ "$(info layout_gen)" = "$gen3" ] &&
     [ "$(info block_group_count)" = "$bgs3" ] && [ "$(info stopped)" = none ] &&

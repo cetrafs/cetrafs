@@ -653,6 +653,33 @@ ct_mkfs() {
     "$ROOT/userspace/mkfs.cetra" "$dev" "$@" ${CT_MKFS_EXTRA:-}
 }
 ct_fsck() { "$ROOT/userspace/fsck.cetra" "$1"; }
+
+# ct_sb_edit <image> <field> <value> [<field> <value> ...]: edit the
+# superblock and land every edit in ONE write of block 0 (then its copy,
+# as sb_poke writes it: block 0 less the fsck_needed_* status, and only
+# where a copy is there). Field by field on a mounted volume, a heartbeat
+# reading block 0 between two edits sees a changed layout at an unchanged
+# layout_gen -- a superblock rewritten without a grow -- and stops the
+# mount, whatever the edits were meant to test.
+ct_sb_edit() {
+    local img="$1" poke sbx sbc
+    shift
+    poke="$(ct_helper sb_poke)" || return 1
+    sbx="$(ct_tmp sbedit)"
+    sbc="$(ct_tmp sbedit-copy)"
+    dd if="$img" of="$sbx" bs=4096 count=1 status=none || return 1
+    while [ $# -ge 2 ]; do
+        SB_POKE_PRIMARY_ONLY=1 "$poke" "$sbx" "$1" "$2" >/dev/null || return 1
+        shift 2
+    done
+    dd if="$sbx" of="$img" bs=4096 count=1 conv=notrunc,fsync status=none || return 1
+    dd if="$img" of="$sbc" bs=4096 skip=2048 count=1 status=none 2>/dev/null || return 0
+    "$poke" "$sbc" >/dev/null 2>&1 || return 0 # no copy there
+    cp "$sbx" "$sbc"
+    SB_POKE_PRIMARY_ONLY=1 "$poke" "$sbc" fsck_needed_since 0 >/dev/null
+    SB_POKE_PRIMARY_ONLY=1 "$poke" "$sbc" fsck_needed_node 0 >/dev/null
+    dd if="$sbc" of="$img" bs=4096 seek=2048 count=1 conv=notrunc,fsync status=none
+}
 ct_growfs() { "$ROOT/userspace/growfs.cetra" "$@"; }
 
 # suite <title> -- a one-line banner for a suite that wants to restate
