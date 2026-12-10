@@ -106,7 +106,14 @@ func RunLateFlush(clients []*Client, baseDir string, inline bool) (bool, error) 
 	sHandle = oh.Handle
 	ranges, rlen, sOff, dOff := 8, int64(rng), int64(7*2*rng+blk), int64(2*rng+blk)
 	if inline {
-		ranges, rlen, sOff, dOff = 1, 256*blk, 100*blk, 40*blk // one extent; d's unit is apart from s's
+		// One extent; each of the three writes in its own convert unit
+		// (convert_unit_blocks, at most 256 blocks): a first write into
+		// preallocated space converts the aligned unit around it, so
+		// writes sharing one find their blocks already written and there
+		// is nothing for s to hold back. At s's close the map is then
+		// four inline extents: unit 0 written, a gap, s's synced unit,
+		// the tail.
+		ranges, rlen, sOff, dOff = 1, 2048*blk, 1280*blk, 512*blk
 	}
 	for i := 0; i < ranges; i++ {
 		if err := callOK(s, "fallocate", FallocateArgs{Path: img, Offset: int64(i) * 2 * rng, Length: rlen}); err != nil {

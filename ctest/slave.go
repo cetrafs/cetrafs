@@ -1845,6 +1845,8 @@ var settableModParams = map[string]bool{
 	"auto_defrag_min_mib":       true,
 	"auto_defrag_max_avg_kib":   true,
 	"auto_defrag_interval_secs": true,
+	"alloc_align_blocks":        true,
+	"auto_defrag":               true,
 	// sweep-vs-open-replay: keep a node out of a dead peer's replay
 	// until the scenario lets it in, hold the replayer mid-area, stop a
 	// node with its journal entries durable, and (control) the old

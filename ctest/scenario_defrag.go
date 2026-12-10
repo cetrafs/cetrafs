@@ -31,10 +31,16 @@ func RunDefragYield(clients []*Client, baseDir string) (bool, error) {
 	// The janitor's gates as they were before it went off by default and
 	// rare (1 GiB, 1024 extents, an hour between passes): this scenario's
 	// 32 MiB file never qualified, and the move it waits for never began.
+	// The module's auto_defrag switch on as well: it is off by default
+	// and gates every volume, so the per-volume control the scenario
+	// flips below does nothing without it.
 	// The same gates the kernel suites take (ct_janitor_old_gates); the
-	// release defaults go back at the end.
+	// release defaults go back at the end. Alignment off too: on a device
+	// with a minimum I/O size each file writes into its own reserved
+	// run, so the interleaved write below comes out contiguous and there
+	// is nothing to move (the defrag suites pin it the same way).
 	oldGates := [][2]string{{"auto_defrag_min_extents", "4"}, {"auto_defrag_min_mib", "0"},
-		{"auto_defrag_max_avg_kib", "0"}, {"auto_defrag_interval_secs", "0"}}
+		{"auto_defrag_max_avg_kib", "0"}, {"auto_defrag_interval_secs", "0"}, {"alloc_align_blocks", "1"}, {"auto_defrag", "1"}}
 	var restoreGates [][2]string
 	defer func() {
 		for _, g := range restoreGates {
