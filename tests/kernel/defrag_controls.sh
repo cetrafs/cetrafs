@@ -22,6 +22,10 @@ set -euo pipefail
 require_root
 require_module
 ct_janitor_old_gates # small files, every close: the janitor as these suites exercise it
+# Its fragmented files are built by interleaving one-block writes with
+# another file's; data aligned to a minimum I/O size packs them back
+# together (CT_ALIGN), so the setup could not arrange what it needs.
+ct_param_set alloc_align_blocks 1
 require_file_lock_mode "defrag, which nofilelock refuses (no lock to pin)"
 
 IMG="$(ct_image 560 dctl)"

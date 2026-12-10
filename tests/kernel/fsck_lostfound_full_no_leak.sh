@@ -18,6 +18,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# Its setup builds fragmentation (or a spilled tree) by interleaving one
+# file's blocks with another's; data aligned to a minimum I/O size packs
+# them back together (CT_ALIGN), so the setup could not arrange it.
+ct_param_set alloc_align_blocks 1
 IPOKE="$(ct_helper inode_block_poke)"
 CPOKE="$(ct_helper corrupt_poke)"
 PER=15 # CETRAFS_DIRENTS_PER_BLOCK

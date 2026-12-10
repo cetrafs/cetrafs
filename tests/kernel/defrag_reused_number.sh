@@ -30,6 +30,10 @@ DEV="$(ct_loop "$IMG")"
 MNT="$(ct_mnt dfreuse)"
 ct_mkfs_small "$DEV" -z 1 >/dev/null
 ct_param_set alloc_run_blocks 0
+# Its fragmented files are built by interleaving one-block writes with
+# another file's; data aligned to a minimum I/O size packs them back
+# together (CT_ALIGN), so the setup could not arrange what it needs.
+ct_param_set alloc_align_blocks 1
 ct_param_set auto_defrag 0
 ct_track mnt "$MNT"
 ct_mount "$DEV" "$MNT"

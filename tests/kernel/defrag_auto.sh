@@ -16,6 +16,10 @@ trap 'echo "ABORT at line $LINENO: $BASH_COMMAND (rc=$?)" >&2' ERR
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# Its setup builds fragmentation (or a spilled tree) by interleaving one
+# file's blocks with another's; data aligned to a minimum I/O size packs
+# them back together (CT_ALIGN), so the setup could not arrange it.
+ct_param_set alloc_align_blocks 1
 ct_janitor_old_gates # small files, every close: the janitor as these suites exercise it
 # This suite needs FRAGMENTED files: an external leaf, a depth-1 tree, an
 # auto-defrag trigger. Speculative run allocation makes a sequential write

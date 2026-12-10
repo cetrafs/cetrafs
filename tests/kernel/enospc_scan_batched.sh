@@ -28,6 +28,11 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# The fill below ends on a 4 MiB fallocate that fails with less than that
+# free and relies on it keeping what it got. With data aligned to a
+# minimum I/O size (CT_ALIGN) the failed one keeps nothing, ~4 MiB stays
+# free and the writes meant to fail succeed.
+ct_param_set alloc_align_blocks 1
 [ -w /sys/module/cetrafs/parameters/zg_prefetch_off ] || { skip "zg_prefetch_off is missing"; ct_exit; }
 IMG="$(ct_image 16384 esb)" # sparse: 16 Block Groups of 1 GiB
 DEV="$(ct_loop "$IMG")"

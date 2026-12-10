@@ -20,6 +20,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# L must be the claimed group's FIRST data block; with data aligned to a
+# minimum I/O size (CT_ALIGN) the file's block 0 may skip on to the next
+# block on the boundary.
+ct_param_set alloc_align_blocks 1
 for k in bg_claim_keeps_free_gen pf_drain_min_ms; do
     [ -w "/sys/module/cetrafs/parameters/$k" ] || { skip "$k is missing"; ct_exit; }
 done

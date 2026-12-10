@@ -46,6 +46,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# Its setup builds fragmentation (or a spilled tree) by interleaving one
+# file's blocks with another's; data aligned to a minimum I/O size packs
+# them back together (CT_ALIGN), so the setup could not arrange it.
+ct_param_set alloc_align_blocks 1
 require_file_lock_mode "its cold marks come from a lookup refresh of a file held open here, which nofilelock trusts without refreshing (cetrafs_lock_identity_cache_trusted()); nofilelock marks the same tree cold from a peer's file_seq (cetrafs_inode_note_stamp() -> cetrafs_tree_mark_cold_ci()), the mark and settle this suite proves in the default mode"
 for p in ext_fill_stall_ms ext_cache_ignore_gen apply_trylock_fail_once read_trust_ignore_stamp xmap_max_runs \
     xmap_build_stall_ms; do

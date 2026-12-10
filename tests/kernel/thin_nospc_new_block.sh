@@ -42,6 +42,12 @@ MNT="$(ct_mnt tnospc)"
 ct_track mnt "$MNT"
 ct_param_set nospc_stops 0
 ct_param_set scrub 0
+# The writes must land in pool chunks the base file already provisioned,
+# so that the first thing the full pool refuses is the new leaf. dm-thin
+# reports its chunk as the minimum I/O size, and data aligned to it puts
+# the new file's first block at the head of a fresh chunk: the data write
+# would be refused first, and the leaf never reached.
+ct_param_set alloc_align_blocks 1
 
 # <old 0|1> -> "nospc=<n> refused=<0|1> stopped=<yes|no> enospc=<0|1> after=<ok|errno> fsck=<clean|ERR>"
 round() {

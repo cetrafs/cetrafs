@@ -30,6 +30,10 @@ require_file_lock_mode "the defragmenter, which nofilelock disables (nofilelock_
 [ -w /sys/module/cetrafs/parameters/defrag_copy_serial ] || { skip "defrag_copy_serial is missing"; ct_exit; }
 command -v dmsetup >/dev/null 2>&1 || { skip "dmsetup is not installed"; ct_exit; }
 ct_param_set alloc_run_blocks 0
+# Its fragmented files are built by interleaving one-block writes with
+# another file's; data aligned to a minimum I/O size packs them back
+# together (CT_ALIGN), so the setup could not arrange what it needs.
+ct_param_set alloc_align_blocks 1
 ct_param_set auto_defrag 0
 ct_param_set defrag_copy_serial 0
 DEFRAG="$ROOT/userspace/defrag.cetra"
