@@ -37,6 +37,11 @@ AIO="$(ct_helper dio_aio)"
 ct_param_set convert_unit_blocks 1 # one block per convert: many extents, a depth-2 tree
 ct_param_set auto_defrag 0
 ct_param_set scrub 0
+# The stale-map control reads the punched island's freed blocks through the
+# old map and needs their old contents there; the zeroed-ahead stock
+# (CT_PREZERO) can refill over them first, and the stale read then
+# returns the zeros the check expects.
+ct_param_set prezero_units 0
 IMG="$(ct_image 600 xmap)"
 DEV="$(ct_loop "$IMG")"
 MNT="$(ct_mnt xmap)"
