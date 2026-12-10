@@ -1,0 +1,15 @@
+; Delete the density images on every node: reads one block of each and
+; unlinks it (fio's way of removing files on all nodes without ssh).
+
+[global]
+directory=${CB_DIR}
+ioengine=psync
+rw=read
+bs=4k
+io_size=4k
+size=${CB_VM_SIZE}
+unlink=1
+
+[vm]
+numjobs=${CB_VMS}
+filename_format=cb-vm.$jobnum

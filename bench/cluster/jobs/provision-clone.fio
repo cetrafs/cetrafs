@@ -1,0 +1,21 @@
+; provision, clone storm: every node at the same time writes CB_CLONES new
+; disk images of CB_CLONE_SIZE each, front to back, as a clone or an image
+; import does. The files are new and sparse (no preallocation), so every
+; write allocates space -- on all nodes at once. Deleted afterwards.
+
+[global]
+directory=${CB_DIR}
+ioengine=libaio
+direct=1
+fallocate=none
+rw=write
+bs=1m
+iodepth=16
+size=${CB_CLONE_SIZE}
+end_fsync=1
+unlink=1
+group_reporting
+
+[clone]
+numjobs=${CB_CLONES}
+filename_format=cb-clone.${CB_TAG}.$jobnum

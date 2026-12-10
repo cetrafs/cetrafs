@@ -1,0 +1,25 @@
+; provision, first writes: every node runs CB_SPARSE_FILES new thin
+; (sparse) disk images and writes random 4 KiB blocks into them for
+; CB_RUNTIME seconds, as freshly provisioned guests do while they install
+; or fill their disks. Nearly every write lands in unallocated space, so
+; this measures allocation under concurrency from all nodes. Deleted
+; afterwards.
+
+[global]
+directory=${CB_DIR}
+ioengine=libaio
+direct=1
+fallocate=none
+rw=randwrite
+bs=4k
+iodepth=16
+size=${CB_SPARSE_SIZE}
+randrepeat=0
+time_based=1
+runtime=${CB_RUNTIME}
+unlink=1
+group_reporting
+
+[sparse]
+numjobs=${CB_SPARSE_FILES}
+filename_format=cb-sparse.${CB_TAG}.$jobnum

@@ -1,0 +1,22 @@
+; density, untimed preparation: CB_VMS fully written ("thick") disk images
+; per node, CB_VM_SIZE each, in CB_DIR. Run once per filesystem; the timed
+; steps reuse these files.
+;
+; In fio client/server mode every node prefixes the file names with its own
+; host name, so each node gets its own images in the shared directory.
+
+[global]
+directory=${CB_DIR}
+ioengine=libaio
+direct=1
+fallocate=none
+rw=write
+bs=1m
+iodepth=16
+size=${CB_VM_SIZE}
+end_fsync=1
+group_reporting
+
+[vm]
+numjobs=${CB_VMS}
+filename_format=cb-vm.$jobnum

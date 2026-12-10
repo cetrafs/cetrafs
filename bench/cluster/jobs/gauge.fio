@@ -1,0 +1,14 @@
+; optional: 5 seconds of random reads straight from the block device, run
+; from one node before every measurement, to record how busy the storage
+; was at that moment (other tenants, background work on the array). It only
+; reads (and the driver passes --readonly).
+
+[gauge]
+filename=${CB_GAUGE_DEV}
+ioengine=libaio
+direct=1
+rw=randread
+bs=4k
+iodepth=32
+time_based=1
+runtime=5

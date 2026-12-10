@@ -1,0 +1,28 @@
+; density, one timed step: CB_VMS virtual machines per node, each doing
+; random 8 KiB I/O, 70% reads, at a FIXED rate (CB_RATE_R reads + CB_RATE_W
+; writes per second) on its own disk image. Every node runs this at the same
+; time. The load is open-loop (Poisson arrivals): if the filesystem falls
+; behind, latency grows instead of the load shrinking -- which is what a
+; real guest sees.
+
+[global]
+directory=${CB_DIR}
+ioengine=libaio
+direct=1
+rw=randrw
+rwmixread=70
+bs=8k
+iodepth=4
+size=${CB_VM_SIZE}
+rate_iops=${CB_RATE_R},${CB_RATE_W}
+rate_process=poisson
+randrepeat=0
+norandommap=1
+time_based=1
+ramp_time=5
+runtime=${CB_RUNTIME}
+group_reporting
+
+[vm]
+numjobs=${CB_VMS}
+filename_format=cb-vm.$jobnum
