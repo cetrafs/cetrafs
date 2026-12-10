@@ -2133,9 +2133,16 @@ func (s *Slave) doDevLink(up bool) (DevLinkResult, error) {
 			if err != nil {
 				continue
 			}
-			// Harmless on a non-multipath device: dmsetup simply fails.
-			_ = exec.Command("dmsetup", "message", s.device, "0",
-				"reinstate_path", strings.TrimSpace(string(mm))).Run()
+			// To the map that HOLDS the path -- the multipath map -- and not
+			// to the device under test: on a slice stacked over the multipath
+			// map (a linear map carved out of the LUN) the message went to the
+			// slice, which has no paths, and every fence scenario left the
+			// volume unreadable. Harmless where the holder is not multipath:
+			// dmsetup simply fails.
+			for _, m := range pathHolderMaps(p) {
+				_ = exec.Command("dmsetup", "message", m, "0",
+					"reinstate_path", strings.TrimSpace(string(mm))).Run()
+			}
 		}
 		if err := waitDeviceReadable(s.device, 30); err != nil {
 			return DevLinkResult{State: state}, fmt.Errorf("%s: paths set running but the device is still "+
@@ -2145,6 +2152,24 @@ func (s *Slave) doDevLink(up bool) (DevLinkResult, error) {
 
 	log.Printf("link %s: %s via %d path(s): %s", map[bool]string{true: "up", false: "down"}[up], base, len(paths), state)
 	return DevLinkResult{State: state}, nil
+}
+
+// pathHolderMaps names the device-mapper maps directly on top of a SCSI
+// path (/sys/block/<path>/holders/dm-N -> its dm name): the multipath map
+// a path is reinstated in.
+func pathHolderMaps(path string) []string {
+	entries, err := os.ReadDir(sysBlock(path, "holders"))
+	if err != nil {
+		return nil
+	}
+	var maps []string
+	for _, e := range entries {
+		name, err := os.ReadFile(sysBlock(e.Name(), "dm", "name"))
+		if err == nil {
+			maps = append(maps, strings.TrimSpace(string(name)))
+		}
+	}
+	return maps
 }
 
 // waitDeviceReadable blocks until a plain read of the device succeeds,
