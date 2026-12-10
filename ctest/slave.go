@@ -1839,6 +1839,12 @@ var settableControls = map[string]bool{
 // same reason set_control whitelists by key. See ModParamArgs in
 // protocol.go for why each one is here.
 var settableModParams = map[string]bool{
+	// defrag-yield: the janitor's qualifying gates as they were before it
+	// went off by default and rare, for its 32 MiB file; put back after.
+	"auto_defrag_min_extents":   true,
+	"auto_defrag_min_mib":       true,
+	"auto_defrag_max_avg_kib":   true,
+	"auto_defrag_interval_secs": true,
 	// sweep-vs-open-replay: keep a node out of a dead peer's replay
 	// until the scenario lets it in, hold the replayer mid-area, stop a
 	// node with its journal entries durable, and (control) the old

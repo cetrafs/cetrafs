@@ -28,6 +28,27 @@ func RunDefragYield(clients []*Client, baseDir string) (bool, error) {
 	}
 	a, b := clients[0], clients[1]
 	stepDelaySet := false
+	// The janitor's gates as they were before it went off by default and
+	// rare (1 GiB, 1024 extents, an hour between passes): this scenario's
+	// 32 MiB file never qualified, and the move it waits for never began.
+	// The same gates the kernel suites take (ct_janitor_old_gates); the
+	// release defaults go back at the end.
+	oldGates := [][2]string{{"auto_defrag_min_extents", "4"}, {"auto_defrag_min_mib", "0"},
+		{"auto_defrag_max_avg_kib", "0"}, {"auto_defrag_interval_secs", "0"}}
+	var restoreGates [][2]string
+	defer func() {
+		for _, g := range restoreGates {
+			_ = callOK(a, "mod_param", ModParamArgs{Name: g[0], Value: g[1]})
+		}
+	}()
+	for _, g := range oldGates {
+		var r ModParamResult
+		resp, e := a.Call("mod_param", ModParamArgs{Name: g[0], Value: g[1]})
+		if err := decodeResult(a.Name, resp, e, &r); err != nil {
+			return false, fmt.Errorf("%s: %s: %w", a.Name, g[0], err)
+		}
+		restoreGates = append(restoreGates, [2]string{g[0], r.Prev})
+	}
 	defer func() {
 		if stepDelaySet {
 			_ = callOK(a, "set_control", SetControlArgs{Key: "auto_defrag", Value: "on"})
