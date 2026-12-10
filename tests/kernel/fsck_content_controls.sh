@@ -11,6 +11,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# The in-use-marked-free control clears bit 1, which must be a file's
+# block; with data aligned to a minimum I/O size (CT_ALIGN) the first
+# file starts on the next boundary and bit 1 is a free block.
+ct_param_set alloc_align_blocks 1
 
 log "checking fsck's content passes actually DETECT corruption"
 # fsck now walks the inode table, collects every extent, and reconciles

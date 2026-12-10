@@ -142,7 +142,11 @@ print("\n".join(errs) if errs else "OK")
 sys.stdout.flush()
 PY
 )" || true
-NEXT="$(filefrag "$SMNT/prealloc" 2>/dev/null | sed -n 's/.*: \([0-9]*\) extents\{0,1\} found/\1/p')"
+# Every entry of the map, not filefrag's summary: that counts a new extent
+# only where disk and file offsets stop moving together, and data aligned
+# to a minimum I/O size (CT_ALIGN) lays the pieces out with the file's own
+# spacing -- 900 entries summarised as "1 extent".
+NEXT="$(filefrag -v "$SMNT/prealloc" 2>/dev/null | awk '$1 ~ /^[0-9]+:$/ { n++ } END { print n + 0 }')"
 case "$OUT" in
 SETUP:*) fail "5 setup: $OUT" ;;
 *)

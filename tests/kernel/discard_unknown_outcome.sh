@@ -36,6 +36,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# The hole must be exactly the deleted file's 2048 blocks; with data
+# aligned to a minimum I/O size (CT_ALIGN) the free blocks skipped in
+# front of it join the run FITRIM claims.
+ct_param_set alloc_align_blocks 1
 command -v fstrim >/dev/null || { skip "no fstrim(8)"; ct_exit; }
 for p in discard_fail_unknown discard_fail_definite discard_pending_store_fail; do
     [ -w "/sys/module/cetrafs/parameters/$p" ] || { skip "$p is missing"; ct_exit; }

@@ -26,6 +26,9 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# F spills by interleaving its blocks with H's; with data aligned to a
+# minimum I/O size (CT_ALIGN) they pack back together and F has no leaf.
+ct_param_set alloc_align_blocks 1
 IPOKE="$(ct_helper inode_block_poke)"
 MAP="$(ct_helper bg_map)"
 FREE_MARK=65535

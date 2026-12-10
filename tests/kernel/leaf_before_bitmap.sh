@@ -24,6 +24,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# The file spills by interleaving its blocks with filler files'; with
+# data aligned to a minimum I/O size (CT_ALIGN) they pack back together
+# and the file never spills.
+ct_param_set alloc_align_blocks 1
 [ -w /sys/module/cetrafs/parameters/held_leaf_dirty ] || { skip "held_leaf_dirty is missing"; ct_exit; }
 LEAF_POKE="$(ct_helper leaf_poke)"
 NODE_POKE="$(ct_helper node_poke)"

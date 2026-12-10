@@ -9,6 +9,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# The victim spills to an external leaf by interleaving its blocks with
+# filler files'; with data aligned to a minimum I/O size (CT_ALIGN) they
+# pack back together and the victim has no leaf to poke.
+ct_param_set alloc_align_blocks 1
 
 log "checking cross-node extent-leaf staleness on refresh"
 

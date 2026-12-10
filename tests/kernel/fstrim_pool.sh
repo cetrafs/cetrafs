@@ -27,6 +27,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# Block Group 0 is filled to exactly what 'keep' then takes; with data
+# aligned to a minimum I/O size (CT_ALIGN) the blocks skipped to reach
+# the boundary push part of it into Block Group 1, which then never empties.
+ct_param_set alloc_align_blocks 1
 command -v fstrim >/dev/null || { skip "no fstrim(8)"; ct_exit; }
 
 BGPOKE="$(ct_helper bg_poke)"

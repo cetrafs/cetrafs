@@ -33,6 +33,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# Its victims spill to a leaf by interleaving their blocks with another
+# file's; with data aligned to a minimum I/O size (CT_ALIGN) they pack
+# back together and the leaf poke has nothing to aim at.
+ct_param_set alloc_align_blocks 1
 
 POKE="$(ct_helper leaf_poke)"
 LPOKE="$(ct_helper inode_lock_poke)"

@@ -30,6 +30,10 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
+# The image's extents are kept apart by a one-block spacer written
+# between them; with data aligned to a minimum I/O size (CT_ALIGN) the
+# spacer lands past the image's next block and the extents merge.
+ct_param_set alloc_align_blocks 1
 [ -w /sys/module/cetrafs/parameters/ext_cache_skip_drop ] || { skip "ext_cache_skip_drop is missing"; ct_exit; }
 
 IMG="$(ct_image 560 extaba)"
