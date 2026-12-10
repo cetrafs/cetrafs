@@ -4071,36 +4071,57 @@ atomic64_t cetrafs_enospc_drain_rescans = ATOMIC64_INIT(0);
  * map, the writer CPU-bound in the leaf walk at 4.8k IOPS against 26k
  * (docs/PERFORMANCE.md). The same claim pick_bg makes, one per caller
  * round: 'seen' is cetrafs_alloc_pool_claims() read before the caller
- * looked, and a claim made since then by anyone answers -EAGAIN -- look
- * again, there is a new group -- so threads failing together take one
- * group, not one each. A pool with none is remembered for a second, so
+ * looked, and a claim made on this mount since then answers -EAGAIN with
+ * the group it took -- so threads failing together take one group, not
+ * one each. A pool with none is remembered for a second, so
  * a full volume does not pay a table scan per write.
  */
-static DEFINE_MUTEX(cetrafs_pool_claim_mutex);
-static atomic_t cetrafs_pool_claim_count = ATOMIC_INIT(0);
-static unsigned long cetrafs_pool_empty_until;
+/* TEST ONLY: every caller claims, as if no claim had landed since it
+ * looked (tests/kernel/sparse_unit_pool.sh's parallel control). */
+static bool cetrafs_pool_claim_nodedupe;
+cetrafs_test_param(pool_claim_nodedupe, cetrafs_pool_claim_nodedupe, bool, 0644);
+MODULE_PARM_DESC(pool_claim_nodedupe, "TEST ONLY: concurrent pool claims are not folded into one");
+/* TEST ONLY: a claim holds the lock this long before it claims, so
+ * writers failing together all reach it -- a claim takes microseconds
+ * on a loop device, and the writers behind it usually found its group
+ * held before they ever got here. */
+static unsigned int cetrafs_pool_claim_delay_ms;
+cetrafs_test_param(pool_claim_delay_ms, cetrafs_pool_claim_delay_ms, uint, 0644);
+MODULE_PARM_DESC(pool_claim_delay_ms, "TEST ONLY: milliseconds a pool claim waits under its lock before claiming");
 atomic64_t cetrafs_alloc_run_claims = ATOMIC64_INIT(0);
 
-int cetrafs_alloc_pool_claims(void)
+/* Lockless: a first write reads it per unit, and the lock is held across
+ * a claim's device round trip. A stale read only sends the caller into
+ * the lock, which then sees the count moved and hands it that group. */
+int cetrafs_alloc_pool_claims(struct super_block *sb)
 {
-    return atomic_read(&cetrafs_pool_claim_count);
+    return READ_ONCE(cetrafs_sb_pool_claim(sb)->count);
 }
 
 int cetrafs_alloc_claim_pool_bg(struct super_block *sb, int seen, u32 *out_bg_id)
 {
+    struct cetrafs_pool_claim *pc = cetrafs_sb_pool_claim(sb);
     u32 mine, got = 0;
     int ret;
 
-    if (time_before(jiffies, READ_ONCE(cetrafs_pool_empty_until)))
+    if (time_before(jiffies, READ_ONCE(pc->empty_until)))
         return -ENOSPC;
-    mutex_lock(&cetrafs_pool_claim_mutex);
-    if (atomic_read(&cetrafs_pool_claim_count) != seen) {
-        mutex_unlock(&cetrafs_pool_claim_mutex);
+    mutex_lock(&pc->lock);
+    /* Somebody claimed since 'seen': that group, which is recorded with
+     * the count under this lock -- a group published only after its
+     * claimer's own allocation left a caller here with the one before,
+     * and a unit four writers at once should have had went in as a
+     * single block. */
+    if (!READ_ONCE(cetrafs_pool_claim_nodedupe) && pc->count != seen) {
+        *out_bg_id = pc->last_bg;
+        mutex_unlock(&pc->lock);
         return -EAGAIN;
     }
+    if (READ_ONCE(cetrafs_pool_claim_delay_ms))
+        msleep(READ_ONCE(cetrafs_pool_claim_delay_ms)); /* test-only; see the parameter */
     ret = cetrafs_sb_release_read_lock(sb);
     if (ret) {
-        mutex_unlock(&cetrafs_pool_claim_mutex);
+        mutex_unlock(&pc->lock);
         return ret;
     }
     ret = cetrafs_sb_first_owned_zg(sb, &mine) ? -ENOSPC : cetrafs_bg_claim_free(sb, mine, &got);
@@ -4108,13 +4129,14 @@ int cetrafs_alloc_claim_pool_bg(struct super_block *sb, int seen, u32 *out_bg_id
     if (!ret) {
         /* Claimed to be filled: the hand-back grace, as pick_bg's. */
         cetrafs_sb_zg_touch(sb, mine);
-        atomic_inc(&cetrafs_pool_claim_count);
+        pc->last_bg = got;
+        WRITE_ONCE(pc->count, pc->count + 1);
         atomic64_inc(&cetrafs_alloc_run_claims);
         *out_bg_id = got;
     } else if (ret == -ENOSPC) {
-        WRITE_ONCE(cetrafs_pool_empty_until, jiffies + HZ);
+        WRITE_ONCE(pc->empty_until, jiffies + HZ);
     }
-    mutex_unlock(&cetrafs_pool_claim_mutex);
+    mutex_unlock(&pc->lock);
     return ret;
 }
 

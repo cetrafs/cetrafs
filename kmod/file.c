@@ -7217,18 +7217,16 @@ MODULE_PARM_DESC(sparse_unit_claim_off, "TEST ONLY: a unit no held group has roo
  * No held group has a run a unit long: a group from the pool
  * (cetrafs_alloc_claim_pool_bg()), which then is where units go next
  * (cetrafs_sparse_unit_bg, tried first by the next one's other_bg). A
- * claim another thread made meanwhile answers -EAGAIN: its group is
- * the hint now, tried once.
+ * claim another thread made meanwhile answers -EAGAIN and that group,
+ * tried once.
  */
 static int cetrafs_sparse_unit_pool(struct super_block *sb, int seen, u32 unit, u64 *ulba)
 {
     u32 bg;
     int ret = cetrafs_alloc_claim_pool_bg(sb, seen, &bg);
 
-    if (ret == -EAGAIN) {
-        bg = READ_ONCE(cetrafs_sparse_unit_bg);
+    if (ret == -EAGAIN) /* another thread's claim since: its group */
         return cetrafs_sb_bg_is_ours(sb, bg) ? cetrafs_alloc_data_run(sb, bg, unit, ulba) : -ENOSPC;
-    }
     if (ret)
         return ret == -EINTR ? ret : -ENOSPC;
     ret = cetrafs_alloc_data_run(sb, bg, unit, ulba);
@@ -7331,7 +7329,7 @@ static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t 
         *out_unit = unit;
         return 0;
     }
-    seen = cetrafs_alloc_pool_claims();
+    seen = cetrafs_alloc_pool_claims(sb);
     if (cetrafs_alloc_pick_bg(sb, &bg_id))
         return -EAGAIN;
     ret = cetrafs_alloc_data_run(sb, bg_id, unit, ulba);

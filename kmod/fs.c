@@ -415,6 +415,7 @@ struct cetrafs_sb_info {
      * statfs_fresh_ms (a second), one caller at a time (audit
      * M-32); cetrafs_sb_statfs_fill_begin(). */
     struct mutex statfs_fill_mutex;
+    struct cetrafs_pool_claim pool_claim;
     unsigned long statfs_fresh_until; /* jiffies; 0 = never filled */
 
     /* This node's own Node Registry row index, found/claimed by
@@ -3650,6 +3651,7 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
         mutex_init(&sbi->frees_mutex);
         mutex_init(&sbi->witness_mutex);
         mutex_init(&sbi->statfs_fill_mutex);
+        mutex_init(&sbi->pool_claim.lock);
         INIT_LIST_HEAD(&sbi->resv_list);
         INIT_LIST_HEAD(&sbi->trim_quarantine);
         mutex_init(&sbi->pool_owed.lock);
@@ -8596,6 +8598,11 @@ u32 cetrafs_sb_alloc_cursor(struct super_block *sb)
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
 
     return sbi ? READ_ONCE(sbi->alloc_bg_cursor) : 0;
+}
+
+struct cetrafs_pool_claim *cetrafs_sb_pool_claim(struct super_block *sb)
+{
+    return &((struct cetrafs_sb_info *) sb->s_fs_info)->pool_claim;
 }
 
 u32 cetrafs_sb_alloc_align(struct super_block *sb)

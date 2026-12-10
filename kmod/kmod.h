@@ -1856,7 +1856,15 @@ int cetrafs_zg_pending_free_for_each(struct super_block *sb, u32 zg_id, void (*c
 int cetrafs_alloc_pick_bg(struct super_block *sb, u32 *out_bg_id);
 int cetrafs_alloc_pick_run(struct super_block *sb, u64 count, u64 *out_lba);
 int cetrafs_alloc_pick_run_resv(struct super_block *sb, u64 count, u64 *out_lba, struct cetrafs_resv_span *span);
-int cetrafs_alloc_pool_claims(void);
+/* One mount's claims of a pool group for a run (cetrafs_alloc_claim_pool_bg()). */
+struct cetrafs_pool_claim {
+    struct mutex lock;
+    int count;                 /* claims made; written under lock, read lockless */
+    u32 last_bg;               /* the group the last claim took; under lock */
+    unsigned long empty_until; /* jiffies: the pool had no group, do not look again before */
+};
+struct cetrafs_pool_claim *cetrafs_sb_pool_claim(struct super_block *sb);
+int cetrafs_alloc_pool_claims(struct super_block *sb);
 int cetrafs_alloc_claim_pool_bg(struct super_block *sb, int seen, u32 *out_bg_id);
 extern atomic64_t cetrafs_alloc_run_claims;
 int cetrafs_alloc_data_run_resv(struct super_block *sb, u32 bg_id, u64 count, u64 *out_lba,
