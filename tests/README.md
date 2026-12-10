@@ -367,13 +367,18 @@ by default, so the gate is unchanged:
 - `CT_IMG_MIN_MB` -- a floor on the size of images the suites create, so
   a larger Block Group or more Zone Groups has room to exist.
 
-One more override is not a matrix configuration but works the same way:
+Two more overrides are not matrix configurations but work the same way.
 `CT_PREZERO=<units>` sets `prezero_units`, the stock of sparse units
 zeroed ahead of first writes (`kmod/prezero.c`). The harness turns the
 stock OFF for every suite by default, so a suite's own allocations stay
 what it arranged; `CT_PREZERO=128 make check` runs the whole gate with the
 production default on, which is how its interactions with the rest are
 checked. The `prezero_*` suites set it themselves.
+
+`CT_ALIGN=<blocks>` sets `alloc_align_blocks` the same way: data
+placement aligned to that many blocks, which a loop device never asks
+for on its own. `CT_ALIGN=4 make check` runs the whole gate through the
+aligned allocator, as on an array with a 16 KiB minimum I/O size.
 
 A suite that mounts with its own `-o`, or that assumes one Block Group,
 is not in the default slice, and a suite added to the slice must say so

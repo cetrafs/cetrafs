@@ -1077,6 +1077,13 @@ require_module() {
     # suites set it themselves.
     [ -w /sys/module/cetrafs/parameters/prezero_units ] &&
         echo "${CT_PREZERO:-0}" >/sys/module/cetrafs/parameters/prezero_units
+    # Data placement alignment (alloc.c) is taken at mount from the
+    # device's minimum I/O size, which a loop device does not report, so
+    # every suite runs unaligned unless CT_ALIGN=<blocks> forces it: a
+    # full run with CT_ALIGN=4 sends everything through the aligned
+    # allocator, as a 16 KiB thin LUN does.
+    [ -w /sys/module/cetrafs/parameters/alloc_align_blocks ] &&
+        echo "${CT_ALIGN:-0}" >/sys/module/cetrafs/parameters/alloc_align_blocks
     CT_DMESG_MARK="${CT_DMESG_MARK:-$(dmesg_mark)}"
     ct_snapshot_params
     return 0
