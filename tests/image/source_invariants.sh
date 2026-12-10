@@ -2969,6 +2969,7 @@ cetrafs_tree_patch own:leaves-and-interiors-it-wrote-and-never-published
 cetrafs_patch_open own:punches-its-own-copy-of-a-leaf-with-do_free-false-nothing-is-freed
 cetrafs_inode_set_reservation own:a-reservation-run-never-published
 cetrafs_inode_drop_reservation own:the-unused-rest-of-a-reservation-run
+cetrafs_inode_take_reserved own:the-head-of-a-reservation-run-skipped-to-the-alignment-phase
 cetrafs_tree_resv_release own:the-unused-tree-block-reserve-of-a-convert-never-published
 cetrafs_pz_batch_end own:units-of-the-zeroed-stock-never-named-by-a-file-freed-while-still-registered
 cetrafs_evict_inode recheck:cetrafs_free_inode_begin
@@ -3098,6 +3099,7 @@ file.c:cetrafs_free_fetched_extents:evict, after the claim on a record already d
 defrag.c:cetrafs_defrag_inode:the never-committed tail of its destination run
 lock.c:cetrafs_inode_drop_reservation:a reservation remainder, never written or referenced
 lock.c:cetrafs_inode_set_reservation:a reservation remainder, never written or referenced
+lock.c:cetrafs_inode_take_reserved:the head of a reservation run it skips to keep the alignment phase, never written or referenced
 file.c:cetrafs_falloc_run_give_back_span:a fallocate run remainder, never written or referenced
 scrub.c:scrub_free_confirmed:a block re-read unreferenced, under the reservation recheck
 file.c:__cetrafs_get_block:a regular file'"'"'s sparse unit its failed append never put on the device (a leaf edit is held back; that fails only on a torn-down mount or leaf_defer_off)
@@ -3229,6 +3231,7 @@ file.c:cetrafs_patch_open:punches its own copy of a leaf with do_free false, not
 dir.c:cetrafs_mkdir_locked:a dirent block it allocated and never published
 lock.c:cetrafs_inode_set_reservation:a reservation run, never published
 lock.c:cetrafs_inode_drop_reservation:the unused rest of a reservation run, never published
+lock.c:cetrafs_inode_take_reserved:the head of a reservation run skipped for the alignment phase, never published
 lock.c:cetrafs_tree_resv_release:the unused tree-block reserve of a convert, never published (FD-1)
 prezero.c:cetrafs_pz_batch_end:units of the zeroed stock, never published, held in the reservation registry until freed (H2)'
 free_callers() {

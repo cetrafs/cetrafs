@@ -755,19 +755,38 @@ bool cetrafs_inode_take_reserved(struct inode *inode, u64 want_lba, u64 logical,
 {
     struct cetrafs_inode_info *ci = CETRAFS_I(inode);
     u64 mask = cetrafs_sb_alloc_align(inode->i_sb) - 1;
+    u64 skip_lba = 0;
+    u32 skip = 0;
     bool got = false;
 
     spin_lock(&ci->resv_lock);
-    /* And only where it keeps the file block 'logical' on the device's
-     * I/O boundary (cetrafs_alloc_align_probe()): an O_DIRECT write has no
-     * hint, and handed the next reserved block wherever it lands it
-     * straddles the array's pages. */
-    if (ci->resv_remaining && (!want_lba || want_lba == ci->resv_next) && !((ci->resv_next - logical) & mask)) {
-        *out_lba = ci->resv_next++;
-        ci->resv_remaining--;
-        got = true;
+    /* And on the block that keeps the file block 'logical' on the
+     * device's I/O boundary (cetrafs_alloc_align_probe()): an O_DIRECT
+     * write has no hint, and handed the next reserved block wherever it
+     * lands it straddles the array's pages. The blocks before that one
+     * -- fewer than the alignment -- are given back. Refusing the run
+     * instead claimed a new one per write past a hole (a synchronous
+     * bitmap write at the next tree edit, and a fresh page of a thin LUN
+     * each time). */
+    if (ci->resv_remaining && (!want_lba || want_lba == ci->resv_next)) {
+        skip = (u32) ((logical - ci->resv_next) & mask);
+        if (skip < ci->resv_remaining) {
+            skip_lba = ci->resv_next;
+            ci->resv_next += skip;
+            ci->resv_remaining -= skip;
+            *out_lba = ci->resv_next++;
+            ci->resv_remaining--;
+            got = true;
+        } else {
+            skip = 0;
+        }
     }
     spin_unlock(&ci->resv_lock);
+    /* As cetrafs_inode_set_reservation() gives back a stale remainder:
+     * after the unlock, while the published span still covers them, so
+     * the scrub leaves these bits to us. */
+    if (skip)
+        cetrafs_free_data_extent(inode->i_sb, skip_lba, skip);
     return got;
 }
 

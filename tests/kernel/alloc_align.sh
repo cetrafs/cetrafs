@@ -15,7 +15,13 @@
 #      files have shifted first-fit off the boundary; data reads back,
 #      fsck is clean;
 #   3. a volume whose free space is all misaligned gaps still fills to
-#      the end: no ENOSPC with space free, fsck clean.
+#      the end: no ENOSPC with space free, fsck clean;
+#   4. O_DIRECT writes past holes (every other block) stay on the boundary
+#      AND packed: the file's reserved run moves on to the block on the
+#      phase, giving back the ones it skips, instead of being refused and
+#      a new run claimed per write -- a synchronous bitmap write each, and
+#      a fresh page of a thin LUN each. Data reads back, fsck clean, the
+#      free count matches the bitmaps.
 #
 # DISCRIMINATION: the same files with alignment 1 (off) must show
 # misaligned extents, or 2 proves nothing.
@@ -50,6 +56,9 @@ if mode == "sparse":          # first writes into a sized sparse file
     rng = random.Random(3)
     for blk in rng.sample(range(1, 16384), 300):
         wr(f, blk); done.append(blk)
+elif mode == "stride":        # past EOF, every other block
+    for i in range(128):
+        wr(f, 2 * i); done.append(2 * i)
 elif mode == "extend":        # past EOF, with holes, block by block
     blk = 0
     for i in range(400):
@@ -149,6 +158,33 @@ log "aligned: $RES"
     fail "2: misaligned extents with alignment 4 ($RES)"
 [ "$(get readback "$RES")" = ok ] && [ "$(get fsck "$RES")" = ok ] &&
     pass "2: data reads back after a remount; fsck clean" || fail "2: $RES"
+
+# 4: writes past holes keep the reserved run
+img="$(ct_image 600 alnstride)"
+dev="$(ct_loop "$img")"
+ct_mkfs_small "$dev" >/dev/null
+ct_param_set alloc_align_blocks 4
+ct_mount "$dev" "$MNT"
+PROC="$(ct_procdir "$dev")"
+a0="$(info alloc_aligned)"
+python3 -I "$DRV" stride "$MNT/stride"
+RUNS=$(($(info alloc_aligned) - a0))
+M="$(mis "$MNT/stride")"
+SPAN="$(filefrag -v -b4096 "$MNT/stride" | awk 'NR > 3 && $4 ~ /^[0-9]/ { split($4, p, "[.:]");
+    if (lo == "" || p[1] < lo) lo = p[1]; if (p[1] > hi) hi = p[1] } END { print hi - lo + 1 }')"
+ct_umount "$MNT"
+ct_mount "$dev" "$MNT"
+RB="$(python3 -I "$CHK" "$MNT/stride" "$MNT/stride.list")"
+ct_umount "$MNT"
+FS="$(ct_fsck "$dev" 2>&1)" && FSOK=ok || FSOK=bad
+log "stride: misaligned=$M runs=$RUNS span=$SPAN readback=$RB fsck=$FSOK"
+[ "$M" != none ] || { fail "4 setup: the stride file got no extents"; ct_exit; }
+[ "$M" = 0 ] && pass "4: every write past a hole is on the boundary" || fail "4: $M misaligned extents"
+[ "$RUNS" -le 4 ] && [ "$SPAN" -le 300 ] &&
+    pass "4: and packed from the file's run ($RUNS runs claimed, 128 blocks over $SPAN)" ||
+    fail "4: a run per write past a hole ($RUNS runs claimed, 128 blocks over $SPAN)"
+[ "$RB" = ok ] && [ "$FSOK" = ok ] && ! grep -qiE 'leak|mismatch' <<<"$FS" &&
+    pass "4: data reads back; fsck clean, nothing leaked" || fail "4: readback=$RB fsck=$FSOK $(grep -iE 'leak|mismatch|^ERR' <<<"$FS" | head -3)"
 
 # 3: free space all misaligned gaps -- one-block files at file offset 0
 # land on the boundary and leave three-block gaps; then fill to the end.

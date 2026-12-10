@@ -2911,10 +2911,15 @@ int cetrafs_alloc_data_block_near(struct super_block *sb, u32 bg_id, u64 preferr
     if (cetrafs_sb_is_fenced(sb))
         return -EIO; /* self-fenced */
 
-    /* The hint only where it keeps the file's offsets lined up with the
-     * device's (it is the block after the file's last extent, which the
-     * write at 'logical' need not continue). */
-    if (preferred_lba && !((preferred_lba - logical) & mask)) {
+    /* The hint is the block after the file's last extent, which the
+     * write at 'logical' need not continue: off the phase, it moves on
+     * to the first block that keeps the file's offsets lined up with the
+     * device's -- under 'mask' blocks further. Dropping it instead sent
+     * every write past a hole to the head of a fresh free run, a page
+     * of a thin LUN apiece. */
+    if (preferred_lba)
+        preferred_lba += (logical - preferred_lba) & mask;
+    if (preferred_lba) {
         ret = cetrafs_read_bg_geom(sb, bg_id, &bg);
         if (ret)
             return ret;
