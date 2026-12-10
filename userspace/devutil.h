@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <linux/dm-ioctl.h>
 #include <linux/fs.h> /* BLKGETSIZE64, BLKSSZGET */
 #include <scsi/sg.h>
 #include <sys/ioctl.h>
@@ -743,6 +744,68 @@ static inline int cetrafs_sg_sync_cache(int fd)
     return r == 0 || r == -1 ? 0 : -1;
 }
 
+/*
+ * Does device M:m address the same LBA space as the disk at the bottom
+ * of its stack? A whole disk does; a partition does not; a multipath map
+ * does (every path is the whole LUN); any other dm node only if its
+ * table is ONE linear target starting at sector 0 that maps onto offset
+ * 0 of a device that itself qualifies. Read through DM_TABLE_STATUS, so
+ * a two-segment table or an offset is refused whatever the data says.
+ * 1: yes. 0: no, or it could not be told.
+ */
+static inline int cetrafs_caw_dm_1to1(unsigned maj, unsigned min, int depth)
+{
+    char path[96], uuid[160] = "";
+    union {
+        struct dm_ioctl io;
+        char buf[16384];
+    } t;
+    struct dm_target_spec *spec;
+    unsigned umaj, umin;
+    unsigned long long uoff;
+    char tail;
+    FILE *u;
+    int cfd, rc;
+
+    if (depth > 8)
+        return 0;
+    snprintf(path, sizeof(path), "/sys/dev/block/%u:%u/partition", maj, min);
+    if (access(path, F_OK) == 0)
+        return 0; /* the command addresses the whole disk */
+    snprintf(path, sizeof(path), "/sys/dev/block/%u:%u/dm/uuid", maj, min);
+    u = fopen(path, "r");
+    if (!u)
+        return 1; /* not device-mapper, not a partition: a whole disk */
+    rc = fgets(uuid, sizeof(uuid), u) != NULL;
+    fclose(u);
+    if (rc && strncmp(uuid, "mpath-", 6) == 0)
+        return 1;
+
+    cfd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC);
+    if (cfd < 0)
+        return 0;
+    memset(&t, 0, sizeof(t));
+    t.io.version[0] = DM_VERSION_MAJOR;
+    t.io.data_size = sizeof(t);
+    t.io.data_start = sizeof(struct dm_ioctl);
+    t.io.flags = DM_STATUS_TABLE_FLAG;
+    t.io.dev = makedev(maj, min);
+    rc = ioctl(cfd, DM_TABLE_STATUS, &t.io);
+    close(cfd);
+    if (rc != 0 || (t.io.flags & DM_BUFFER_FULL_FLAG) || t.io.target_count != 1 ||
+        t.io.data_start + sizeof(*spec) >= sizeof(t))
+        return 0;
+    spec = (struct dm_target_spec *) (t.buf + t.io.data_start);
+    t.buf[sizeof(t) - 1] = 0;
+    spec->target_type[sizeof(spec->target_type) - 1] = 0;
+    if (spec->sector_start != 0 || strcmp(spec->target_type, "linear") != 0)
+        return 0;
+    /* params "<major>:<minor> <offset>" */
+    if (sscanf((char *) (spec + 1), "%u:%u %llu%c", &umaj, &umin, &uoff, &tail) != 3 || uoff != 0)
+        return 0;
+    return cetrafs_caw_dm_1to1(umaj, umin, depth + 1);
+}
+
 static inline int cetrafs_caw_probe(int fd)
 {
     struct stat st;
@@ -766,24 +829,20 @@ static inline int cetrafs_caw_probe(int fd)
      * an LV that does not start at block 0, the swap's LBA is the
      * volume's and lands that far before the row -- the claim always
      * miscompares, or, over zeros, writes a stray row into whatever is
-     * there (audit 2026-11-15 B-26). Only a whole multipath map
-     * (dm uuid "mpath-...") addresses the volume's own blocks; the kernel
-     * refuses the rest the same way (caw.c). The others take the
-     * fallback, as a device without CAW does.
+     * there (audit 2026-11-15 B-26). So a dm node is used for CAW only
+     * when its table PROVES the LBA spaces agree: a multipath map, or a
+     * single linear target at offset 0 over such a device, down to a
+     * whole disk (cetrafs_caw_dm_1to1()). The kernel's path walk
+     * (dmpath.c) accepts at least these -- it proves each path by
+     * content at mount -- so on a slice a host carves at offset 0 the
+     * module and the tools now both use CAW, where the tools used to
+     * fall back to a plain-write claim. The rest take the fallback, as a
+     * device without CAW does. The table is read, not inferred from
+     * content: block 0 of a blank disk reads the same at every offset.
      */
-    snprintf(path, sizeof(path), "/sys/dev/block/%u:%u/dm/uuid", major(st.st_rdev), minor(st.st_rdev));
-    {
-        FILE *u = fopen(path, "r");
-
-        if (u) {
-            char uuid[160] = "";
-            bool mpath = fgets(uuid, sizeof(uuid), u) && strncmp(uuid, "mpath-", 6) == 0;
-
-            fclose(u);
-            if (!mpath && !cetrafs_test_env("CETRAFS_TEST_TOOLS_DM_ANY"))
-                return 0;
-        }
-    }
+    if (!cetrafs_caw_dm_1to1(major(st.st_rdev), minor(st.st_rdev), 0) &&
+        !cetrafs_test_env("CETRAFS_TEST_TOOLS_DM_ANY"))
+        return 0;
     if (ioctl(fd, BLKSSZGET, &lbs) != 0 || lbs < 512 || (unsigned) lbs > CETRAFS_BLOCK_SIZE)
         return 0;
     memset(vpd, 0, sizeof(vpd));
