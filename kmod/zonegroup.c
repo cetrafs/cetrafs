@@ -2157,9 +2157,12 @@ int cetrafs_zg_claim_unowned(struct super_block *sb,
      * real cluster event (a steal logs its own fence line besides) -- but
      * repeating the unchanged count on every heartbeat tick was one dmesg
      * line per 15s for the life of every mount. */
-    if (at_mount || claimed_new)
+    if (at_mount)
         pr_info("ZG claim: own %u of %u zone group(s) (%s)\n", owned + claimed_new, count,
                 cetrafs_sb_caw_available(sb) ? "atomic CAS" : "no-CAW fallback");
+    else if (claimed_new)
+        cetrafs_event("ZG claim: own %u of %u zone group(s) (%s)\n", owned + claimed_new, count,
+                      cetrafs_sb_caw_available(sb) ? "atomic CAS" : "no-CAW fallback");
     else
         pr_debug("ZG claim: own %u of %u zone group(s)\n", owned + claimed_new, count);
     ret = 0;
@@ -2361,7 +2364,7 @@ static int cetrafs_zg_try_release_one(struct super_block *sb, u32 zg_id, u32 my_
         }
     *out_released = ctx_released;
     if (ctx_released)
-        pr_info("ZG release: gave back ZG %u (empty, surplus to this node's needs)\n", zg_id);
+        cetrafs_event("ZG release: gave back ZG %u (empty, surplus to this node's needs)\n", zg_id);
     else
         pr_warn("ZG release: ZG %u was no longer ours at the swap -- nothing given back\n", zg_id);
     goto out_unlock;
@@ -2530,7 +2533,7 @@ static int cetrafs_zg_release_surplus_locked(struct super_block *sb, u32 my_node
         if (cetrafs_bg_release_empty(sb, z, cetrafs_zg_keep_for_grace(sb, z, &room), &freed, &held, &pass_started) ==
                 0 &&
             freed)
-            pr_info("ZG %u: handed back %u empty Block Group(s)\n", z, freed);
+            cetrafs_event("ZG %u: handed back %u empty Block Group(s)\n", z, freed);
         deferred += held;
     }
 
@@ -4007,7 +4010,7 @@ static int cetrafs_alloc_adopt_wait(struct super_block *sb, u32 zg)
     if (fatal_signal_pending(current))
         return -EINTR;
     if (cetrafs_sb_zg_adopt_wait(sb, zg))
-        pr_info("alloc: the heartbeat took over zone group %u for this allocation\n", zg);
+        cetrafs_event("alloc: the heartbeat took over zone group %u for this allocation\n", zg);
     if (fatal_signal_pending(current))
         return -EINTR;
     if (cetrafs_sb_is_fenced(sb))
@@ -4317,7 +4320,7 @@ retry_scan:
         }
 
         if (did_claim) {
-            pr_info("alloc: ran out of space in owned zone group(s), claimed one more\n");
+            cetrafs_event("alloc: ran out of space in owned zone group(s), claimed one more\n");
             /* The just-claimed ZG may carry pending frees queued against
              * its previous owner (or while unowned) -- apply them now,
              * since they may be exactly the free space this allocation
@@ -4366,7 +4369,7 @@ retry_scan:
                 /* Claimed to be filled: the hand-back grace. Here, not in
                  * the claim itself, which FITRIM's pool pass also uses. */
                 cetrafs_sb_zg_touch(sb, mine);
-                pr_info("alloc: out of space in owned Block Groups, claimed free BG %u into ZG %u\n", got, mine);
+                cetrafs_event("alloc: out of space in owned Block Groups, claimed free BG %u into ZG %u\n", got, mine);
                 goto retry_scan;
             }
             if (ret != -ENOSPC)

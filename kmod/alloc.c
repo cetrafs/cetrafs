@@ -5760,7 +5760,7 @@ static int cetrafs_bg_release_one(struct super_block *sb, u32 zg_id, u32 b, unsi
         /* Settled by the release swap itself (it clears the flag), and
          * forgotten here only once that swap has landed. */
         settling = true;
-        pr_info("BG %u: its outstanding discard is settled -- releasing it\n", b);
+        cetrafs_event("BG %u: its outstanding discard is settled -- releasing it\n", b);
         goto release;
     }
     if (!cetrafs_sb_bg_is_ours(sb, b))
@@ -5963,7 +5963,7 @@ release:
     }
     if (cetrafs_bg_release_credit_late)
         cetrafs_bg_release_counters(sb, zg_id, b, total, +1); /* test-only: the old order */
-    pr_info("BG %u handed back from ZG %u (empty, %llu blocks)\n", b, zg_id, (unsigned long long) total);
+    cetrafs_event("BG %u handed back from ZG %u (empty, %llu blocks)\n", b, zg_id, (unsigned long long) total);
     if (out_discarded)
         *out_discarded = ctx.discarded;
     return 1;
@@ -6190,7 +6190,7 @@ void cetrafs_bg_refresh_owner_map(struct super_block *sb)
             cond_resched();
     }
     if (moved)
-        pr_info("%u Block Group(s) changed owner since this node last looked\n", moved);
+        cetrafs_event("%u Block Group(s) changed owner since this node last looked\n", moved);
 }
 
 /* TEST ONLY: one claim pauses once the Block Group is allocatable, so a
@@ -6534,7 +6534,7 @@ static int __cetrafs_bg_claim_one(struct super_block *sb, u32 zg_id, u32 b, bool
         }
     }
 
-    pr_info("BG %u claimed into ZG %u (was owned by nobody, %llu blocks free)\n", b, zg_id,
+    cetrafs_event("BG %u claimed into ZG %u (was owned by nobody, %llu blocks free)\n", b, zg_id,
             (unsigned long long) free);
     return 0;
 }

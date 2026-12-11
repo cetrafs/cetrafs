@@ -687,6 +687,7 @@ HITS="$(untraced_test_params "$K"/*.c | sed "s|$K/||")"
 # plain parameter fails until someone has answered that.
 log "checking every plain module parameter is a listed tuning knob (N5)"
 PLAIN_OK='caw_probe:load-time only (0444): forces a CAW backend choice, refused if the device lacks it
+log_events:info vs debug level of routine Block/Zone Group claim and hand-back lines; logging only
 cas_selftest:runs the mount-time CAS self-test; off only skips a check that refuses nothing it would not
 dio_fill_holes:selects the O_DIRECT hole-fill path; both paths are the supported ones
 alloc_run_blocks:allocation run length (performance); next_run_len bounds it
@@ -3802,7 +3803,7 @@ TK_PROD="alloc_align_blocks alloc_run_blocks alloc_run_max_blocks auto_defrag au
 auto_defrag_min_extents auto_defrag_min_mib auto_defrag_min_pct
 auto_defrag_quiet_secs bg_sweep_min_secs caw_probe dio_fill_holes ext_cache handback_grace_secs hb_interval_secs lock_yield_wait_ms
 node_uuid own_claim_resweep_secs pf_drain_min_ms pf_full_backoff_ms prezero_idle_secs prezero_units scrub scrub_gap_secs scrub_interval_secs
-space_wait_secs stale_secs trim_quarantine_secs"
+space_wait_secs stale_secs trim_quarantine_secs log_events"
 tk_unlocked() {
     python3 - "$1" <<'PY'
 import re, sys, glob

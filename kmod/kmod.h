@@ -118,6 +118,17 @@ static inline pgoff_t cetrafs_blk_end_pgoff(u64 blk)
  * property of the on-disk format, and fsck needs it to parse an external
  * extent-leaf block. */
 
+/* Routine space-management events (kmod.c log_events): info when the
+ * parameter is on, pr_debug (dynamic debug) otherwise. */
+extern bool cetrafs_log_events;
+#define cetrafs_event(fmt, ...)                                                                                        \
+    do {                                                                                                               \
+        if (READ_ONCE(cetrafs_log_events))                                                                             \
+            pr_info(fmt, ##__VA_ARGS__);                                                                               \
+        else                                                                                                           \
+            pr_debug(fmt, ##__VA_ARGS__);                                                                              \
+    } while (0)
+
 /* Automatic background defrag (defrag.c): kernel-triggered from the
  * last-writer close once a file crosses the extent threshold. Module
  * params (kmod.c): auto_defrag=0 disables, auto_defrag_extents tunes. */

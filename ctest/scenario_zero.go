@@ -357,6 +357,16 @@ func RunFstrimPool(clients []*Client, baseDir string) (bool, error) {
 			return false, fmt.Errorf("%s: discard=off: %w", c.Name, err)
 		}
 	}
+	// The hand-back line the setup waits for is debug-only by default.
+	for _, c := range []*Client{a, b} {
+		var r ModParamResult
+		resp, err := c.Call("mod_param", ModParamArgs{Name: "log_events", Value: "1"})
+		if err := decodeResult(c.Name, resp, err, &r); err != nil {
+			return false, fmt.Errorf("%s: log_events=1: %w", c.Name, err)
+		}
+		c, prev := c, r.Prev
+		defer func() { _ = callOK(c, "mod_param", ModParamArgs{Name: "log_events", Value: prev}) }()
+	}
 
 	// Fill and delete on both nodes; wait for each to hand groups back.
 	for _, c := range []*Client{a, b} {

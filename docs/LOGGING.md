@@ -30,11 +30,25 @@ cetrafs: node mark-offline: row 0 backdated, now immediately reclaimable by a pe
 cetrafs: unmounted
 ```
 
-  Rare cluster *events* also log at this level: claiming an additional
-  Zone Group on demand, releasing a surplus one, revoking a stale peer's
+  Rare cluster *events* also log at this level: revoking a stale peer's
   lease, a journal replay, a `controls` setting changed through procfs.
-  The ZG-claim summary appears at mount and whenever a claim or steal
-  actually happens — not on every quiet heartbeat tick.
+  The ZG-claim summary appears at mount.
+
+- **Routine space management** is NOT logged by default: a Block Group
+  claimed into a Zone Group or handed back empty, a Zone Group claimed
+  on demand or released as surplus. A busy volume does these every few
+  seconds, and at info level they filled a production dmesg (~180 lines
+  in half an hour on one node). They are `pr_debug` unless the module
+  parameter `log_events` is on, which prints them at info again:
+
+```sh
+echo 1 > /sys/module/cetrafs/parameters/log_events   # now
+modprobe cetrafs log_events=1                         # from load
+```
+
+  They are also reachable through dynamic debug like any other trace
+  line (below), which is how the test harness sees them;
+  `tests/kernel/log_events.sh` checks the default.
 
 Everything per-operation or per-activity is `pr_debug` and therefore
 **off by default**: the operation trace (lookup/create/iget/statfs,

@@ -59,6 +59,16 @@ CETRAFS_TEST_PARAM_OPS(ullong, 0);
 #define CETRAFS_BUILD_VERSION "unknown"
 #endif
 
+/* Routine space-management events -- a Block Group claimed into a Zone
+ * Group or handed back, a Zone Group claimed on demand or released --
+ * are pr_debug by default: on a busy volume they are one line every few
+ * seconds, which is noise in a production dmesg. log_events=1 prints
+ * them at info again (troubleshooting, and the suites that wait for
+ * them). See cetrafs_event() and docs/LOGGING.md. */
+bool cetrafs_log_events;
+module_param_named(log_events, cetrafs_log_events, bool, 0644);
+MODULE_PARM_DESC(log_events, "log routine zone/block group claims and hand-backs at info level (default 0: debug only)");
+
 /* Automatic background defragmentation (defrag.c): OFF by default.
  * Contiguity pays on spinning disks; on SSD/NVMe and on arrays that
  * place blocks themselves it buys nothing, and the mover's copying is

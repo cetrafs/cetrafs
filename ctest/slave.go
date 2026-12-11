@@ -1839,6 +1839,9 @@ var settableControls = map[string]bool{
 // same reason set_control whitelists by key. See ModParamArgs in
 // protocol.go for why each one is here.
 var settableModParams = map[string]bool{
+	// fstrim-pool waits for the routine hand-back line, which is
+	// debug-only unless log_events is on.
+	"log_events": true,
 	// defrag-yield: the janitor's qualifying gates as they were before it
 	// went off by default and rare, for its 32 MiB file; put back after.
 	"auto_defrag_min_extents":   true,
