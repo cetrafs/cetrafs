@@ -69,7 +69,7 @@ POSIX byte-range locks across nodes. The full list, with reasons, is
 ## Requirements, honestly
 
 - **COMPARE AND WRITE on the LUN** for more than one node. Most enterprise
-  arrays and LIO provide it; `modprobe cetrafs caw_probe=<dev>` tells you
+  arrays and LIO provide it; `caw-probe.cetra <dev>` tells you
   without mounting anything. A device without it mounts on one node only,
   and the mount enforces that.
 - **Fencing** for production multi-node use. cetrafs fences itself when a

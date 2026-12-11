@@ -135,9 +135,8 @@ In this repo:
   places and have never been run.
 - **For clustering:** a shared block device whose LUN supports atomic
   COMPARE AND WRITE (SCSI ATS). Probe a candidate without mounting it:
-  `modprobe cetrafs caw_probe=<dev>` and check `dmesg` for
-  `max_caw_blocks >= 1`. Without CAW, a volume is single-node only (the
-  mount gate enforces it).
+  `caw-probe.cetra <dev>` (exit 0: atomic CAW available). Without CAW, a
+  volume is single-node only (the mount gate enforces it).
 - **For production multi-node:** an external cluster manager providing host
   fencing (STONITH). cetrafs's liveness is a heartbeat timeout and it
   self-fences a reclaimed node, but it does not kill a partitioned host —

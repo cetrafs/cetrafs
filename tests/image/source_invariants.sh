@@ -687,6 +687,7 @@ HITS="$(untraced_test_params "$K"/*.c | sed "s|$K/||")"
 # plain parameter fails until someone has answered that.
 log "checking every plain module parameter is a listed tuning knob (N5)"
 PLAIN_OK='caw_probe:load-time only (0444): forces a CAW backend choice, refused if the device lacks it
+caw_probe_now:write-only diagnostic: runs the read-only CAW probe on the device written and logs it; decides nothing, and leaves a cached path a mount holds (cetrafs_dmpath_cached)
 log_events:info vs debug level of routine Block/Zone Group claim and hand-back lines; logging only
 cas_selftest:runs the mount-time CAS self-test; off only skips a check that refuses nothing it would not
 dio_fill_holes:selects the O_DIRECT hole-fill path; both paths are the supported ones
@@ -2529,7 +2530,8 @@ cetrafs_pending_forget_cached none:an-invalidate-class-41
 cetrafs_deferred_set_current none:a-device-read-compared-to-a-crc-every-tree-block-write-draws-a-fresh-eh_generation
 cetrafs_sb_bmap_bad_fresh none:a-damage-verdict-that-expires-in-seconds-and-only-refuses
 cetrafs_layout_current_unlocked key:layout_gen
-cetrafs_cas_cached_region none:a-caw-compare-image-the-device-judges-never-a-verdict'
+cetrafs_cas_cached_region none:a-caw-compare-image-the-device-judges-never-a-verdict
+cetrafs_dmpath_cached none:a-presence-test-that-only-spares-a-mounts-path-slot-from-the-probe'
 c51_names() { # <files...>: every function whose name says it trusts cached state
     grep -hoE '^(static )?(inline )?(void|bool|int|u32|u64) \*?cetrafs_[a-z0-9_]*(cache_lookup|_cached|_trusted|_current|_fresh|_key_matches)[a-z0-9_]*\(' "$@" |
         grep -oE 'cetrafs_[a-z0-9_]*' | sort -u
@@ -3801,7 +3803,7 @@ rm -rf "$TK_P"
 # tunable named here; a new one fails until it is judged and listed.
 TK_PROD="alloc_align_blocks alloc_run_blocks alloc_run_max_blocks auto_defrag auto_defrag_interval_secs auto_defrag_max_avg_kib
 auto_defrag_min_extents auto_defrag_min_mib auto_defrag_min_pct
-auto_defrag_quiet_secs bg_sweep_min_secs caw_probe dio_fill_holes ext_cache handback_grace_secs hb_interval_secs lock_yield_wait_ms
+auto_defrag_quiet_secs bg_sweep_min_secs caw_probe caw_probe_now dio_fill_holes ext_cache handback_grace_secs hb_interval_secs lock_yield_wait_ms
 node_uuid own_claim_resweep_secs pf_drain_min_ms pf_full_backoff_ms prezero_idle_secs prezero_units scrub scrub_gap_secs scrub_interval_secs
 space_wait_secs stale_secs trim_quarantine_secs log_events"
 tk_unlocked() {

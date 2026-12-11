@@ -47,8 +47,8 @@ LUN shared to all 3 Proxmox VMs (physical-mode RDM, multi-writer, or
 passthrough HBA). On EACH Proxmox VM, against the device cetrafs will use:
 
 1. **ATS/CAW passthrough** (cetrafs's cross-node primitive):
-   `modprobe cetrafs caw_probe=/dev/sdX; dmesg | tail; rmmod cetrafs`
-   Require `max_caw_blocks >= 1`. **If 0 → ESXi is not passing SCSI ATS; cetrafs
+   `caw-probe.cetra /dev/sdX` (the module loaded)
+   Require `max_caw_blocks >= 1` (exit 0). **If 0 → ESXi is not passing SCSI ATS; cetrafs
    cannot do cross-node atomicity. STOP, fix the presentation.**
 2. **Cross-VM coherency** (ESXi must not cache the vdisk per-VM):
    - VM-A: `dd if=/dev/urandom of=/dev/sdX bs=512 count=1 seek=1000000 oflag=direct`

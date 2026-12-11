@@ -380,12 +380,20 @@ MODULE_PARM_DESC(caw_fail_discover, "test-only: force CAW capability discovery t
 
 static bool cetrafs_caw_probe_blank_stack(struct block_device *bdev, const char *name);
 
+/* TEST ONLY: the probe drops the path cache slot even when a mount had
+ * it, as before caw_probe_now was a production diagnostic -- the control
+ * of tests/kernel/caw_probe_blank_multipath.sh 5. */
+static bool cetrafs_caw_probe_forget_always;
+cetrafs_test_param(caw_probe_forget_always, cetrafs_caw_probe_forget_always, bool, 0644);
+MODULE_PARM_DESC(caw_probe_forget_always, "TEST ONLY: the on-demand CAW probe drops a mounted volume's cached path");
+
 /* The probe proper: one device, by path; logs the verdict, holds nothing after. */
 static void cetrafs_caw_probe_report(const char *path)
 {
     struct file *f;
     struct block_device *bdev;
     struct cetrafs_caw_info info;
+    bool cached;
     int ret;
 
     f = bdev_file_open_by_path(path, BLK_OPEN_READ, NULL, NULL);
@@ -401,6 +409,7 @@ static void cetrafs_caw_probe_report(const char *path)
         return;
     }
 
+    cached = cetrafs_dmpath_cached(bdev);
     ret = cetrafs_caw_discover(bdev, &info);
     if (ret)
         pr_info("caw probe: discover(%s) failed: %d\n", path, ret);
@@ -418,8 +427,16 @@ static void cetrafs_caw_probe_report(const char *path)
      * probe permanently consumed one of the four slots -- and kept a
      * device open that nothing was using -- for a bdev nobody will ever
      * ask about again.
+     *
+     * Not a slot that was there before the probe: that one is a mounted
+     * volume's (caw_probe_now can run on a device in use), and dropping
+     * it would forget the failed path the mount is steering around. A
+     * mount that resolves between the check and here loses only its
+     * cache entry -- every user of a cached path holds its own
+     * reference -- and resolves again on its next CAW.
      */
-    cetrafs_dmpath_forget(bdev);
+    if (!cached || READ_ONCE(cetrafs_caw_probe_forget_always))
+        cetrafs_dmpath_forget(bdev);
     bdev_fput(f);
 }
 
@@ -429,25 +446,33 @@ void cetrafs_caw_probe_at_load(void)
         cetrafs_caw_probe_report(caw_probe);
 }
 
-/* TEST ONLY: run the probe now, on the device written, as caw_probe= does
- * at load -- the batch runner loads the module once for every suite
- * (tests/kernel/caw_probe_blank_multipath.sh). */
-static int cetrafs_caw_probe_now_do(const char *val, const struct kernel_param *kp)
-{
-    char path[64];
-
-    if (sscanf(val, "%63s", path) != 1 || path[0] != '/')
-        return -EINVAL;
-    cetrafs_caw_probe_report(path);
-    return 0;
-}
+/* Run the probe now, on the device written, as caw_probe= does at load:
+ * without unloading the module, which needs every volume unmounted
+ * (userspace/caw-probe.cetra; tests/kernel/caw_probe_blank_multipath.sh).
+ * Read-only: one VPD INQUIRY per path, and reads of the first blocks. */
+static DEFINE_MUTEX(cetrafs_caw_probe_now_mutex);
 static int cetrafs_caw_probe_now_set(const char *val, const struct kernel_param *kp)
 {
-    return cetrafs_test_param_set(val, kp, cetrafs_caw_probe_now_do);
+    char *path;
+
+    path = kmalloc(256, GFP_KERNEL);
+    if (!path)
+        return -ENOMEM;
+    if (sscanf(val, "%255s", path) != 1 || path[0] != '/') {
+        kfree(path);
+        return -EINVAL;
+    }
+    /* One at a time: two probes of one blank map would share its cache
+     * slot, and the first to finish would drop it under the second. */
+    mutex_lock(&cetrafs_caw_probe_now_mutex);
+    cetrafs_caw_probe_report(path);
+    mutex_unlock(&cetrafs_caw_probe_now_mutex);
+    kfree(path);
+    return 0;
 }
 static const struct kernel_param_ops cetrafs_caw_probe_now_ops = {.set = cetrafs_caw_probe_now_set};
-module_param_cb(caw_probe_now, &cetrafs_caw_probe_now_ops, NULL, CETRAFS_TEST_PARAM_PERM(0200));
-MODULE_PARM_DESC(caw_probe_now, "TEST ONLY: run the caw_probe report on this device now");
+module_param_cb(caw_probe_now, &cetrafs_caw_probe_now_ops, NULL, 0200);
+MODULE_PARM_DESC(caw_probe_now, "run the read-only ATS/CAW capability probe on this device now (diagnostic)");
 
 const char *cetrafs_caw_class_name(enum cetrafs_caw_class klass)
 {

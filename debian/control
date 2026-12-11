@@ -34,6 +34,7 @@ Description: clustered shared-disk filesystem (VMFS alternative) - userspace too
   * fsck.cetra   - check and repair a volume
   * defrag.cetra - online per-file defragmentation
   * growfs.cetra - grow a volume into space the device already has
+  * caw-probe.cetra - check that a device offers atomic COMPARE AND WRITE
  .
  growfs.cetra grows a mounted volume live when run on a node that has it
  mounted (every node must run this release or later and see the new LUN

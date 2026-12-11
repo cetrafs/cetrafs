@@ -24,6 +24,8 @@ tests/.build/
 userspace/defrag.cetra
 # userspace build artifacts
 userspace/*.cetra
+# ...except the one that is a script, not a build output
+!userspace/caw-probe.cetra
 # kernel module build droppings
 kmod/*.ko
 kmod/*.o

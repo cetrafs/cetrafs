@@ -1,0 +1,74 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-cetrafs-Proprietary
+#
+# caw-probe.cetra <device>...
+#
+# Ask the loaded cetrafs module whether a device offers atomic COMPARE AND
+# WRITE (SCSI ATS), the primitive a volume needs for more than one node to
+# mount it. It runs the module's own probe -- the same discovery a mount
+# does, per multipath path -- so its verdict is the one a mount will reach.
+# The module stays loaded and mounted volumes keep running: nothing is
+# written to the device.
+#
+# Exit status: 0 every device has atomic CAW, 1 at least one has none,
+# 2 the probe could not decide (a path did not answer, no such device, no
+# module, not root).
+
+PARAM=/sys/module/cetrafs/parameters/caw_probe_now
+
+usage() {
+    echo "usage: caw-probe.cetra <device>..." >&2
+    echo "  e.g. caw-probe.cetra /dev/mapper/<wwid>" >&2
+    exit 2
+}
+
+[ $# -ge 1 ] || usage
+case "$1" in -h | --help) usage ;; esac
+[ "$(id -u)" = 0 ] || { echo "caw-probe.cetra: must run as root" >&2; exit 2; }
+if [ ! -e "$PARAM" ]; then
+    if [ -d /sys/module/cetrafs ]; then
+        echo "caw-probe.cetra: the loaded cetrafs module is too old to probe on demand -- load a newer one, or reload with caw_probe=<device>" >&2
+    else
+        echo "caw-probe.cetra: the cetrafs module is not loaded (modprobe cetrafs)" >&2
+    fi
+    exit 2
+fi
+
+rc=0
+for dev in "$@"; do
+    case "$dev" in
+    /*) ;;
+    *) dev="$(pwd)/$dev" ;;
+    esac
+    if [ ! -b "$dev" ]; then
+        echo "$dev: not a block device" >&2
+        rc=2
+        continue
+    fi
+    # The module answers in the kernel log. A unique marker before the
+    # probe lets us read back exactly its lines.
+    mark="caw-probe.cetra $$ $(date +%s%N)"
+    echo "$mark" >/dev/kmsg
+    if ! echo "$dev" >"$PARAM"; then
+        echo "$dev: the module refused the probe" >&2
+        rc=2
+        continue
+    fi
+    out="$(dmesg | sed -n "/$mark/,\$p" | sed -n 's/.*cetrafs: caw probe: //p')"
+    if [ -z "$out" ]; then
+        echo "$dev: the probe printed nothing (is the kernel log readable?)" >&2
+        rc=2
+        continue
+    fi
+    printf '%s\n' "$out"
+    case "$out" in
+    *"discover("*"failed"* | *"cannot open"* | *"did not answer"*)
+        [ $rc -ge 2 ] || rc=2
+        ;;
+    *"atomic CAW available"*) ;;
+    *)
+        [ $rc -ge 1 ] || rc=1
+        ;;
+    esac
+done
+exit $rc

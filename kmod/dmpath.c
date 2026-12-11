@@ -1385,6 +1385,24 @@ void cetrafs_dmpath_failed(struct block_device *bdev, struct scsi_device *sdev)
     mutex_unlock(&cetrafs_dmpath_mutex);
 }
 
+/* Whether a path for 'bdev' is cached (or being resolved): the on-demand
+ * probe leaves such a slot alone -- it belongs to a mount, and dropping
+ * it would also drop the failed path that mount is avoiding. */
+bool cetrafs_dmpath_cached(struct block_device *bdev)
+{
+    bool hit = false;
+    unsigned int i;
+
+    if (!bdev)
+        return false;
+    mutex_lock(&cetrafs_dmpath_mutex);
+    for (i = 0; i < ARRAY_SIZE(cetrafs_dmpath_cache); i++)
+        if (cetrafs_dmpath_cache[i].dm_dev == bdev->bd_dev)
+            hit = true;
+    mutex_unlock(&cetrafs_dmpath_mutex);
+    return hit;
+}
+
 /* Release anything cached for 'bdev' -- called at unmount so a departed
  * volume stops holding its path device open. */
 void cetrafs_dmpath_forget(struct block_device *bdev)
