@@ -1287,6 +1287,31 @@ record publish CAS ~0.4, two witnesses ~0.3). Regression suite:
 `tests/kernel/deferred_exclusive.sh` (skipped under the lock, never under
 nofilelock; control: the presence verdict would have skipped them).
 
+## 38. A sparse unit's stream hint is where the data ended, not the unit's end
+
+A first write that starts a sparse unit where this node's last write
+or allocation ended is a stream continuing and keeps the block path
+(`cetrafs_sparse_unit_alloc()`). After a unit, the hint used to be the
+unit's END, so a strided writer touching one block per unit started the
+next unit right there and took a lone block: every second unit. Each
+later first write into those 15/16-empty stretches then allocated a
+block alone, converted it, and retired the read path's map, so the next
+write walked every leaf of a tree that grew by an extent per write. The
+hint is now the block after what the allocating call was asked to map,
+or where the last write ended (`cetrafs_inode_write_end()`).
+
+**Measured** on the FC array, same module, `sparse_unit_stream_by_alloc`
+toggled, 2 interleaved pairs: a 2 GiB sparse file filled with one 4 KiB
+O_DIRECT write per 512 KiB (4,096 writes), then 15 s of random 4 KiB
+QD1 writes into it. Before: the fill allocated half its steps as lone
+blocks (2.11 M sectors), and the random writes took the file from 4,096
+to 16,721-17,150 extents at 113 us of submission per write, 1,725-1,813
+IOPS. After: every step a whole unit (4.19 M sectors), 61 extents
+throughout, 27 us of submission, 1,903-1,966 IOPS (QD1 is bound by the
+array's ~0.45 ms). Regression suite: `tests/kernel/sparse_unit_strided.sh`
+(every step a unit; a sequential writer still one unit; control: the
+old hint gives half the steps a lone block).
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

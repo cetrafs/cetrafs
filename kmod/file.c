@@ -825,7 +825,30 @@ out:
  * a check made before the lock could pass, lose to a suspend, and write
  * after the file was handed to a peer (cetrafs_lock_write_gate()).
  */
+static ssize_t __cetrafs_file_write_iter(struct kiocb *iocb, struct iov_iter *from);
+
+/* TEST ONLY: the sparse-unit stream check ignores where the last write
+ * ended, as before -- the control of tests/kernel/sparse_unit_strided.sh. */
+static bool cetrafs_sparse_unit_stream_by_alloc;
+cetrafs_test_param(sparse_unit_stream_by_alloc, cetrafs_sparse_unit_stream_by_alloc, bool, 0644);
+MODULE_PARM_DESC(sparse_unit_stream_by_alloc, "TEST ONLY: a write starting a sparse unit is a stream when it starts where the last allocation ended");
+
+/* Where each write ends is the stream hint of cetrafs_sparse_unit_alloc():
+ * an overwrite inside a unit continues a stream as much as an allocation
+ * does. Recorded once the write is under way (an async one returns
+ * -EIOCBQUEUED); a hint, so racy with a concurrent writer. */
 static ssize_t cetrafs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+    struct inode *inode = file_inode(iocb->ki_filp);
+    u64 end = (u64) (iocb->ki_pos + (loff_t) iov_iter_count(from)) >> inode->i_blkbits;
+    ssize_t ret = __cetrafs_file_write_iter(iocb, from);
+
+    if (ret > 0 || ret == -EIOCBQUEUED)
+        cetrafs_inode_set_write_end(inode, end);
+    return ret;
+}
+
+static ssize_t __cetrafs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
 {
     struct inode *inode = file_inode(iocb->ki_filp);
     ssize_t ret;
@@ -7539,7 +7562,8 @@ static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t 
      * happens to start a unit after an allocated one is not a stream:
      * sent down the block path it was the one first write in 128 that
      * converted, and each convert retired the file's read-path map. */
-    lo = *ws == iblock && (READ_ONCE(cetrafs_sparse_unit_seq_by_map) || cetrafs_inode_alloc_end(inode) == iblock)
+    lo = *ws == iblock && (READ_ONCE(cetrafs_sparse_unit_seq_by_map) || cetrafs_inode_alloc_end(inode) == iblock ||
+                           (!READ_ONCE(cetrafs_sparse_unit_stream_by_alloc) && cetrafs_inode_write_end(inode) == iblock))
              ? iblock - 1
              : *ws;
     if (cetrafs_tree_range_mapped(inode, raw, lo, *ws + unit) != 0)
@@ -8335,8 +8359,18 @@ relookup:
     }
 
 allocated:
+    /* A unit's end is not where a stream's data ended: a strided writer
+     * that touches only a unit's first block then looked like a stream at
+     * the next unit and took a lone block there, every second unit, and
+     * each later write into such a stretch allocated alone again. The
+     * data end is the block after what this call was asked to map; a
+     * writer continuing through the unit advances write_end instead. */
     if (S_ISREG(inode->i_mode))
-        cetrafs_inode_set_alloc_end(inode, born_written ? xws + nalloc : (u64) iblock + mapped);
+        cetrafs_inode_set_alloc_end(
+            inode, !born_written ? (u64) iblock + mapped
+                   : READ_ONCE(cetrafs_sparse_unit_stream_by_alloc)
+                       ? xws + nalloc
+                       : (u64) iblock + clamp_t(u64, bh_result->b_size >> inode->i_blkbits, 1, xws + nalloc - iblock));
     raw.blocks = cetrafs_cpu_to_le64(cetrafs_le64(raw.blocks) +
                                      (u64) nalloc * (CETRAFS_BLOCK_SIZE / 512)); /* the newly allocated data blocks */
 

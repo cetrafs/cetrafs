@@ -1957,6 +1957,8 @@ void cetrafs_inode_set_reservation(struct inode *inode, u64 next, u32 count, u32
 u32 cetrafs_inode_next_run_len(struct inode *inode, u32 base, u32 max);
 u64 cetrafs_inode_alloc_end(struct inode *inode);
 void cetrafs_inode_set_alloc_end(struct inode *inode, u64 end);
+u64 cetrafs_inode_write_end(struct inode *inode);
+void cetrafs_inode_set_write_end(struct inode *inode, u64 end);
 int cetrafs_lock_foreign_reader_exists(struct super_block *sb, u64 ino, u32 my_node_id, bool *out_exists);
 /* Both of the above from ONE forced-fresh read, for the callers that ask
  * both before destroying a file or its blocks: evict, the orphan

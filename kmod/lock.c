@@ -550,11 +550,13 @@ struct cetrafs_inode_info {
      * as dirent_seq_cached above. */
     u64 file_seq_cached;
     u64 file_seq_noted_at; /* this mount's stamp clock when file_seq_cached was noted (TEST ONLY age compare) */
-    /* The logical block after this node's last allocation in the file: a
-     * write starting a sparse unit right there is a stream continuing, and
-     * keeps the block path (cetrafs_sparse_unit_alloc()). A hint only --
-     * it picks between two correct paths -- so read and written racily. */
+    /* Where the data of this node's last allocation in the file ended,
+     * and where its last write ended: a write starting a sparse unit at
+     * either is a stream continuing, and keeps the block path
+     * (cetrafs_sparse_unit_alloc()). Hints only -- they pick between two
+     * correct paths -- so read and written racily. */
     u64 alloc_end;
+    u64 write_end;
     /* A tree boundary's claim on the record (leafdefer.c, F-71) stamps
      * it as this node's. claims[] keeps the recent ones, each with the
      * stamp it replaced -- a peer's, possibly never seen here -- and
@@ -1620,6 +1622,16 @@ void cetrafs_inode_set_alloc_end(struct inode *inode, u64 end)
     WRITE_ONCE(CETRAFS_I(inode)->alloc_end, end);
 }
 
+u64 cetrafs_inode_write_end(struct inode *inode)
+{
+    return READ_ONCE(CETRAFS_I(inode)->write_end);
+}
+
+void cetrafs_inode_set_write_end(struct inode *inode, u64 end)
+{
+    WRITE_ONCE(CETRAFS_I(inode)->write_end, end);
+}
+
 u64 cetrafs_inode_local_file_seq_at(struct inode *inode)
 {
     return CETRAFS_I(inode)->file_seq_noted_at;
@@ -2066,6 +2078,7 @@ static void cetrafs_inode_identity_init_ci(struct cetrafs_inode_info *ci)
     ci->dirent_seq_cached = U64_MAX;
     ci->file_seq_cached = U64_MAX;
     ci->alloc_end = 0;
+    ci->write_end = 0;
     memset(ci->claims, 0, sizeof(ci->claims));
     ci->claim_next = 0;
     atomic_set(&ci->tree_cold_marks, 0);
