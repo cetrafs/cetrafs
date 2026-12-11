@@ -1557,6 +1557,7 @@ int cetrafs_init_security(struct inode *inode, struct inode *dir, const struct q
 extern atomic64_t cetrafs_bg_lookup_reads;
 extern atomic64_t cetrafs_cas_seed_refused;
 extern atomic64_t cetrafs_cas_seed_reverdicts; /* caw.c */
+extern atomic64_t cetrafs_cas_cache_seeds;    /* caw.c */
 extern atomic64_t cetrafs_zg_copy_torn; /* zonegroup.c: ZG copies that failed their re-check */
 extern atomic64_t cetrafs_hb_row_reads;
 extern atomic64_t cetrafs_hb_sweeps; /* heartbeat.c */

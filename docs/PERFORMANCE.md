@@ -1156,6 +1156,31 @@ map, before and after a remount; control: the run left out) and
 a sized file allocates no unit; a write starting a unit after another
 takes it; control: the old rule).
 
+## 34. A record swap at fdatasync compares against the clean cached record
+
+A first write into a preallocated block ends at fdatasync in two swaps of
+the inode record -- the tree claim and the publish -- and the same
+fdatasync has just read that record forced-fresh each time. Each swap's
+first attempt therefore takes its compare image from the buffer cache
+(`cetrafs_cas_cached_region()`), uptodate and CLEAN only, after the
+swap's own flush, instead of reading the device again. Only
+`cetrafs_cas_record_fd_seeded()` asks for it.
+
+It is a seed like the caller seeds above it: a peer's write since makes
+the CAW miscompare and the next attempt reads the device. Every verdict
+the mutator gives on a cached image -- a refusal, an error, "nothing to
+do" -- is re-asked of the device (`cas_seed_reverdicts`), never acted on.
+
+procfs: `cas_cache_seeds`. Test knobs: `cas_cache_seed_off` (the control),
+`cas_cache_seed_stale_once` (a peer's swap between the seed and the CAW).
+
+**Measured** (FC array, 4k O_DIRECT write + fdatasync into an
+fallocated file, 8 interleaved pairs): 13 device round trips per
+converting fdatasync -> 11; median +15%, 6 of 8 pairs ahead, no
+miscompare in ~25,000 cache seeds on one node. Regression suite:
+`tests/kernel/cas_cache_seed.sh` (fewer device reads than the control;
+a stale seed miscompares and the fdatasync still lands; data and fsck).
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

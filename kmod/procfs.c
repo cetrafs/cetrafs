@@ -342,6 +342,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     /* CAS seeds a mutator refused and re-read fresh (torn or edited). */
     seq_printf(m, "cas_seed_refused: %llu\n", atomic64_read(&cetrafs_cas_seed_refused));
     seq_printf(m, "cas_seed_reverdicts: %llu\n", atomic64_read(&cetrafs_cas_seed_reverdicts));
+    seq_printf(m, "cas_cache_seeds: %llu\n", atomic64_read(&cetrafs_cas_cache_seeds));
     /* ZG records copied torn (failed their own checksum after the copy) and re-read. */
     seq_printf(m, "zg_copy_torn: %llu\n", atomic64_read(&cetrafs_zg_copy_torn));
     seq_printf(m, "zg_unreadable: %u\n", cetrafs_sb_zg_unreadable_count(sb));

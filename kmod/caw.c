@@ -1703,6 +1703,55 @@ atomic64_t cetrafs_cas_seed_refused = ATOMIC64_INIT(0);
  * read (see the loop): the seed disagreed with what it decided. */
 atomic64_t cetrafs_cas_seed_reverdicts = ATOMIC64_INIT(0);
 
+/* Record swaps whose first attempt compared against the buffer cache's
+ * clean copy instead of a device read (cetrafs_cas_cached_region()). */
+atomic64_t cetrafs_cas_cache_seeds = ATOMIC64_INIT(0);
+
+/* TEST ONLY: every record swap reads fresh first, as before the cache
+ * seed -- the control of the suites that prove what it saves. */
+static bool cetrafs_cas_cache_seed_off;
+cetrafs_test_param(cas_cache_seed_off, cetrafs_cas_cache_seed_off, bool, 0644);
+MODULE_PARM_DESC(cas_cache_seed_off, "TEST ONLY: record swaps never seed from the cached block");
+/* TEST ONLY: the next cache-seeded swap meets a peer's swap of the same
+ * record between its seed and its CAW (cetrafs_cas_fake_peer_swap()):
+ * the seed is stale, so the CAW must miscompare and the next attempt
+ * read fresh (tests/kernel/cas_cache_seed.sh). One-shot. */
+static bool cetrafs_cas_cache_seed_stale_once;
+cetrafs_test_param(cas_cache_seed_stale_once, cetrafs_cas_cache_seed_stale_once, bool, 0644);
+MODULE_PARM_DESC(cas_cache_seed_stale_once, "TEST ONLY: the next cache-seeded record swap meets a peer's swap first");
+
+/*
+ * The compare image for a record swap's first attempt, from the cache:
+ * true and 'out' filled only for a cached block that is uptodate and
+ * CLEAN -- called after the swap's own flush, so a clean copy is the
+ * last thing this node read from or wrote to the device. It may still be
+ * older than a peer's write; that only fails the CAW, and the next
+ * attempt reads fresh. Copied under the buffer lock (a local writer's
+ * update is never seen half-done).
+ */
+static bool cetrafs_cas_cached_region(struct super_block *sb, u64 fs_lba, unsigned int off, u8 *out,
+                                      unsigned int len)
+{
+    struct buffer_head *bh;
+    bool ok = false;
+
+    if (READ_ONCE(cetrafs_cas_cache_seed_off))
+        return false;
+    bh = sb_find_get_block(sb, fs_lba);
+    if (!bh)
+        return false;
+    /* Clean before the copy and still clean after it: a local update
+     * landing in between is refused, and one that was already written
+     * back by then is the device's image anyway. Nothing here is a
+     * verdict -- a wrong image only fails the CAW, which compares. */
+    if (buffer_uptodate(bh) && !buffer_dirty(bh) && off + len <= bh->b_size) {
+        cetrafs_bh_copy_stable_at(bh, off, out, len);
+        ok = buffer_uptodate(bh) && !buffer_dirty(bh);
+    }
+    brelse(bh);
+    return ok;
+}
+
 /*
  * After a swap is known to be on the device: make this node's cached
  * copy agree with it. The swap's bytes go into any uptodate buffer, dirty
@@ -1790,6 +1839,7 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
                                           void *priv,
                                           bool sole_region,
                                           bool killable,
+                                          bool cache_seed,
                                           bool *image_only)
 {
     const struct cetrafs_caw_info *caw = cetrafs_sb_caw(sb);
@@ -1808,6 +1858,7 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
     bool issued_over = false; /* a swap went out unremembered: no NEVER verdict */
     bool undecided = false; /* 'unknown' holds a swap that may still land */
     bool seeded = false; /* this attempt's image is the caller's seed, not the device's */
+    bool cache_seeded = false; /* ...and that seed is the buffer cache's clean copy */
     bool fresh_peer_after_reread = false; /* TEST ONLY: cas_fresh_timeout_once=4 */
     int fresh_mode;                       /* TEST ONLY: cas_fresh_timeout_once */
     unsigned long undecided_until = 0;
@@ -1943,8 +1994,26 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
              */
             memcpy(old, seed, region);
             seeded = true;
+            cache_seeded = false;
+        } else if (attempt == 0 && cache_seed && cetrafs_cas_cached_region(sb, fs_lba, off, old, region)) {
+            /* The record a boundary is about to swap was read forced-fresh
+             * moments ago by the same boundary (the tree claim after
+             * cetrafs_deferred_file_seq_gone(), the publish after
+             * cetrafs_write_vfs_inode()'s read), and the flush above left
+             * the cached block clean: the cache IS the device's image
+             * unless a peer wrote since -- and then the CAW miscompares
+             * and the next attempt reads fresh, as for any seed. Saves one
+             * device read per record swap. Every verdict on it, "no
+             * change" included, is re-asked of the device below. */
+            seeded = true;
+            cache_seeded = true;
+            atomic64_inc(&cetrafs_cas_cache_seeds);
+            if (unlikely(READ_ONCE(cetrafs_cas_cache_seed_stale_once)) &&
+                cetrafs_test_take(cetrafs_cas_cache_seed_stale_once))
+                cetrafs_cas_fake_peer_swap(sb, dev_lba, old, sk, region_idx, region, soff); /* TEST ONLY */
         } else {
             seeded = false;
+            cache_seeded = false;
             if (cetrafs_caw_late.compare && cetrafs_caw_late.before_read)
                 cetrafs_caw_land_held(sb->s_bdev); /* TEST ONLY */
             bh = cetrafs_bread_uncached_retry(sb, fs_lba); /* see the no-CAW path above */
@@ -2045,6 +2114,13 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
                                         * above: arbitration verdicts go in
                                         * the mutate ctx, not here */
             goto out;
+        }
+        if (!memcmp(old, new, region) && cache_seeded) {
+            /* "Nothing to do" judged on the cache is not the device's
+             * answer: a peer's change the cache has not seen could be
+             * exactly what needs undoing or merging. Ask the device. */
+            atomic64_inc(&cetrafs_cas_seed_reverdicts);
+            continue;
         }
         if (!memcmp(old, new, region)) {
             ret = 0; /* mutator made no change */
@@ -2376,10 +2452,11 @@ static int cetrafs_cas_region_seeded_publish(struct super_block *sb,
                                              cetrafs_cas_fn mutate,
                                              void *priv,
                                              bool sole_region,
-                                             bool killable)
+                                             bool killable,
+                                             bool cache_seed)
 {
     int ret = cetrafs_cas_region_seeded_impl(sb, fs_lba, region_idx, seed, seed_len, mutate, priv, sole_region,
-                                             killable, NULL);
+                                             killable, cache_seed, NULL);
 
     cetrafs_rec_epoch_bump(sb, fs_lba);
     return ret;
@@ -2401,7 +2478,7 @@ int cetrafs_cas_region_judged(struct super_block *sb, u64 fs_lba, unsigned int r
 
     *image_only = false;
     ret = cetrafs_cas_region_seeded_impl(sb, fs_lba, region_idx, NULL, 0, mutate, priv, /*sole_region=*/false,
-                                         /*killable=*/true, image_only);
+                                         /*killable=*/true, /*cache_seed=*/false, image_only);
     cetrafs_rec_epoch_bump(sb, fs_lba);
     return ret;
 }
@@ -2425,7 +2502,7 @@ int cetrafs_cas_region_seeded(struct super_block *sb,
      * content is known, so the cached copy of the OTHERS may already be
      * stale and the whole block has to be dropped. */
     return cetrafs_cas_region_seeded_publish(sb, fs_lba, region_idx, seed, seed_len, mutate, priv,
-                                             /*sole_region=*/false, /*killable=*/true);
+                                             /*sole_region=*/false, /*killable=*/true, /*cache_seed=*/false);
 }
 
 /* cetrafs_cas_record() with the caller's own fresh image as the first
@@ -2446,7 +2523,7 @@ int cetrafs_cas_record_seeded(struct super_block *sb,
      * also the blocks most worth keeping: the record a namespace
      * operation just updated is the record the next lookup reads. */
     return cetrafs_cas_region_seeded_publish(sb, fs_lba, 0, seed, seed_len, mutate, priv, /*sole_region=*/true,
-                                             /*killable=*/true);
+                                             /*killable=*/true, /*cache_seed=*/false);
 }
 
 /* On a device whose atomic unit is wider than the namespace sector (4Kn:
@@ -2493,10 +2570,10 @@ int cetrafs_cas_record_fd_seeded(struct super_block *sb,
         struct cetrafs_cas_fd_slice_ctx s = {.mutate = mutate, .priv = priv};
 
         return cetrafs_cas_region_seeded_publish(sb, fs_lba, 0, NULL, 0, cetrafs_cas_fd_slice_mutate, &s,
-                                                 /*sole_region=*/true, /*killable=*/true);
+                                                 /*sole_region=*/true, /*killable=*/true, /*cache_seed=*/true);
     }
     return cetrafs_cas_region_seeded_publish(sb, fs_lba, 1, seed, seed_len, mutate, priv, /*sole_region=*/true,
-                                             /*killable=*/true);
+                                             /*killable=*/true, /*cache_seed=*/true);
 }
 
 /* ---- self-test ------------------------------------------------------
@@ -3092,5 +3169,5 @@ int cetrafs_cas_record(struct super_block *sb, u64 fs_lba, cetrafs_cas_fn mutate
 int cetrafs_cas_record_nointr(struct super_block *sb, u64 fs_lba, cetrafs_cas_fn mutate, void *priv)
 {
     return cetrafs_cas_region_seeded_publish(sb, fs_lba, 0, NULL, 0, mutate, priv, /*sole_region=*/false,
-                                             /*killable=*/false);
+                                             /*killable=*/false, /*cache_seed=*/false);
 }
