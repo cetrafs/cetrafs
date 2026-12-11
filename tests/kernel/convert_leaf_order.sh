@@ -61,6 +61,12 @@ PY
 sync
 
 exec 7<>"$F"
+# What the split leaves dirty must stay dirty until it is compared: the
+# compare reads the image twice, which under KASAN outlasts the default
+# 30 s expiry, and the flusher then wrote the leaf the suite needs in
+# cache ("no leaf that gained entries is dirty").
+ct_sysctl_set vm.dirty_expire_centisecs 360000
+ct_sysctl_set vm.dirty_writeback_centisecs 0
 LF0="$(lf)"
 # Block 42: the middle of the preallocated gap 41..43, in the full first leaf.
 python3 -c 'import os,sys; os.pwrite(int(sys.argv[1]), b"x" * 4096, 42 * 4096)' 7
