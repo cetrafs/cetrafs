@@ -62,10 +62,23 @@ start_repair() {
     echo "$pid $row"
 }
 
+# fsck runs inside start_repair's process substitution, so it is not this
+# shell's child and `wait` returns at once: the state was read while the
+# stop handler was still releasing (lost under KASAN). Wait for the
+# process itself to be gone, at most 60 s.
+gone() {
+    local i
+    for i in $(seq 1 600); do
+        kill -0 "$1" 2>/dev/null || return 0
+        sleep 0.1
+    done
+    fail "fsck $1 still running 60 s after its signal"
+}
+
 # A. SIGTERM: the claim is released on the way out.
 read -r PID ROW < <(start_repair)
 [ "$(state "$ROW")" = 2 ] || fail "setup: row $ROW is not a repair claim while fsck holds it"
-kill -TERM "$PID"; wait "$PID" 2>/dev/null || true
+kill -TERM "$PID"; gone "$PID"
 S="$(state "$ROW")"
 [ "$S" = 1 ] && pass "A: SIGTERM -- the borrowed row $ROW is a registration again" ||
     fail "A: SIGTERM left row $ROW in state $S (2 = still a repair claim)"
@@ -75,7 +88,7 @@ S="$(state "$ROW")"
 for SIG in PIPE ABRT; do
     read -r PID ROW < <(start_repair)
     [ "$(state "$ROW")" = 2 ] || fail "setup: row $ROW is not a repair claim while fsck holds it"
-    kill -"$SIG" "$PID"; wait "$PID" 2>/dev/null || true
+    kill -"$SIG" "$PID"; gone "$PID"
     S="$(state "$ROW")"
     [ "$S" = 1 ] && pass "A2: SIG$SIG -- the borrowed row $ROW is a registration again" ||
         fail "A2: SIG$SIG left row $ROW in state $S (2 = still a repair claim)"
@@ -84,7 +97,7 @@ done
 # B. SIGKILL: nothing in the tool runs; the kernel's mount gate watches
 # the dead claim for the stale window and gives the row back.
 read -r PID ROW < <(start_repair)
-kill -9 "$PID"; wait "$PID" 2>/dev/null || true
+kill -9 "$PID"; gone "$PID"
 [ "$(state "$ROW")" = 2 ] || fail "setup: SIGKILL did not leave the claim behind (row $ROW state $(state "$ROW"))"
 ct_mount "$DEV" "$MNT" || fail "B: the volume did not mount past a dead repair claim"
 S="$(state "$ROW")"
@@ -96,7 +109,7 @@ dmesg | tail -20 | grep -q "reaped the dead repair claim on row $ROW" &&
 
 # C. SIGKILL again; this time the next fsck -r reaps it.
 read -r PID ROW < <(start_repair)
-kill -9 "$PID"; wait "$PID" 2>/dev/null || true
+kill -9 "$PID"; gone "$PID"
 OUT="$(CETRAFS_PEER_PROBE_SECS=3 "$FSCK" -r "$DEV" 2>&1 || true)"
 grep -q "registry row $ROW: reaped a dead repair claim and gave the row back" <<<"$OUT" &&
     pass "C: the next fsck -r reaped the dead claim on row $ROW" ||
