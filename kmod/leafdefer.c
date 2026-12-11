@@ -1171,17 +1171,59 @@ static void cetrafs_deferred_window_check(struct super_block *sb, struct buffer_
  * The caller with the inode drops its record shadow too
  * (cetrafs_lock_tree_superseded()).
  */
+/*
+ * A boundary under this node's exclusive file lock (default lock mode):
+ * the claim, the device check before the writes and the read-back after
+ * them all look for ANOTHER node writing the file -- BC-31 and F-71 exist
+ * because nofilelock took the lock away (CLAUDE.md rule 9). With the lock
+ * ours no other node can open the file, so all three are skipped: ~0.85 ms
+ * of a converting fdatasync. Only for the caller that holds
+ * invalidate_lock for the whole boundary (cetrafs_deferred_flush_inode()),
+ * which a suspend cannot overlap, and only for that inode's own set; the
+ * fence witness still runs before the writes (F-8), and every other
+ * boundary -- a late close, an orphan, a heartbeat or sync flush -- keeps
+ * the checks.
+ */
+atomic64_t cetrafs_deferred_exclusive_sets = ATOMIC64_INIT(0);
+
+/* TEST ONLY: every boundary checks for a peer, the lock held or not
+ * (the control of tests/kernel/deferred_exclusive.sh). */
+static bool cetrafs_tree_flush_exclusive_off;
+cetrafs_test_param(tree_flush_exclusive_off, cetrafs_tree_flush_exclusive_off, bool, 0644);
+MODULE_PARM_DESC(tree_flush_exclusive_off, "TEST ONLY: a boundary under this node's exclusive file lock still checks for a peer");
+/* TEST ONLY: decide "exclusive" by the nofilelock presence verdict, a
+ * predicate that is not a lock (the negative control of
+ * tests/kernel/deferred_exclusive.sh, rule 10). */
+static bool cetrafs_tree_flush_exclusive_loose;
+cetrafs_test_param(tree_flush_exclusive_loose, cetrafs_tree_flush_exclusive_loose, bool, 0644);
+MODULE_PARM_DESC(tree_flush_exclusive_loose, "TEST ONLY: a boundary takes sole presence under nofilelock for the exclusive lock");
+
+static bool cetrafs_deferred_set_exclusive(struct inode *inode, const struct cetrafs_journal_owner *o, bool locked)
+{
+    if (!locked || !inode || READ_ONCE(cetrafs_tree_flush_exclusive_off))
+        return false;
+    if (o->ino != inode->i_ino || o->generation != cetrafs_inode_get_generation(inode))
+        return false;
+    if (READ_ONCE(cetrafs_tree_flush_exclusive_loose))
+        return cetrafs_lock_held_for_write_locally(inode); /* test-only; see the parameter */
+    return cetrafs_lock_writer_exclusive(inode);
+}
+
 static int __cetrafs_deferred_write_set(struct super_block *sb, struct inode *inode, struct buffer_head **bhs,
                                         u32 *crcs, const struct cetrafs_journal_owner *owners, unsigned int n,
-                                        bool no_inode)
+                                        bool no_inode, bool locked)
 {
     bool *written;
     u32 *wcrc;
     unsigned int i, bad = 0;
-    u64 seq_before, claimed = 0;
+    u64 seq_before = 0, claimed = 0;
+    bool excl = !no_inode && cetrafs_deferred_set_exclusive(inode, &owners[0], locked);
     int ret;
 
-    if (!READ_ONCE(cetrafs_tree_flush_unclaimed) && !READ_ONCE(cetrafs_late_flush_blind)) {
+    if (excl) {
+        ret = 0; /* nothing to claim from, nobody to check for: see above */
+        atomic64_inc(&cetrafs_deferred_exclusive_sets);
+    } else if (!READ_ONCE(cetrafs_tree_flush_unclaimed) && !READ_ONCE(cetrafs_late_flush_blind)) {
         ret = cetrafs_deferred_claim(sb, inode, bhs, crcs, n, &owners[0], &seq_before, &claimed, &bad);
     } else {
         /* Before the check: a peer's publish after it is in the window. */
@@ -1226,7 +1268,8 @@ static int __cetrafs_deferred_write_set(struct super_block *sb, struct inode *in
     for (i = 0; i < n; i++)
         if (written[i])
             cetrafs_bh_deferred_settle(sb, bhs[i], wcrc[i]);
-    cetrafs_deferred_window_check(sb, bhs, written, wcrc, n, &owners[0], seq_before, claimed);
+    if (!excl)
+        cetrafs_deferred_window_check(sb, bhs, written, wcrc, n, &owners[0], seq_before, claimed);
     kvfree(written);
     kvfree(wcrc);
     return ret;
@@ -1294,7 +1337,7 @@ static void cetrafs_deferred_refresh_set(struct super_block *sb, struct buffer_h
  * peer's (F-71). */
 static int cetrafs_deferred_write_set(struct super_block *sb, struct inode *inode, struct buffer_head **bhs,
                                       u32 *crcs, const struct cetrafs_journal_owner *owners, unsigned int n,
-                                      bool no_inode)
+                                      bool no_inode, bool locked)
 {
     int ret;
 
@@ -1303,7 +1346,7 @@ static int cetrafs_deferred_write_set(struct super_block *sb, struct inode *inod
         msleep(cetrafs_test_take(cetrafs_deferred_collect_stall_ms)); /* test-only, one-shot */
     cetrafs_tree_claim_lock(owners[0].ino);
     cetrafs_deferred_refresh_set(sb, bhs, crcs, n);
-    ret = __cetrafs_deferred_write_set(sb, inode, bhs, crcs, owners, n, no_inode);
+    ret = __cetrafs_deferred_write_set(sb, inode, bhs, crcs, owners, n, no_inode, locked);
     cetrafs_tree_claim_unlock(owners[0].ino);
     return ret;
 }
@@ -1366,7 +1409,7 @@ int cetrafs_deferred_flush_inode(struct inode *inode, bool mapping_locked)
         filemap_invalidate_lock_shared(inode->i_mapping);
     ret = cetrafs_deferred_collect(xa, cetrafs_inode_deferred(inode), &bhs, &crcs, &owners, &n);
     if (!ret && n)
-        ret = cetrafs_deferred_write_set(sb, inode, bhs, crcs, owners, n, false);
+        ret = cetrafs_deferred_write_set(sb, inode, bhs, crcs, owners, n, false, /*locked=*/true);
     if (ret == -ESTALE)
         cetrafs_lock_tree_superseded(inode);
     if (!mapping_locked)
@@ -1415,7 +1458,7 @@ static int cetrafs_deferred_write_by_inode(struct super_block *sb, struct inode 
                                                go[0].generation == cetrafs_inode_get_generation(in_core)
                                            ? in_core
                                            : NULL,
-                                       gb, gc, go, m, no_inode);
+                                       gb, gc, go, m, no_inode, /*locked=*/false);
         /* -ESTALE: dropped, superseded by a peer -- nothing left to write
          * and no inode in core to tell; not a boundary that failed. */
         if (w && w != -ESTALE && !r)

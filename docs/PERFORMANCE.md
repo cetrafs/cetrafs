@@ -1233,6 +1233,11 @@ the first block that differs decides, as the single reads did; a block
 whose read-back fails takes the one-block path with its retries, as
 before.
 
+Since section 37 these reads run only where this node does not hold the
+file's exclusive lock -- nofilelock, a late close, an orphan -- so
+that is where the batch still pays; the default mode's own
+boundaries no longer read at all.
+
 procfs: `deferred_dev_read_batches`. Test knobs: `deferred_reads_serial`
 (the control), `deferred_stale_at`.
 
@@ -1244,6 +1249,43 @@ fallocated 16 GiB file, 20 s: fdatasync every 32 writes 2,783-3,187 ->
 `tests/kernel/deferred_read_batch.sh` (the reads batched, none with the
 control; a block made to read as changed is named by the batch exactly
 as by the single reads).
+
+## 37. Under its own exclusive file lock, a tree boundary does not look for a peer
+
+A boundary that writes held-back tree blocks claims the file's stamp by
+CAS (F-71), checks the device still holds what each block was held back
+against (BC-31), and reads back what it wrote (F-71). All three look for
+ANOTHER node writing the file -- they exist because nofilelock took the
+lock away (CLAUDE.md rule 9) -- and they ran in every mode: ~0.85 ms of
+a ~3.7 ms converting fdatasync in the default lock mode, where no other
+node can even open a file this node writes.
+
+Now the inode's own boundary (`cetrafs_deferred_flush_inode()`, which
+holds invalidate_lock throughout) skips them when this node holds the
+file's exclusive write lock (`cetrafs_lock_writer_exclusive()`: default
+mode, a local writer, not suspended, the tree not cold, not fenced). A
+suspend -- the migration handoff -- holds invalidate_lock exclusively
+from its own boundary until `lock_suspended` is set, so it cannot overlap
+such a boundary; an open claims the lock before it counts as a writer and
+the last close counts down before it clears it. The fence witness (F-8)
+still runs before the writes. Every other boundary -- a late close, an
+orphan, a heartbeat or sync flush, and every boundary under nofilelock --
+keeps the checks. The predicate is NOT
+`cetrafs_lock_held_for_write_locally()`, whose nofilelock answer is "no
+peer has it open" (rule 10).
+
+procfs: `deferred_exclusive_sets`. Test knobs: `tree_flush_exclusive_off`
+(the control), `tree_flush_exclusive_loose` (the negative control).
+
+**Measured** on the FC array, default lock mode, same module,
+`tree_flush_exclusive_off` toggled, 3 interleaved pairs, fio 4k random
+O_DIRECT QD16 into a fresh fallocated 16 GiB file, 20 s: fdatasync after
+every write 1,370-1,524 -> 1,971-2,633 IOPS; every 32 writes 3,974-5,305
+-> 5,174-5,756. OCFS2 on the same job: 483-678 and 4,628-10,311. A
+converting fdatasync is ~2 ms after sections 35-37 (journal rounds ~1.15,
+record publish CAS ~0.4, two witnesses ~0.3). Regression suite:
+`tests/kernel/deferred_exclusive.sh` (skipped under the lock, never under
+nofilelock; control: the presence verdict would have skipped them).
 
 ## Measured baseline
 

@@ -6144,6 +6144,27 @@ MODULE_PARM_DESC(lock_suspend_trust_cache,
  * directly tied to the actual invariant that matters: whether a local
  * writer is mid-flight, not when the disk last happened to change.
  */
+/*
+ * Does this node hold the file's cross-node EXCLUSIVE write lock right
+ * now? Default lock mode only: there the lock is on the device, claimed
+ * by an open before it counts as a writer (cetrafs_lock_open()), and given
+ * back only after the last writer's count reached zero or under a suspend
+ * that holds inode_lock and invalidate_lock from its own boundary until
+ * lock_suspended is set (cetrafs_lock_suspend()). A caller holding
+ * invalidate_lock (shared will do) therefore gets an answer that stays
+ * true until it lets go. Never the nofilelock presence verdict of
+ * cetrafs_lock_held_for_write_locally(): "no peer has it open" is not a
+ * lock (CLAUDE.md rule 10). Losing the lock to a fence is not seen here:
+ * the boundary's fence witness (F-8) runs before it writes.
+ */
+bool cetrafs_lock_writer_exclusive(struct inode *inode)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+
+    return cetrafs_sb_file_lock_enabled(inode->i_sb) && !READ_ONCE(ci->lock_suspended) &&
+           atomic_read(&ci->lock_writer_count) > 0 && !cetrafs_tree_is_cold(ci) && !cetrafs_sb_is_fenced(inode->i_sb);
+}
+
 bool cetrafs_lock_held_for_write_locally(struct inode *inode)
 {
     /* The premise every caller builds on is "no peer can be modifying this

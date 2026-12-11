@@ -377,6 +377,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "cv_batched: %llu\n", atomic64_read(&cetrafs_cv_batched));
     seq_printf(m, "cv_planned: %llu\n", atomic64_read(&cetrafs_cv_planned));
     seq_printf(m, "deferred_dev_read_batches: %llu\n", atomic64_read(&cetrafs_deferred_dev_read_batches));
+    seq_printf(m, "deferred_exclusive_sets: %llu\n", atomic64_read(&cetrafs_deferred_exclusive_sets));
     seq_printf(m, "dio_shared_reads: %llu\n", atomic64_read(&cetrafs_dio_shared_reads));
     /* O_DIRECT overwrites of written blocks that ran under the SHARED
      * inode_lock (file.c, cetrafs_dio_overwrite_write()). */

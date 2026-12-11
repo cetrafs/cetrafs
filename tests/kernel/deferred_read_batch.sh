@@ -21,6 +21,12 @@
 #   3. unstaged, every write reads back after a remount, and fsck is
 #      clean.
 #
+# These reads run only where this node does not hold the file's exclusive
+# lock (nofilelock, a late close, an orphan): in the default mode the
+# file's own boundaries skip them (docs/PERFORMANCE.md section 37). The
+# suite turns that skip off (tree_flush_exclusive_off=1) to reach them on
+# a default mount.
+#
 # DISCRIMINATION: 1 fails with the batch off (the control). 2 compares
 # the batch against the serial path on identical staging; a batch that
 # judged out of order would name another block.
@@ -28,7 +34,7 @@ set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
-for k in deferred_reads_serial deferred_stale_at convert_unit_blocks; do
+for k in deferred_reads_serial deferred_stale_at convert_unit_blocks tree_flush_exclusive_off; do
     [ -w /sys/module/cetrafs/parameters/$k ] || { skip "$k is missing"; ct_exit; }
 done
 AIO="$(ct_helper dio_aio)"
@@ -39,6 +45,7 @@ ct_param_set scrub 0
 ct_param_set convert_unit_blocks 1 # every write its own extent: many leaves
 ct_param_set deferred_reads_serial 0
 ct_param_set deferred_stale_at 0
+ct_param_set tree_flush_exclusive_off 1 # the reads this suite measures: see above
 P=/sys/module/cetrafs/parameters
 NB=8192
 EDITS="2 2050 4098 6146" # gaps in four different stretches of the map

@@ -29,6 +29,15 @@
 # dropped, which churn_oracle reaches and this staging does not: here the
 # close publishes first. The false verdict is what drops it.
 #
+# The claim, the device check and the read-back staged here run only
+# where this node does not hold the file's exclusive lock (nofilelock, a
+# late close, an orphan): in the default mode the file's own boundaries
+# skip them (leafdefer.c, docs/PERFORMANCE.md section 37). The suite
+# turns that skip off (tree_flush_exclusive_off=1) to reach them on a
+# default mount, as before; and then runs the two stagings once more on
+# the exclusive path:
+#   5. nothing dropped or lost there either, fsck clean.
+#
 # DISCRIMINATION: deferred_snapshot_trusted=1 judges the set by the images
 # collected before the claim: the same steps must read this node's own
 # write as a peer's and drop the set. deferred_unsent_counted=1 counts an
@@ -38,7 +47,7 @@ set -euo pipefail
 require_root
 require_module
 P=/sys/module/cetrafs/parameters
-for k in deferred_collect_stall_ms deferred_collect_stall_ino deferred_snapshot_trusted deferred_unsent_counted; do
+for k in deferred_collect_stall_ms deferred_collect_stall_ino deferred_snapshot_trusted deferred_unsent_counted tree_flush_exclusive_off; do
     [ -w "$P/$k" ] || { skip "$k is missing"; ct_exit; }
 done
 DEV="$(ct_dev 560 dbrace)"
@@ -49,6 +58,7 @@ for k in deferred_collect_stall_ms deferred_collect_stall_ino deferred_snapshot_
     ct_param_set "$k" "$(cat $P/$k)"
 done
 ct_param_set auto_defrag 0
+ct_param_set tree_flush_exclusive_off 1 # the checks this suite stages: see above
 RES="$(ct_tmp dbrace-res)"
 
 # <trusted 0|1> <close|fsync> <unsent_counted 0|1>: writes
@@ -140,6 +150,20 @@ log "fsync in the pause: $F"
     [ "$(field lost "$F")" = 0 ] && [ "$(field fsck "$F")" = 1 ] &&
     pass "4: a set another boundary wrote is not read back as lost; the file stays whole ($F)" ||
     fail "4: ($F)"
+
+# The same two stagings on the exclusive path (the default mode's own
+# boundaries skip the claim and both reads): still nothing dropped or
+# lost, fsck clean.
+echo 0 >"$P/tree_flush_exclusive_off"
+for how in close fsync; do
+    round 0 "$how" 0
+    X="$(cat "$RES")"
+    log "exclusive path, $how in the pause: $X"
+    [ "$(field dropped "$X")" = 0 ] && [ "$(field window "$X")" = 0 ] && [ "$(field err "$X")" = 0 ] &&
+        [ "$(field lost "$X")" = 0 ] && [ "$(field fsck "$X")" = 1 ] &&
+        pass "5: exclusive path, $how in the pause: nothing dropped or lost, fsck clean" || fail "5: $how ($X)"
+done
+echo 1 >"$P/tree_flush_exclusive_off"
 
 round 1 close 0
 C="$(cat "$RES")"
