@@ -215,6 +215,15 @@ struct cetrafs_inode_info {
      * blocks (cetrafs_unit_dio_busy(), G-1). Under dio_track_lock. */
     struct list_head dio_tracks;
     spinlock_t dio_track_lock;
+    /* O_DIRECT completions waiting to convert, batched: one of them leads
+     * and converts every queued one under a single hold of
+     * invalidate_lock (file.c cetrafs_dio_cv_batch()). Under cv_lock.
+     * cv_plan is the leading batch's zeroing plan, read by the convert's
+     * widening; set and cleared under invalidate_lock held exclusively. */
+    spinlock_t cv_lock;
+    struct list_head cv_queue;
+    bool cv_leading;
+    struct cetrafs_cv_plan *cv_plan;
     errseq_t pending_wb_err;
     /*
      * A conversion marked its blocks written in core, and the device
@@ -2107,6 +2116,10 @@ static void cetrafs_inode_init_once(void *foo)
     INIT_LIST_HEAD(&ci->resv_span.link);
     INIT_LIST_HEAD(&ci->dio_tracks);
     spin_lock_init(&ci->dio_track_lock);
+    spin_lock_init(&ci->cv_lock);
+    INIT_LIST_HEAD(&ci->cv_queue);
+    ci->cv_leading = false; /* idle whenever the object is freed: no DIO is in flight */
+    ci->cv_plan = NULL;
     {
         unsigned int i;
 
@@ -2215,6 +2228,7 @@ void cetrafs_free_vfs_inode(struct inode *inode)
      * recycle invariant rather than assuming it. */
     WARN_ON_ONCE(!list_empty(&ci->resv_span.link));
     WARN_ON_ONCE(!list_empty(&ci->dio_tracks)); /* a DIO holds the file open */
+    WARN_ON_ONCE(!list_empty(&ci->cv_queue) || ci->cv_leading || ci->cv_plan); /* likewise */
     {
         unsigned int i;
 
@@ -2450,6 +2464,60 @@ void cetrafs_dio_track_done(struct inode *inode, void *p)
     spin_unlock(&ci->dio_track_lock);
     t->magic = 0;
     kfree(t);
+}
+
+/*
+ * The batched O_DIRECT completion's queue (file.c cetrafs_dio_cv_batch()).
+ * Enqueue: true when the caller must lead -- no batch was being led.
+ * Take: the whole queue, for the leader, into 'batch'. Handoff: after a
+ * batch, the next leader -- the first completion still queued -- or NULL,
+ * and then nobody leads until the next enqueue.
+ */
+bool cetrafs_cv_enqueue(struct inode *inode, struct cetrafs_cv_req *r)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+    bool lead;
+
+    spin_lock(&ci->cv_lock);
+    list_add_tail(&r->link, &ci->cv_queue);
+    lead = !ci->cv_leading;
+    ci->cv_leading = true;
+    spin_unlock(&ci->cv_lock);
+    return lead;
+}
+
+void cetrafs_cv_take(struct inode *inode, struct list_head *batch)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+
+    spin_lock(&ci->cv_lock);
+    list_splice_init(&ci->cv_queue, batch);
+    spin_unlock(&ci->cv_lock);
+}
+
+struct cetrafs_cv_req *cetrafs_cv_handoff(struct inode *inode)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+    struct cetrafs_cv_req *next = NULL;
+
+    spin_lock(&ci->cv_lock);
+    if (list_empty(&ci->cv_queue))
+        ci->cv_leading = false;
+    else
+        next = list_first_entry(&ci->cv_queue, struct cetrafs_cv_req, link);
+    spin_unlock(&ci->cv_lock);
+    return next;
+}
+
+struct cetrafs_cv_plan *cetrafs_inode_cv_plan(struct inode *inode)
+{
+    return CETRAFS_I(inode)->cv_plan;
+}
+
+void cetrafs_inode_set_cv_plan(struct inode *inode, struct cetrafs_cv_plan *plan)
+{
+    lockdep_assert_held_write(&inode->i_mapping->invalidate_lock);
+    CETRAFS_I(inode)->cv_plan = plan;
 }
 
 /*

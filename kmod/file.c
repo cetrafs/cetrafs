@@ -120,7 +120,44 @@ enum cetrafs_gb_mode {
      * -EIO, never an allocation).
      */
     CETRAFS_GB_OVERWRITE,
+    /*
+     * CONVERT_PLAN is the first pass of a batched O_DIRECT completion
+     * (cetrafs_dio_cv_batch()): the same lookup a CONVERT makes, and the
+     * same widening decision, whose zeroing it queues into the batch's
+     * plan instead of waiting for it. It converts nothing and changes
+     * nothing: the CONVERT pass that follows, under the same hold of
+     * invalidate_lock, does the conversion.
+     */
+    CETRAFS_GB_CONVERT_PLAN,
 };
+
+/*
+ * A batched completion's zeroing plan (cetrafs_dio_cv_batch()). Its first
+ * pass ('planning') queues the zeroing of every unit the widening decides
+ * to take into one batch and records the unit; the batch is waited for
+ * once; the CONVERT pass then finds its unit here and skips the zeroing
+ * it would have waited for alone. A unit is recorded with the write's own
+ * range inside it, and the CONVERT pass must ask for exactly that unit
+ * and range: anything else zeroes for itself, as without a plan. A plan
+ * whose zeroing failed is emptied (n = 0) before the CONVERT pass.
+ * Under invalidate_lock held exclusively, from the first pass to the
+ * last conversion: nothing can map a block of a planned unit in between.
+ */
+#define CETRAFS_CV_PLAN_UNITS 64
+
+struct cetrafs_cv_plan {
+    bool planning;
+    struct cetrafs_zero_batch zb;
+    u32 n;
+    struct {
+        u64 ws, lws, iblock;
+        u32 unit, want;
+    } u[CETRAFS_CV_PLAN_UNITS];
+};
+
+atomic64_t cetrafs_cv_batches = ATOMIC64_INIT(0);
+atomic64_t cetrafs_cv_batched = ATOMIC64_INIT(0);
+atomic64_t cetrafs_cv_planned = ATOMIC64_INIT(0);
 
 /* TEST ONLY, and the negative control of the above: a buffered write
  * marks its blocks written at once, as it used to
@@ -1169,14 +1206,137 @@ static int cetrafs_dio_nospc_probe(struct super_block *sb)
     return -ENOSPC;
 }
 
+/* Convert what one completed write landed: [offset, offset + size).
+ * Caller holds invalidate_lock exclusively. 0, or the error and *at, the
+ * block that could not be marked written. */
+static int cetrafs_dio_convert_range(struct inode *inode, loff_t offset, ssize_t size, enum cetrafs_gb_mode mode,
+                                     sector_t *at)
+{
+    unsigned int bits = inode->i_blkbits;
+    sector_t b = offset >> bits, last = (offset + size - 1) >> bits;
+    int ret = 0;
+
+    while (b <= last) {
+        struct buffer_head map = { 0 };
+        u64 n;
+
+        map.b_size = (size_t) min_t(u64, last - b + 1, (u64) U32_MAX >> bits) << bits;
+        ret = __cetrafs_get_block(inode, b, &map, 1, false, mode);
+        if (ret)
+            break;
+        /* Never trust the answer for progress (rule 14): at least one
+         * block, at most what was asked. */
+        n = clamp_t(u64, map.b_size >> bits, 1, last - b + 1);
+        b += n;
+    }
+    *at = b;
+    return ret;
+}
+
+static void cetrafs_dio_convert_report(struct inode *inode, loff_t offset, ssize_t size, sector_t at, int ret)
+{
+    if (ret)
+        pr_err_ratelimited("ino=%llu: O_DIRECT write at %lld+%zd landed but block %llu could not be marked written "
+                           "(%d) -- it reads as zeros, the write fails\n",
+                           (unsigned long long) inode->i_ino, (long long) offset, size, (unsigned long long) at, ret);
+    else
+        atomic64_inc(&cetrafs_dio_converts);
+}
+
+/* TEST ONLY: every completion converts alone under its own hold of
+ * invalidate_lock, as before the batch (the control of
+ * tests/kernel/dio_convert_batch.sh). */
+static bool cetrafs_cv_batch_off;
+cetrafs_test_param(cv_batch_off, cetrafs_cv_batch_off, bool, 0644);
+MODULE_PARM_DESC(cv_batch_off, "TEST ONLY: O_DIRECT completions convert one at a time, unbatched");
+
+/* TEST ONLY: the next batch leader pauses before it takes the queue
+ * (ms, one-shot), so the completions behind it gather into one batch. */
+static unsigned int cetrafs_cv_lead_stall_ms;
+cetrafs_test_param(cv_lead_stall_ms, cetrafs_cv_lead_stall_ms, uint, 0644);
+MODULE_PARM_DESC(cv_lead_stall_ms, "TEST ONLY: the next convert batch's leader pauses before taking the queue (ms, once)");
+
+/*
+ * One batch of O_DIRECT completions, led by the caller: every write
+ * queued on this file converted under ONE hold of invalidate_lock.
+ *
+ * Converting one write at a time, each completion took the lock alone
+ * and, to widen to its unit, zeroed the unit's other blocks and waited
+ * for the device -- every other completion and every new mapping of the
+ * file queued behind each wait: ~1,200 first writes a second into a
+ * preallocated file at any queue depth (docs/PERFORMANCE.md section 35).
+ * Here the zeroing of every unit in the batch is planned first
+ * (CETRAFS_GB_CONVERT_PLAN: the same lookup and the same widening
+ * decision, its zeroing queued, nothing converted), sent together,
+ * waited for once, and the conversions follow (CONVERT, which finds its
+ * unit zeroed in the plan).
+ *
+ * Nothing about what is safe changes: the decision, the zeroing and the
+ * conversion of a unit still happen under one hold of the exclusive
+ * lock, which every mapping that could put data in those blocks needs
+ * (cetrafs_unit_dio_busy()); and every write of the batch stays tracked
+ * until all of them are converted, so the CONVERT pass sees exactly the
+ * writes in flight the plan saw. A unit two writes of one batch share is
+ * busy to both, as it was to two completions racing.
+ */
+static void cetrafs_dio_cv_batch(struct inode *inode)
+{
+    struct address_space *m = inode->i_mapping;
+    struct cetrafs_cv_plan *plan = kmalloc(sizeof(*plan), GFP_NOFS);
+    struct cetrafs_cv_req *r, *tmp;
+    LIST_HEAD(batch);
+    unsigned int n = 0;
+    sector_t at;
+
+    if (unlikely(READ_ONCE(cetrafs_cv_lead_stall_ms)))
+        msleep(cetrafs_test_take(cetrafs_cv_lead_stall_ms)); /* TEST ONLY, one-shot */
+    filemap_invalidate_lock(m);
+    cetrafs_cv_take(inode, &batch);
+    if (plan) {
+        /* No plan (no memory): every unit zeroes for itself, as before. */
+        memset(plan, 0, offsetof(struct cetrafs_cv_plan, u));
+        plan->planning = true;
+        cetrafs_inode_set_cv_plan(inode, plan);
+        list_for_each_entry(r, &batch, link)
+            (void) cetrafs_dio_convert_range(inode, r->offset, r->size, CETRAFS_GB_CONVERT_PLAN, &at);
+        if (cetrafs_zeroout_batch_wait(&plan->zb))
+            plan->n = 0; /* not all zeroed: no unit may skip its own */
+        plan->planning = false;
+    }
+    list_for_each_entry(r, &batch, link) {
+        r->ret = cetrafs_dio_convert_range(inode, r->offset, r->size, CETRAFS_GB_CONVERT, &at);
+        cetrafs_dio_convert_report(inode, r->offset, r->size, at, r->ret);
+        n++;
+    }
+    if (plan)
+        cetrafs_inode_set_cv_plan(inode, NULL);
+    /* Their blocks are converted (or reading as zeros, reported): no
+     * longer in flight to a unit convert -- under the lock, so none
+     * judges them between the two. */
+    list_for_each_entry(r, &batch, link)
+        cetrafs_dio_track_done(inode, r->track);
+    filemap_invalidate_unlock(m);
+    kfree(plan);
+    atomic64_inc(&cetrafs_cv_batches);
+    atomic64_add(n, &cetrafs_cv_batched);
+
+    /* The verdicts out. A waiter's request lives on its stack: nothing
+     * of it is touched after its completion. The leader's own is not
+     * completed -- it returns its verdict itself. */
+    list_for_each_entry_safe(r, tmp, &batch, link) {
+        list_del(&r->link);
+        if (r->lead)
+            continue; /* the leader's own (marked by the caller) */
+        complete(&r->done);
+    }
+}
+
 static int cetrafs_dio_end_io(struct kiocb *iocb, loff_t offset, ssize_t size, void *private)
 {
     struct inode *inode = file_inode(iocb->ki_filp);
-    unsigned int bits = inode->i_blkbits;
-    sector_t b, last;
-    int ret = 0;
     /* The legacy code's only word for a failed bio (BM-15). */
     int verdict = size == -EIO ? cetrafs_dio_nospc_probe(inode->i_sb) : 0;
+    struct cetrafs_cv_req req, *next;
 
     if (!cetrafs_dio_is_track(private))
         return verdict;
@@ -1187,35 +1347,42 @@ static int cetrafs_dio_end_io(struct kiocb *iocb, loff_t offset, ssize_t size, v
         return verdict;
     }
 
-    b = offset >> bits;
-    last = (offset + size - 1) >> bits;
-    filemap_invalidate_lock(inode->i_mapping);
-    while (b <= last) {
-        struct buffer_head map = { 0 };
-        u64 n;
+    if (READ_ONCE(cetrafs_cv_batch_off)) {
+        sector_t at;
+        int ret;
 
-        map.b_size = (size_t) min_t(u64, last - b + 1, (u64) U32_MAX >> bits) << bits;
-        ret = __cetrafs_get_block(inode, b, &map, 1, false, CETRAFS_GB_CONVERT);
-        if (ret)
-            break;
-        /* Never trust the answer for progress (rule 14): at least one
-         * block, at most what was asked. */
-        n = clamp_t(u64, map.b_size >> bits, 1, last - b + 1);
-        b += n;
+        filemap_invalidate_lock(inode->i_mapping);
+        ret = cetrafs_dio_convert_range(inode, offset, size, CETRAFS_GB_CONVERT, &at);
+        cetrafs_dio_track_done(inode, private);
+        filemap_invalidate_unlock(inode->i_mapping);
+        cetrafs_dio_convert_report(inode, offset, size, at, ret);
+        return ret;
     }
-    /* Its blocks are converted (or reading as zeros, reported below):
-     * no longer in flight to a unit convert -- under the lock, so none
-     * judges them between the two. */
-    cetrafs_dio_track_done(inode, private);
-    filemap_invalidate_unlock(inode->i_mapping);
 
-    if (ret)
-        pr_err_ratelimited("ino=%llu: O_DIRECT write at %lld+%zd landed but block %llu could not be marked written "
-                           "(%d) -- it reads as zeros, the write fails\n",
-                           (unsigned long long) inode->i_ino, (long long) offset, size, (unsigned long long) b, ret);
-    else
-        atomic64_inc(&cetrafs_dio_converts);
-    return ret;
+    req.offset = offset;
+    req.size = size;
+    req.track = private;
+    req.ret = 0;
+    req.lead = false;
+    init_completion(&req.done);
+    if (!cetrafs_cv_enqueue(inode, &req)) {
+        /* Another completion leads: it converts ours with its batch, or
+         * hands us the lead for the next one. */
+        wait_for_completion(&req.done);
+        if (!req.lead)
+            return req.ret;
+        reinit_completion(&req.done);
+    }
+    req.lead = true; /* our own entry: the batch does not complete it */
+    cetrafs_dio_cv_batch(inode);
+    /* The next completion still queued leads the next batch; it was
+     * waiting, so it is running and needs no worker of its own. */
+    next = cetrafs_cv_handoff(inode);
+    if (next) {
+        next->lead = true;
+        complete(&next->done);
+    }
+    return req.ret;
 }
 
 /* TEST ONLY: the cache flush before a pending conversion fails, as a
@@ -7065,6 +7232,41 @@ static bool cetrafs_convert_heal(struct inode *inode, cetrafs_inode_t *raw, u64 
     return true;
 }
 
+
+/* TEST ONLY: a batch's plan records its units without sending their
+ * zeroing -- the broken plan tests/kernel/dio_convert_batch.sh must catch
+ * (the units' other blocks then read the device's old bytes). */
+static bool cetrafs_cv_plan_skip_zero;
+cetrafs_test_param(cv_plan_skip_zero, cetrafs_cv_plan_skip_zero, bool, 0644);
+MODULE_PARM_DESC(cv_plan_skip_zero, "TEST ONLY: a convert batch's plan marks units zeroed without zeroing them");
+
+static bool cetrafs_cv_plan_has(const struct cetrafs_cv_plan *p, u64 ws, u64 lws, u32 unit, u64 iblock, u32 want)
+{
+    u32 i;
+
+    for (i = 0; i < p->n; i++)
+        if (p->u[i].ws == ws && p->u[i].lws == lws && p->u[i].unit == unit && p->u[i].iblock == iblock &&
+            p->u[i].want == want)
+            return true;
+    return false;
+}
+
+/* cetrafs_convert_zero_side(), queued into the plan's batch instead of
+ * waited for. Never past a pending block (the CONVERT mode's rule). */
+static int cetrafs_convert_zero_side_plan(struct inode *inode, struct cetrafs_cv_plan *p, u64 first, u64 plba,
+                                          u32 count)
+{
+    u64 pf, pl;
+
+    if (!count)
+        return 0;
+    if (!cetrafs_pending_next(inode, first, &pf, &pl) && pf < first + count)
+        return -EBUSY;
+    if (READ_ONCE(cetrafs_cv_plan_skip_zero))
+        return 0; /* TEST ONLY: see the parameter */
+    return cetrafs_zeroout_batch_add(inode->i_sb, &p->zb, plba, count, READ_ONCE(cetrafs_convert_zero_witness));
+}
+
 /* [iblock, iblock + want) at lba is about to be converted: widen it to
  * the aligned unit when the unit is free to take. */
 static void cetrafs_convert_widen(struct inode *inode, cetrafs_inode_t *raw, u64 iblock, u64 lba, u32 want,
@@ -7073,6 +7275,7 @@ static void cetrafs_convert_widen(struct inode *inode, cetrafs_inode_t *raw, u64
     u32 unit = READ_ONCE(cetrafs_convert_unit_blocks), run = 0;
     u64 ws, we, lws = 0;
     bool uninit = false, found = false;
+    struct cetrafs_cv_plan *plan = S_ISREG(inode->i_mode) ? cetrafs_inode_cv_plan(inode) : NULL;
 
     if (unit <= 1 || unit > 256 || !is_power_of_2(unit) || !want)
         return;
@@ -7085,16 +7288,39 @@ static void cetrafs_convert_widen(struct inode *inode, cetrafs_inode_t *raw, u64
      * the run reaching the unit's end. */
     if (cetrafs_tree_lookup(inode, raw, ws, &lws, &run, &uninit, &found, false) || !found || !uninit ||
         lws + (iblock - ws) != lba || run < we - ws) {
-        if (we - ws == unit)
+        /* A heal zeroes and converts as it goes: the CONVERT pass's, never the plan's. */
+        if (we - ws == unit && !(plan && plan->planning))
             (void) cetrafs_convert_heal(inode, raw, iblock, lba, want, ws, we, pending_landed, moving);
         return;
     }
     if (cetrafs_unit_dio_busy(inode, ws, cetrafs_run_off(ws, unit, iblock)) ||
         cetrafs_unit_dio_busy(inode, iblock + want, (u32) (we - iblock - want))) {
-        atomic64_inc(&cetrafs_convert_unit_busy);
+        if (!(plan && plan->planning))
+            atomic64_inc(&cetrafs_convert_unit_busy);
         return;
     }
-    {
+    if (plan && plan->planning) {
+        /* Queue the unit's zeroing; the CONVERT pass widens to it. A
+         * side that cannot be queued leaves the unit unplanned: the
+         * CONVERT pass then zeroes it alone, or converts the block
+         * alone, exactly as without a plan. */
+        if (pending_landed || plan->n >= CETRAFS_CV_PLAN_UNITS)
+            return;
+        if (cetrafs_convert_zero_side_plan(inode, plan, ws, lws, cetrafs_run_off(ws, unit, iblock)) ||
+            cetrafs_convert_zero_side_plan(inode, plan, iblock + want, lba + want, (u32) (we - iblock - want)))
+            return;
+        plan->u[plan->n].ws = ws;
+        plan->u[plan->n].lws = lws;
+        plan->u[plan->n].unit = unit;
+        plan->u[plan->n].iblock = iblock;
+        plan->u[plan->n].want = want;
+        plan->n++;
+        atomic64_inc(&cetrafs_cv_planned);
+        return;
+    }
+    if (plan && !pending_landed && cetrafs_cv_plan_has(plan, ws, lws, unit, iblock, want)) {
+        /* Zeroed by the batch, under this same hold of the lock. */
+    } else {
         int zret = cetrafs_convert_zero_side(inode, ws, lws, cetrafs_run_off(ws, unit, iblock), pending_landed);
 
         if (!zret)
@@ -7546,7 +7772,7 @@ relookup:
      * (enum cetrafs_gb_mode) -- to a reader, a DIO, writeback, a second
      * write into the block -- and never re-zeroed as new. */
     if (found && uninit && mode != CETRAFS_GB_CONVERT && mode != CETRAFS_GB_CONVERT_PENDING &&
-        S_ISREG(inode->i_mode)) {
+        mode != CETRAFS_GB_CONVERT_PLAN && S_ISREG(inode->i_mode)) {
         if (unlikely(cetrafs_pending_race_delay_ms))
             msleep(cetrafs_pending_race_delay_ms);
         prun = cetrafs_pending_run(inode, iblock);
@@ -7636,6 +7862,16 @@ relookup:
         want = (u32) min_t(u64, bh_result->b_size >> inode->i_blkbits, run ? run : 1);
         if (!want)
             want = 1;
+        if (mode == CETRAFS_GB_CONVERT_PLAN) {
+            u64 pi = iblock, pl = lba;
+            u32 pw = want;
+
+            /* The widening's decision, its zeroing queued in the plan;
+             * nothing converted, nothing staged. */
+            cetrafs_convert_widen(inode, &raw, iblock, lba, want, false, &moving, &pi, &pl, &pw);
+            bh_result->b_size = (size_t) want << inode->i_blkbits;
+            return 0;
+        }
         {
             u64 cv_iblock = iblock;
             u32 cv_want = want;
@@ -7770,6 +8006,8 @@ relookup:
             cetrafs_inode_ext_cache_store_hole(inode, &raw, iblock, hole_end - iblock, egen);
         return 0;
     }
+    if (mode == CETRAFS_GB_CONVERT_PLAN)
+        return -ENOENT; /* the CONVERT pass that follows reports it */
     if (mode == CETRAFS_GB_CONVERT_PENDING) {
         /* A pending block is one a buffered write put data in, and
          * truncate and punch take theirs out of the set: a hole here is

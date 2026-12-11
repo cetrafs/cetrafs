@@ -1669,6 +1669,7 @@ fs.c:cetrafs_sb_release_wait killable;-the-plain-down_read-is-the-release_wait_u
 fs.c:cetrafs_sb_release_read_lock killable;-the-plain-down_read-is-the-release_wait_unkillable-control-knob
 fs.c:cetrafs_sb_birth_gate held-across-one-bit-CAS
 fs.c:cetrafs_shutdown_ioctl admin-ioctl;-s_umount
+file.c:cetrafs_dio_end_io a-batch-waiter-holds-no-lock;-the-leader-holds-invalidate_lock-once-for-its-batch,-each-conversion-bounded-by-its-own-I/O
 inode.c:cetrafs_write_vfs_inode invalidate_lock-shared-of-an-inode-being-evicted:-its-only-holders-are-tree-edits-each-bounded-by-its-own-I/O
 fs.c:cetrafs_sb_bg_flush_lock holder-is-one-CAS-from-letting-go;-an-EINTR-would-be-a-new-failure
 fs.c:cetrafs_sb_zg_write_lock holder-is-one-CAS-from-letting-go;-an-EINTR-would-be-a-new-failure
@@ -2778,6 +2779,7 @@ __cetrafs_nslock_acquire_set waits:msleep
 cetrafs_nslock_acquire_set_vfs waits:cetrafs_nswait_queue
 cetrafs_nswait_within below:past-the-deadline-the-caller-answers-ebusy-on-the-old-budget
 cetrafs_convert_zero_side below:a-write-in-flight-in-the-unit-the-convert-keeps-to-its-own-blocks
+cetrafs_convert_zero_side_plan below:a-pending-block-in-the-unit-the-plan-leaves-it-the-convert-keeps-to-its-own-blocks
 cetrafs_apply_raw_to_vfs_inode_sure waits:usleep_range
 cetrafs_cas_region_seeded_impl waits:usleep_range
 ___cetrafs_journal_replay_node waits:time_after_eq
@@ -2836,6 +2838,7 @@ cetrafs_xattr_peer_user final:a-peer-holds-or-reads-the-file-on-a-fresh-read
 cetrafs_ns_apply_xattr_guarded final:a-peer-opened-the-file-seen-inside-the-publishing-swap-nothing-applied
 cetrafs_lock_arm_stale_steal below:a-live-holder-the-flock-and-resume-loops-poll-it'
 C43_REG_ENOENT='cetrafs_dir_extents_get_unchecked final:the-directory-is-gone-on-a-fresh-read
+__cetrafs_get_block below:a-hole-met-by-a-convert-plan-the-convert-pass-that-follows-reports-it
 cetrafs_dir_add_entry final:the-directory-is-gone-on-a-fresh-read
 cetrafs_dir_find_name final:the-name-is-gone-under-the-namespace-lock
 cetrafs_link_locked final:no-names-left-on-a-fresh-read
@@ -3453,8 +3456,9 @@ log "checking every discard is issued through the one range-checked issuer"
 # range against the Block Group's data region and resolves both ends; a
 # second caller of the block layer's discard would skip that.
 # cetrafs_zeroout_issue_split() is the zeroout issuer: the same check,
-# once over the run, before its pieces go out.
-DISC="$(awk '/^(static )?(int|long|void) [a-z_]+\(/ { fn = $0 } /blkdev_issue_(discard|secure_erase|zeroout)|__blkdev_issue_discard/ && fn !~ /cetrafs_(discard_issue|zeroout_issue(_split)?)\(/ { print FILENAME ":" FNR }' $(ls "$K"/*.c | grep -v '\.mod\.c$') || true)"
+# once over the run, before its pieces go out; cetrafs_zeroout_batch_add()
+# runs it for each run of a batch before queueing it.
+DISC="$(awk '/^(static )?(int|long|void) [a-z_]+\(/ { fn = $0 } /blkdev_issue_(discard|secure_erase|zeroout)|__blkdev_issue_discard/ && fn !~ /cetrafs_(discard_issue|zeroout_issue(_split)?|zeroout_batch_add)\(/ { print FILENAME ":" FNR }' $(ls "$K"/*.c | grep -v '\.mod\.c$') || true)"
 NDISC="$(grep -c 'blkdev_issue_discard' "$K"/discard.c || true)"
 [ "$NDISC" -ge 1 ] || fail "discard issuer: no blkdev_issue_discard in discard.c -- the scan is not seeing the issuer"
 [ -z "$DISC" ] && pass "discard issuer: blkdev_issue_discard/zeroout appear only in the range-checked issuers (discard.c)" ||

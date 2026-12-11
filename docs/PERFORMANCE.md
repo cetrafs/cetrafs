@@ -1181,6 +1181,41 @@ miscompare in ~25,000 cache seeds on one node. Regression suite:
 `tests/kernel/cas_cache_seed.sh` (fewer device reads than the control;
 a stale seed miscompares and the fdatasync still lands; data and fsck).
 
+## 35. O_DIRECT completions into preallocated space convert in batches
+
+A first O_DIRECT write into preallocated space is converted by its
+completion, widened to its aligned unit (section 28's convert unit), and
+the unit's other blocks are zeroed on the device first -- under
+`invalidate_lock` held exclusively, which every completion and every new
+mapping of the file also takes. Each completion waited for its own WRITE
+ZEROES under the lock, so the file did one zeroing round trip at a time
+whatever the queue depth: ~1,200 first writes a second, the completions'
+summed waiting 50+ s in a 10 s window, the device idle in between.
+
+Now the completions queued on a file convert in one batch
+(`cetrafs_dio_cv_batch()`): one of them leads, takes the lock once, plans
+every write's widening (`CETRAFS_GB_CONVERT_PLAN`: the same lookup and
+in-flight check, its zeroing queued into one bio chain), waits for the
+whole chain once, then converts each write -- the CONVERT pass skips the
+zeroing of a unit the plan zeroed for exactly that unit and range. Every
+write's in-flight tracker stays until all are converted, so both passes
+see the same writes in flight. The next completion still queued leads the
+next batch; a waiter holds no lock.
+
+procfs: `cv_batches`, `cv_batched`, `cv_planned`. Test knobs:
+`cv_batch_off` (the old path, the control), `cv_lead_stall_ms`,
+`cv_plan_skip_zero` (the negative control).
+
+**Measured** on the FC array, same module, `cv_batch_off` toggled, 3
+interleaved pairs, fio 4k random O_DIRECT QD16 into a fresh fallocated
+16 GiB file, 20 s: no fsync 1,221-1,487 -> 11,869-14,738 IOPS, p99 26-33
+-> 5.8-6.7 ms (OCFS2 the same session: 7,395); fdatasync every 32 writes
+697-979 -> 2,737-3,140 (OCFS2: 13,353 -- the rest is the fdatasync
+itself). Regression suite: `tests/kernel/dio_convert_batch.sh` (writes in
+batches; every written block reads back and every other one reads zeros,
+none the device's old bytes; control: a plan that does not zero is
+caught).
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

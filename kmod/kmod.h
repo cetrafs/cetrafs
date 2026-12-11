@@ -670,6 +670,14 @@ struct fstrim_range;
 bool cetrafs_discard_supported(struct super_block *sb);
 int cetrafs_zeroout_issue(struct super_block *sb, u64 lba, u64 count, bool unmap, bool witness);
 int cetrafs_zeroout_issue_split(struct super_block *sb, u64 lba, u64 count, bool unmap, bool witness, u64 chunk);
+struct cetrafs_zero_batch {
+    struct bio *bio; /* the chain sent so far; waited for once */
+    int ret;         /* the first error; every later add refuses */
+    u32 runs;        /* runs sent */
+};
+int cetrafs_zeroout_batch_add(struct super_block *sb, struct cetrafs_zero_batch *zb, u64 lba, u64 count,
+                              bool witness);
+int cetrafs_zeroout_batch_wait(struct cetrafs_zero_batch *zb);
 int cetrafs_discard_space_probe(struct super_block *sb, unsigned int *tries); /* BM-15, F-57, F-58 */
 /* One space probe at a time per volume, its answer shared by every failed
  * O_DIRECT write that waited for it (discard.c, F-58). */
@@ -1767,6 +1775,9 @@ extern atomic64_t cetrafs_map_calls;
 extern atomic64_t cetrafs_map_blocks;
 extern atomic64_t cetrafs_dio_fallbacks;
 extern atomic64_t cetrafs_dio_converts;
+extern atomic64_t cetrafs_cv_batches; /* batched O_DIRECT completions: batches led */
+extern atomic64_t cetrafs_cv_batched; /* ...writes converted in them */
+extern atomic64_t cetrafs_cv_planned; /* ...units zeroed together by a plan */
 extern atomic64_t cetrafs_dio_overwrites;
 int cetrafs_xattr_caps_size(struct inode *inode);
 int cetrafs_bg_owner_zg_for_lba(struct super_block *sb, u64 lba, u32 *out_zg_id);
@@ -1994,6 +2005,24 @@ bool cetrafs_dio_is_track(void *p);
 void *cetrafs_dio_track_add(struct inode *inode, void *cur, u64 first, u32 count);
 void cetrafs_dio_track_done(struct inode *inode, void *p);
 bool cetrafs_unit_dio_busy(struct inode *inode, u64 first, u32 count);
+/* One O_DIRECT completion waiting in the batched convert (file.c). On
+ * the completing worker's stack: the leader touches it only until it
+ * completes 'done'. */
+struct cetrafs_cv_req {
+    struct list_head link;
+    loff_t offset;
+    ssize_t size;
+    void *track; /* the write's tracker (cetrafs_dio_track_add()) */
+    int ret;     /* the conversion's verdict, set before 'done' */
+    bool lead;   /* woken to lead the next batch, not with a verdict */
+    struct completion done;
+};
+struct cetrafs_cv_plan;
+bool cetrafs_cv_enqueue(struct inode *inode, struct cetrafs_cv_req *r);
+void cetrafs_cv_take(struct inode *inode, struct list_head *batch);
+struct cetrafs_cv_req *cetrafs_cv_handoff(struct inode *inode);
+struct cetrafs_cv_plan *cetrafs_inode_cv_plan(struct inode *inode);
+void cetrafs_inode_set_cv_plan(struct inode *inode, struct cetrafs_cv_plan *plan);
 bool cetrafs_pending_any(struct inode *inode);
 bool cetrafs_conv_unflushed(struct inode *inode);
 void cetrafs_conv_unflushed_set(struct inode *inode, bool unflushed);

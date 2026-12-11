@@ -40,6 +40,16 @@
 //       Reads both blocks back O_DIRECT and prints "a=<c> b=<c>" (each
 //       block's first byte, '0' for NUL; '?' for a block not all one
 //       byte) and "a_inflight=<0|1>" (1: A had not completed when B did).
+//
+//   dio_aio scatter <file> <nblocks> <stride> <depth>
+//       Async 4 KiB writes into every <stride>-th block of the file's
+//       first <nblocks>, in a shuffled order (fixed seed), <depth> of
+//       them in flight at once. Each written block holds "S<block>"
+//       then 'w' bytes. Then every block is read back O_DIRECT. Prints
+//       "written=<n> bad=<n> aa=<n> zeros=<n> failed=<n>": bad counts
+//       blocks that are not what they should be (a written block not
+//       its own, an unwritten one not all zeros); aa, those of them
+//       reading all 0xAA; zeros, written blocks reading all zeros.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -329,6 +339,100 @@ static int do_readmid(const char *path, long long off, size_t len, long delay_ms
     return 0;
 }
 
+static void scatter_fill(char *b, long blk)
+{
+    memset(b, 'w', 4096);
+    snprintf(b, 32, "S%ld", blk);
+}
+
+static int do_scatter(const char *path, long nblocks, long stride, long depth)
+{
+    aio_context_t ctx = 0;
+    int fd = open(path, O_RDWR | O_DIRECT);
+    long n = (nblocks + stride - 1) / stride, i, done = 0, sent = 0, inflight = 0;
+    long *order = calloc(n, sizeof(long)), *slotblk = calloc(depth, sizeof(long));
+    char *bufs = abuf((size_t) depth * 4096), *r = abuf(4096), *want = abuf(4096);
+    struct iocb *cbs = calloc(depth, sizeof(struct iocb));
+    struct io_event *ev = calloc(depth, sizeof(struct io_event));
+    long *freeslots = calloc(depth, sizeof(long)), nfree = depth;
+    long bad = 0, aa = 0, zeros = 0, failed = 0, blk;
+    unsigned long long seed = 0x9e3779b97f4a7c15ULL;
+
+    if (fd < 0 || !order || !slotblk || !cbs || !ev || !freeslots || io_setup(depth, &ctx) < 0) {
+        perror("open/io_setup");
+        return 2;
+    }
+    for (i = 0; i < n; i++)
+        order[i] = i * stride;
+    for (i = n - 1; i > 0; i--) { /* Fisher-Yates, fixed seed */
+        long j, t;
+
+        seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+        j = (long) ((seed >> 33) % (unsigned long long) (i + 1));
+        t = order[i];
+        order[i] = order[j];
+        order[j] = t;
+    }
+    for (i = 0; i < depth; i++)
+        freeslots[i] = i;
+    while (done < n) {
+        while (sent < n && nfree) {
+            long s = freeslots[--nfree];
+            struct iocb *p = &cbs[s];
+
+            scatter_fill(bufs + s * 4096, order[sent]);
+            prep(p, fd, bufs + s * 4096, 4096, order[sent] * 4096LL);
+            p->aio_data = (uint64_t) s;
+            slotblk[s] = order[sent];
+            if (io_submit(ctx, 1, &p) != 1) {
+                perror("io_submit");
+                return 2;
+            }
+            sent++;
+            inflight++;
+        }
+        long got = io_getevents(ctx, 1, inflight, ev, NULL);
+
+        if (got < 0) {
+            if (errno == EINTR)
+                continue;
+            perror("io_getevents");
+            return 2;
+        }
+        for (i = 0; i < got; i++) {
+            if ((long long) ev[i].res != 4096)
+                failed++;
+            freeslots[nfree++] = (long) ev[i].data;
+        }
+        inflight -= got;
+        done += got;
+    }
+    for (blk = 0; blk < nblocks; blk++) {
+        long k;
+        int all_aa = 1, all_zero = 1;
+
+        if (pread(fd, r, 4096, blk * 4096LL) != 4096) {
+            perror("pread");
+            return 2;
+        }
+        if (blk % stride == 0)
+            scatter_fill(want, blk);
+        else
+            memset(want, 0, 4096);
+        if (!memcmp(r, want, 4096))
+            continue;
+        bad++;
+        for (k = 0; k < 4096; k++) {
+            all_aa &= (unsigned char) r[k] == 0xaa;
+            all_zero &= r[k] == 0;
+        }
+        aa += all_aa;
+        zeros += all_zero && blk % stride == 0;
+    }
+    printf("written=%ld bad=%ld aa=%ld zeros=%ld failed=%ld\n", n, bad, aa, zeros, failed);
+    return failed ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 5 && strcmp(argv[1], "pair") == 0) {
@@ -344,6 +448,8 @@ int main(int argc, char **argv)
         return do_trunc(argv[2], strtoll(argv[3], NULL, 0), strtoul(argv[4], NULL, 0), strtoll(argv[5], NULL, 0));
     if (argc == 5 && strcmp(argv[1], "once") == 0)
         return do_once(argv[2], strtoll(argv[3], NULL, 0), strtoul(argv[4], NULL, 0));
+    if (argc == 6 && strcmp(argv[1], "scatter") == 0)
+        return do_scatter(argv[2], strtol(argv[3], NULL, 0), strtol(argv[4], NULL, 0), strtol(argv[5], NULL, 0));
     if (argc == 6 && strcmp(argv[1], "unit") == 0)
         return do_unit(argv[2], strtoll(argv[3], NULL, 0), strtoll(argv[4], NULL, 0), strtol(argv[5], NULL, 0));
     if (argc == 7 && strcmp(argv[1], "readmid") == 0)

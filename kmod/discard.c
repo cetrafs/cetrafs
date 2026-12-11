@@ -580,6 +580,54 @@ int cetrafs_zeroout_issue_split(struct super_block *sb, u64 lba, u64 count, bool
     return ret;
 }
 
+/*
+ * A batch of zeroings sent together and waited for once: the batched
+ * O_DIRECT completion (file.c cetrafs_dio_cv_batch()) zeroes the units of
+ * every write in its batch this way, so the device works on them in
+ * parallel instead of one round trip after another under the file's
+ * invalidate_lock. Each run is checked as cetrafs_zeroout_issue() checks
+ * it (class 50): inside one Block Group's data region, never unmapping.
+ * The first error is kept and every later add refuses; the wait still
+ * waits for everything already sent, so nothing of the batch is in
+ * flight once it returns.
+ */
+int cetrafs_zeroout_batch_add(struct super_block *sb, struct cetrafs_zero_batch *zb, u64 lba, u64 count,
+                              bool witness)
+{
+    u32 bg_id;
+    int ret;
+
+    if (zb->ret || !count)
+        return zb->ret;
+    if (witness ? cetrafs_sb_fence_witnessed(sb) : cetrafs_sb_is_fenced(sb))
+        ret = -EIO;
+    else if (cetrafs_bg_id_of_lba(sb, lba, &bg_id))
+        ret = -EUCLEAN;
+    else
+        ret = cetrafs_issue_range_ok(sb, "zeroout", bg_id, lba, count);
+    if (!ret)
+        ret = __blkdev_issue_zeroout(sb->s_bdev, (sector_t) lba * (CETRAFS_BLOCK_SIZE >> SECTOR_SHIFT),
+                                     (sector_t) count * (CETRAFS_BLOCK_SIZE >> SECTOR_SHIFT), GFP_NOFS, &zb->bio,
+                                     BLKDEV_ZERO_NOFALLBACK | BLKDEV_ZERO_NOUNMAP);
+    if (!ret)
+        zb->runs++;
+    zb->ret = ret;
+    return ret;
+}
+
+int cetrafs_zeroout_batch_wait(struct cetrafs_zero_batch *zb)
+{
+    if (zb->bio) {
+        int wret = submit_bio_wait(zb->bio);
+
+        bio_put(zb->bio);
+        zb->bio = NULL;
+        if (!zb->ret)
+            zb->ret = wret;
+    }
+    return zb->ret;
+}
+
 /* Would cetrafs_discard_handback(pending=false) send anything? */
 bool cetrafs_discard_handback_would_send(struct super_block *sb, bool force)
 {
