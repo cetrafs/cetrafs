@@ -1778,6 +1778,7 @@ extern atomic64_t cetrafs_dio_converts;
 extern atomic64_t cetrafs_cv_batches; /* batched O_DIRECT completions: batches led */
 extern atomic64_t cetrafs_cv_batched; /* ...writes converted in them */
 extern atomic64_t cetrafs_cv_planned; /* ...units zeroed together by a plan */
+extern atomic64_t cetrafs_deferred_dev_read_batches; /* a boundary's device reads sent together (leafdefer.c) */
 extern atomic64_t cetrafs_dio_overwrites;
 int cetrafs_xattr_caps_size(struct inode *inode);
 int cetrafs_bg_owner_zg_for_lba(struct super_block *sb, u64 lba, u32 *out_zg_id);

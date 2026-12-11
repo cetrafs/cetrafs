@@ -1216,6 +1216,35 @@ batches; every written block reads back and every other one reads zeros,
 none the device's old bytes; control: a plan that does not zero is
 caught).
 
+## 36. A tree boundary reads its held-back blocks together
+
+A boundary that writes held-back tree blocks reads each of them from the
+device twice: before the writes (BC-31, `cetrafs_deferred_set_current()`:
+none changed since it was held back) and after them (F-71,
+`cetrafs_deferred_window_check()`: none written over). One block after
+another, at ~120 us each on the FC array, they were ~17 + ~17 round trips
+of a converting fdatasync -- ~4 ms of its ~9 ms off-CPU once section 35
+made the conversions cheap.
+
+They now go out together, up to 32 at a time, each into its own page
+with its own status, and are waited for once (`cetrafs_dev_reads_run()`).
+The checks are unchanged: each still judges the blocks in their order, so
+the first block that differs decides, as the single reads did; a block
+whose read-back fails takes the one-block path with its retries, as
+before.
+
+procfs: `deferred_dev_read_batches`. Test knobs: `deferred_reads_serial`
+(the control), `deferred_stale_at`.
+
+**Measured** on the FC array, same module, `deferred_reads_serial`
+toggled, 3 interleaved pairs, fio 4k random O_DIRECT QD16 into a fresh
+fallocated 16 GiB file, 20 s: fdatasync every 32 writes 2,783-3,187 ->
+3,947-4,102 IOPS (p99 21 -> 14 ms); fdatasync every write 974-1,171 ->
+1,278-1,378. Off-CPU per fdatasync 9.3 -> 4.7 ms. Regression suite:
+`tests/kernel/deferred_read_batch.sh` (the reads batched, none with the
+control; a block made to read as changed is named by the batch exactly
+as by the single reads).
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

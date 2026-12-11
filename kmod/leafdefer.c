@@ -613,6 +613,132 @@ static int cetrafs_bh_dev_read(struct buffer_head *bh, void *buf)
 }
 
 /*
+ * Up to CETRAFS_DEV_READS blocks of a set read from the device at once,
+ * each into its own page with its own status, and waited for together:
+ * the two checks of a boundary (cetrafs_deferred_set_current(), the
+ * read-back of cetrafs_deferred_window_check()) read every held-back
+ * block, and one read after another they were the largest part of a
+ * converting fdatasync -- ~17 blocks each way, ~120 us apiece on an FC
+ * array. Same reads, past the buffer cache like cetrafs_bh_dev_read();
+ * each check still judges the blocks in their order.
+ */
+#define CETRAFS_DEV_READS 32
+
+struct cetrafs_dev_reads;
+struct cetrafs_dev_read_slot {
+    struct cetrafs_dev_reads *r;
+    int status;
+};
+struct cetrafs_dev_reads {
+    atomic_t left;
+    struct completion done;
+    struct cetrafs_dev_read_slot slot[CETRAFS_DEV_READS];
+    struct page *pg[CETRAFS_DEV_READS];
+};
+
+atomic64_t cetrafs_deferred_dev_read_batches = ATOMIC64_INIT(0);
+
+/* TEST ONLY: the boundary's device reads go one at a time, as before
+ * (the control of tests/kernel/deferred_read_batch.sh). */
+static bool cetrafs_deferred_reads_serial;
+cetrafs_test_param(deferred_reads_serial, cetrafs_deferred_reads_serial, bool, 0644);
+MODULE_PARM_DESC(deferred_reads_serial, "TEST ONLY: a tree boundary reads its held-back blocks from the device one at a time");
+
+/* TEST ONLY: the next device check before a boundary's writes finds held
+ * block k-1 changed (k >= 1, one-shot), in either path: the batch must
+ * name the block the one-at-a-time reads name
+ * (tests/kernel/deferred_read_batch.sh). */
+static unsigned int cetrafs_deferred_stale_at;
+cetrafs_test_param(deferred_stale_at, cetrafs_deferred_stale_at, uint, 0644);
+MODULE_PARM_DESC(deferred_stale_at, "TEST ONLY: the next boundary check finds its k-th held block changed (1-based, once)");
+
+static bool cetrafs_deferred_stale_here(unsigned int i)
+{
+    unsigned int k = READ_ONCE(cetrafs_deferred_stale_at);
+
+    return unlikely(k) && k == i + 1 && cmpxchg(&cetrafs_deferred_stale_at, k, 0) == k;
+}
+
+static struct cetrafs_dev_reads *cetrafs_dev_reads_alloc(unsigned int n)
+{
+    struct cetrafs_dev_reads *r;
+    unsigned int i;
+
+    if (READ_ONCE(cetrafs_deferred_reads_serial))
+        return NULL; /* test-only; see the parameter */
+    r = kzalloc(sizeof(*r), GFP_NOFS);
+    if (!r)
+        return NULL;
+    for (i = 0; i < min_t(unsigned int, n, CETRAFS_DEV_READS); i++) {
+        r->pg[i] = alloc_page(GFP_NOFS);
+        if (!r->pg[i]) {
+            while (i--)
+                __free_page(r->pg[i]);
+            kfree(r);
+            return NULL;
+        }
+    }
+    return r;
+}
+
+static void cetrafs_dev_reads_free(struct cetrafs_dev_reads *r)
+{
+    unsigned int i;
+
+    if (!r)
+        return;
+    for (i = 0; i < CETRAFS_DEV_READS; i++)
+        if (r->pg[i])
+            __free_page(r->pg[i]);
+    kfree(r);
+}
+
+static void cetrafs_dev_read_end(struct bio *bio)
+{
+    struct cetrafs_dev_read_slot *sl = bio->bi_private;
+    struct cetrafs_dev_reads *r = sl->r;
+
+    sl->status = blk_status_to_errno(bio->bi_status);
+    bio_put(bio);
+    if (atomic_dec_and_test(&r->left))
+        complete(&r->done);
+}
+
+/* Read bhs[first .. first + cnt) (cnt <= CETRAFS_DEV_READS) into r->pg[0..]:
+ * every read sent, then all waited for. A slot whose entry in 'want' is
+ * false is not read (status -ENODATA). */
+static void cetrafs_dev_reads_run(struct cetrafs_dev_reads *r, struct buffer_head **bhs, const bool *want,
+                                  unsigned int first, unsigned int cnt)
+{
+    struct blk_plug plug;
+    unsigned int i;
+
+    atomic_set(&r->left, 1);
+    init_completion(&r->done);
+    blk_start_plug(&plug);
+    for (i = 0; i < cnt; i++) {
+        struct buffer_head *bh = bhs[first + i];
+        struct bio *bio;
+
+        r->slot[i].r = r;
+        r->slot[i].status = -ENODATA;
+        if (want && !want[first + i])
+            continue;
+        bio = bio_alloc(bh->b_bdev, 1, REQ_OP_READ | REQ_SYNC, GFP_NOFS);
+        bio->bi_iter.bi_sector = bh->b_blocknr * (bh->b_size >> SECTOR_SHIFT);
+        __bio_add_page(bio, r->pg[i], CETRAFS_BLOCK_SIZE, 0);
+        bio->bi_private = &r->slot[i];
+        bio->bi_end_io = cetrafs_dev_read_end;
+        atomic_inc(&r->left);
+        submit_bio(bio);
+    }
+    blk_finish_plug(&plug);
+    if (!atomic_dec_and_test(&r->left))
+        wait_for_completion_io(&r->done);
+    atomic64_inc(&cetrafs_deferred_dev_read_batches);
+}
+
+/*
  * Does the device still hold, for every block of the set, the image it
  * was held back against (d->disk_crc)? A held-back block is written in
  * place, blind, and nothing about a boundary says the device is still
@@ -639,6 +765,33 @@ static int cetrafs_deferred_set_current(struct buffer_head **bhs, const u32 *crc
      * the read costs little beside the batch's flushes. */
     if (READ_ONCE(cetrafs_late_flush_blind))
         return 0; /* test-only; see the parameter */
+    {
+        struct cetrafs_dev_reads *r = cetrafs_dev_reads_alloc(n);
+        unsigned int base, cnt;
+
+        /* Read together, judged in order: the first block that fails
+         * or differs decides, as one read after another did. */
+        for (base = 0; r && base < n && !ret; base += cnt) {
+            cnt = min_t(unsigned int, n - base, CETRAFS_DEV_READS);
+            cetrafs_dev_reads_run(r, bhs, NULL, base, cnt);
+            for (i = 0; i < cnt; i++) {
+                if (r->slot[i].status) {
+                    ret = -EIO;
+                    break;
+                }
+                if (~crc32c(~0U, page_address(r->pg[i]), CETRAFS_BLOCK_SIZE) != crcs[base + i] ||
+                    cetrafs_deferred_stale_here(base + i)) {
+                    *bad = base + i;
+                    ret = -ESTALE;
+                    break;
+                }
+            }
+        }
+        if (r) {
+            cetrafs_dev_reads_free(r);
+            return ret;
+        }
+    }
     buf = kmalloc(CETRAFS_BLOCK_SIZE, GFP_NOFS);
     if (!buf)
         return -ENOMEM;
@@ -649,7 +802,7 @@ static int cetrafs_deferred_set_current(struct buffer_head **bhs, const u32 *crc
             ret = -EIO;
             break;
         }
-        if (~crc32c(~0U, buf, CETRAFS_BLOCK_SIZE) != crcs[i]) {
+        if (~crc32c(~0U, buf, CETRAFS_BLOCK_SIZE) != crcs[i] || cetrafs_deferred_stale_here(i)) {
             *bad = i;
             ret = -ESTALE;
             break;
@@ -923,7 +1076,7 @@ static void cetrafs_deferred_window_check(struct super_block *sb, struct buffer_
     u32 me = 0;
     void *buf;
     unsigned int i;
-    bool lost = false;
+    bool lost = false, judged = false;
     int unread = 0, r;
 
     if (READ_ONCE(cetrafs_late_flush_unverified) || cetrafs_sb_get_node_id(sb, &me))
@@ -939,7 +1092,37 @@ static void cetrafs_deferred_window_check(struct super_block *sb, struct buffer_
     buf = kmalloc(CETRAFS_BLOCK_SIZE, GFP_NOFS);
     if (!buf)
         unread = -ENOMEM;
-    for (i = 0; buf && i < n && !lost; i++) {
+    {
+        /* The first try of every block read together; a block whose
+         * first try failed (or a test made fail) goes through the
+         * one-block path and its retries, as before. Judged in order. */
+        struct cetrafs_dev_reads *dr = buf ? cetrafs_dev_reads_alloc(n) : NULL;
+        unsigned int base, cnt, k;
+
+        for (base = 0; dr && base < n && !lost; base += cnt) {
+            cnt = min_t(unsigned int, n - base, CETRAFS_DEV_READS);
+            cetrafs_dev_reads_run(dr, bhs, written, base, cnt);
+            for (k = 0; k < cnt && !lost; k++) {
+                i = base + k;
+                if (!written[i])
+                    continue;
+                if (cetrafs_window_read_injected(1, "block"))
+                    r = READ_ONCE(cetrafs_window_read_no_retry) ? -EIO
+                                                                : cetrafs_window_read_block(bhs[i], buf, wcrc[i]);
+                else if (dr->slot[k].status)
+                    r = cetrafs_window_read_block(bhs[i], buf, wcrc[i]);
+                else
+                    r = ~crc32c(~0U, page_address(dr->pg[k]), CETRAFS_BLOCK_SIZE) != wcrc[i];
+                if (r > 0)
+                    lost = true;
+                else if (r < 0 && !unread)
+                    unread = r;
+            }
+        }
+        judged = dr != NULL;
+        cetrafs_dev_reads_free(dr);
+    }
+    for (i = 0; buf && !judged && i < n && !lost; i++) {
         if (!written[i])
             continue;
         r = cetrafs_window_read_block(bhs[i], buf, wcrc[i]);
