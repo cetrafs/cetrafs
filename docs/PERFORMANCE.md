@@ -1356,6 +1356,12 @@ advertise it. An aligned O_DIRECT overwrite of written blocks inside
 overwrite path with trylocks (`cetrafs_dio_overwrite_write()`); every
 other non-blocking write is `-EAGAIN` before anything is mapped, and the
 worker redoes it as before. Writes without the flag run unchanged code.
+A non-blocking read or write also needs its whole mapping in memory
+(`cetrafs_dio_nowait_mapped()`: the file lock held here with a warm
+cache, the record cached, every block in the inline extents or the
+in-memory map); a cold map would read leaves from the device on the
+submitting thread, so it is `-EAGAIN` too. The measurement below predates
+that check.
 
 **Measured** on the FC array, same session, qemu `aio` switched between
 io_uring and threads on both data disks, interleaved: 96-97% of cetrafs's
@@ -1368,8 +1374,9 @@ reads (101,367-106,219 vs 92,713-97,370); it used to trail by 13-20%.
 `dio_nowait_writes` and `nowait_punts` in procfs count both outcomes.
 Regression suite: `tests/kernel/dio_nowait.sh` (overwrites served,
 six kinds of write refused with nothing changed, -EAGAIN at once under
-a held lock, fio on io_uring with verify; control: without the flag
-every request goes to a worker).
+a held lock, fio on io_uring with verify, a cold map of 2,048 extents
+declined; controls: without the flag every request goes to a worker,
+and with `nowait_map_unchecked` the cold read is served).
 
 ## Measured baseline
 
