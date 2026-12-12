@@ -22,6 +22,8 @@
 #   3. an O_DIRECT read of written blocks is served, the data right;
 #   4. while a slowed fallocate holds the file's lock, a NOWAIT overwrite
 #      is -EAGAIN at once, and a plain one waits;
+#   6. a setuid file written by a user without CAP_FSETID: NOWAIT is
+#      -EAGAIN with the bit kept; the plain write then strips it;
 #   5. fio, io_uring, depth 16, 4 KiB random overwrites with verify:
 #      requests handed to an io_uring worker under 5% of those issued
 #      (tracepoint io_uring_queue_async_work), verify clean; fsck clean.
@@ -121,6 +123,22 @@ elif op == "refused":                     # 2
     with open(d + "/h", "rb") as x: hz = x.read(N * B).count(0) == N * B
     print(" ".join("%s=%d" % (k, v) for k, v in res.items()) +
           " g_blocks=%d f_size=%d h_zeros=%d" % (st_g.st_blocks, st_f.st_size, hz))
+elif op == "suidprep":                    # 6: written, then setuid and world-writable (root)
+    f = os.open(d + "/s", os.O_RDWR | os.O_CREAT | os.O_DIRECT, 0o644)
+    for b in range(16):
+        buf.seek(0); buf.write(stamp(b, 0)); os.pwritev(f, [buf], b * B)
+    os.fsync(f); os.close(f); os.chmod(d + "/s", 0o4777)
+    print("suidprep=ok")
+elif op == "suid":                        # 6: run unprivileged (no CAP_FSETID)
+    f = os.open(d + "/s", os.O_RDWR | os.O_DIRECT)
+    buf.seek(0); buf.write(stamp(4, 6))
+    r = nw(f, buf, 4 * B)
+    m1 = os.stat(d + "/s").st_mode & 0o7777
+    w = os.pwritev(f, [buf], 4 * B)
+    m2 = os.stat(d + "/s").st_mode & 0o7777
+    buf.seek(0); os.preadv(f, [buf], 4 * B); ok = buf.read(B) == stamp(4, 6)
+    os.close(f)
+    print("nowait=%d mode_after_nowait=%o plain=%d mode_after_plain=%o data=%d" % (r, m1, w, m2, ok))
 elif op == "contend":                     # 4: opened first, then told to go while a fallocate holds the lock
     f = os.open(d + "/f", os.O_RDWR | os.O_DIRECT)
     buf.seek(0); buf.write(stamp(3, 3))
@@ -156,6 +174,21 @@ done
 [ "$(get g_blocks "$R")" = 0 ] && [ "$(get f_size "$R")" = $((2048 * 4096)) ] && [ "$(get h_zeros "$R")" = 1 ] ||
     { ok2=0; fail "2: a refused write changed something ($R)"; }
 [ "$ok2" = 1 ] && pass "2: hole, preallocated, past EOF, unaligned, buffered and O_DSYNC: -EAGAIN, nothing changed"
+
+# 6: a setuid file: a non-blocking write would have to strip the bit, which is
+# a setattr; it is refused, and the plain write that follows strips it.
+python3 -I "$DRV" suidprep "$MNT" >/dev/null
+chmod a+r "$DRV"   # read by the unprivileged writer below
+if command -v setpriv >/dev/null 2>&1; then
+    U="$(setpriv --reuid=65534 --regid=65534 --clear-groups python3 -I "$DRV" suid "$MNT" 2>&1)" || true
+    log "setuid file, unprivileged writer: $U"
+    [ "$(get nowait "$U")" = "$EAGAIN" ] && [ "$(get mode_after_nowait "$U")" = 4777 ] &&
+        [ "$(get plain "$U")" = 4096 ] && [ "$(get mode_after_plain "$U")" = 777 ] && [ "$(get data "$U")" = 1 ] &&
+        pass "6: a setuid file: NOWAIT is -EAGAIN with the bit kept, the plain write strips it" ||
+        fail "6: $U"
+else
+    skip "6: setpriv is not installed"
+fi
 
 # 4: a fallocate past EOF (KEEP_SIZE) holds inode_lock exclusively, slowed per block.
 echo 400 >$P/fallocate_block_delay_us

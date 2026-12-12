@@ -21,6 +21,9 @@
 #              AFTER the overwrite does, and the overwrite succeeds;
 #   control    dio_overwrite_nolock=1 (the verdict taken with no lock) must
 #              fail the exclusion check, for each of the three operations.
+#   nowait     the exclusion and its control again with the overwrite issued
+#              RWF_NOWAIT -- io_uring's inline path, which takes the same
+#              section by trylock.
 #              A check that passes with the lock removed proves nothing.
 #
 # The window is dio_overwrite_gap_ms: a TEST knob that pauses the overwrite
@@ -244,7 +247,7 @@ ct_param_set dio_shared_overwrite 1
 # visibly finished first.
 RACE_PY='
 import os, sys, time, ctypes, subprocess, threading, mmap
-MNT, INFO, op, defrag, gap_s = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5])
+MNT, INFO, op, defrag, gap_s, how = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], float(sys.argv[5]), sys.argv[6]
 BS = 4096
 A = b"A" * BS; B = b"B" * BS
 def counter():
@@ -257,16 +260,30 @@ def abuf(n):
 p = os.path.join(MNT, "race_" + op)
 if os.path.exists(p): os.unlink(p)
 fd = os.open(p, os.O_RDWR | os.O_CREAT, 0o644)
-os.write(fd, A * 8); os.fsync(fd); os.close(fd)
+os.write(fd, A * 8); os.fsync(fd)
+# A cached page makes a NOWAIT direct write -EAGAIN (kiocb_invalidate_pages()).
+os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED); os.close(fd)
 res = {}
+ready = threading.Event()
 def overwrite():
     fd = os.open(p, os.O_RDWR | os.O_DIRECT)
     b, o = abuf(8 * BS)
+    if how == "nowait":
+        # As a VM image after its first write on this open: S_NOSEC is set
+        # by the privilege check of the shared path, and an open for write
+        # clears it (cetrafs_inode_adopt_identity()); NOWAIT declines
+        # without it. Primed on the same descriptor, before the window.
+        b[o:o + 8 * BS] = A * 8
+        os.pwrite(fd, memoryview(b)[o:o + 8 * BS], 0)
     b[o:o + 8 * BS] = B * 8
+    ready.set()
     res["t0"] = time.monotonic()
     c0 = counter()
     try:
-        res["rc"] = os.pwrite(fd, memoryview(b)[o:o + 8 * BS], 0)
+        if how == "nowait":   # the io_uring inline issue: the same section, by trylock
+            res["rc"] = os.pwritev(fd, [memoryview(b)[o:o + 8 * BS]], 0, os.RWF_NOWAIT)
+        else:
+            res["rc"] = os.pwrite(fd, memoryview(b)[o:o + 8 * BS], 0)
     except OSError as e:
         res["rc"] = -e.errno
     # The end is when the write returned, before the counter read: the
@@ -278,6 +295,7 @@ def overwrite():
 libc = ctypes.CDLL(None, use_errno=True)
 libc.fallocate.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, ctypes.c_long]
 def other():
+    ready.wait()
     time.sleep(0.4)
     res["o0"] = time.monotonic()
     if op == "punch":
@@ -310,15 +328,20 @@ print("DATA %s size=%d" % ("ok" if data == want else "BAD", size))
 print("RACE_DONE")
 '
 race() {
-    local op="$1" gap="$2" OUT RC=0
+    local op="$1" gap="$2" how="${3:-plain}" OUT RC=0
     ct_param_set dio_overwrite_gap_ms "$gap"
-    OUT="$(python3 -c "$RACE_PY" "$MNT" "$INFO" "$op" "$ROOT/userspace/defrag.cetra" 1.5)" || RC=$?
+    OUT="$(python3 -c "$RACE_PY" "$MNT" "$INFO" "$op" "$ROOT/userspace/defrag.cetra" 1.5 "$how")" || RC=$?
     ct_param_set dio_overwrite_gap_ms 0
     RACE_OUT="$OUT"
     RACE_RC=$RC
 }
+# Each race twice: a plain overwrite, and a non-blocking one (RWF_NOWAIT,
+# the path io_uring issues inline), which takes the same section by
+# trylock and must exclude the same operations.
+for how in plain nowait; do
 for op in punch truncate defrag; do
-    race "$op" 1500
+    race "$op" 1500 "$how"
+    op="$op/$how"
     RES="$(grep '^RESULT' <<<"$RACE_OUT" || true)"
     DATA="$(grep '^DATA' <<<"$RACE_OUT" || true)"
     # setup: the overwrite must have entered its section and sat there
@@ -346,13 +369,16 @@ for op in punch truncate defrag; do
     ct_fsck "$DEV" >/dev/null && pass "race/$op: fsck clean" || fail "race/$op: fsck found faults"
     ct_mount "$DEV" "$MNT"
 done
+done
 
 # Negative control: the same races with the lock removed. The operation
 # must get inside the window -- finish before the overwrite does -- or the
 # overwrite must fail. Either is the failure the lock exists to prevent.
 ct_param_set dio_overwrite_nolock 1
+for how in plain nowait; do
 for op in punch truncate defrag; do
-    race "$op" 1500
+    race "$op" 1500 "$how"
+    op="$op/$how"
     RES="$(grep '^RESULT' <<<"$RACE_OUT" || true)"
     OPEND="$(sed -n 's/.*op_end_s=\([0-9.]*\).*/\1/p' <<<"$RES")"
     OVW="$(sed -n 's/.*overwrite_s=\([0-9.]*\).*/\1/p' <<<"$RES")"
@@ -365,6 +391,7 @@ for op in punch truncate defrag; do
     fi
     ct_umount "$MNT"
     ct_mount "$DEV" "$MNT"
+done
 done
 ct_param_set dio_overwrite_nolock 0
 
