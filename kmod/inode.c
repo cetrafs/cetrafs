@@ -1920,7 +1920,13 @@ static int __cetrafs_write_raw_inode_fd(struct super_block *sb, u64 ino, const c
              * before this publish does; on a volatile cache only a flush
              * orders them. The other callers (get_block's publish, a
              * directory's size reconcile, the nslock release) free
-             * nothing after it and pay the same flush. A flush the device refuses
+             * nothing after it, and need the flush all the same: each
+             * swaps the namespace sector next, and that swap must not
+             * be durable before this one. The nslock release's clears
+             * the lock: durable over a file sector that is not, it
+             * leaves a directory with a stale size and no lock for a
+             * breaker to recount it by (dir.c's recount runs only on a
+             * lock that stopped being held). A flush the device refuses
              * here leaves the publish landed and its durability unknown:
              * the free that would follow is what must not happen, so the
              * mount stops (docs/internal/ERRORS.md) and refuses it --
