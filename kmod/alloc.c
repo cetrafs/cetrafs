@@ -2157,6 +2157,8 @@ static int cetrafs_bg_adjust_free_blocks(struct super_block *sb, u32 bg_id, s64 
                 return -EIO; /* the old order: nothing accrued */
         }
         cetrafs_sb_accrue_bg_free(sb, bg_id, delta);
+        if (delta > 0)
+            cetrafs_sb_note_freed(sb, (u64) delta);
 
         /* The owner, for the roll-up: from the cached descriptor, or --
          * if that cannot be read -- from the in-memory map every claim
@@ -2760,6 +2762,8 @@ static int __cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 log
     struct cetrafs_bg_geom bg;
     long bit;
     bool crumbs = false;
+    u32 flight;
+    s64 free = 0;
     int ret;
 
     if (unlikely(cetrafs_alloc_test_enospc(sb, bg_id)))
@@ -2773,6 +2777,7 @@ static int __cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 log
             msleep(pause); /* TEST ONLY: see the parameter */
     }
 
+    flight = cetrafs_sb_bg_flight_gen(sb, bg_id); /* for the crumbs mark's free count */
     ret = cetrafs_read_bg_geom(sb, bg_id, &bg);
     if (ret)
         return ret;
@@ -2802,10 +2807,9 @@ static int __cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 log
             bit = cetrafs_bitmap_alloc_run_start(sb, bg.start_block + bg.off_data_bmap,
                                                  bg.off_data_region - bg.off_data_bmap, bg.data_block_count,
                                                  run_targets[t], mask, phase);
-        /* Nothing CETRAFS_ALLOC_CRUMB long is free here: what is left are
-         * crumbs, and every extent placed in one is a few blocks long.
-         * Said once, so the next pick looks elsewhere first. */
-        crumbs = bit < 0 || run_targets[t - 1] < CETRAFS_ALLOC_CRUMB;
+        /* No CETRAFS_ALLOC_CRUMB run on the phase: perhaps only crumbs
+         * are left, judged below. An error is not crumbs. */
+        crumbs = bit == -ENOSPC || (bit >= 0 && run_targets[t - 1] < CETRAFS_ALLOC_CRUMB);
         /* No free block on the phase anywhere in the group: an unaligned
          * one rather than ENOSPC with space free. */
         if (bit == -ENOSPC && mask) {
@@ -2822,14 +2826,33 @@ static int __cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 log
         cetrafs_bg_adjust_free_blocks(sb, bg_id, -1);
         cetrafs_sb_note_bmap_alloc(sb, bg_id);
     }
+    /* Crumbs: nothing CETRAFS_ALLOC_CRUMB long is free here, and every
+     * extent placed in this group is a few blocks long. Said once, so the
+     * next pick looks elsewhere first (cetrafs_sb_bg_crumbs_only()).
+     *
+     * The free count is the descriptor read above settled against the
+     * flight stamp taken before it, with this allocation's delta in --
+     * no second read; a flush in between skips the mark, which is only
+     * advice. A group already marked at this count is left as it is,
+     * which also keeps the check below to once per CETRAFS_ALLOC_CRUMB
+     * blocks freed in it. And the ladder looked for runs on the
+     * alignment's phase: a run that long off the phase is not crumbs,
+     * so with an alignment the whole bitmap is asked once, phase-blind. */
+    if (crumbs && cetrafs_sb_bg_free_settle(sb, bg_id, flight, (s64) bg.free_data_blocks, &free) &&
+        !cetrafs_sb_bg_crumbs_only(sb, bg_id, free > 0 ? (u64) free : 0)) {
+        u64 rs, rl;
+
+        if (logical == CETRAFS_ALLOC_ANY_LBLK || cetrafs_sb_alloc_align(sb) <= 1 ||
+            cetrafs_bitmap_find_run(sb, bg.start_block + bg.off_data_bmap, bg.off_data_region - bg.off_data_bmap,
+                                    bg.data_block_count, 0, CETRAFS_ALLOC_CRUMB, 0, 0, &rs, &rl) == -ENOSPC)
+            cetrafs_sb_bg_mark_crumbs(sb, bg_id, free > 0 ? (u64) free : 0);
+    } else if (!crumbs && bit >= 0) {
+        /* A run here after all (frees made one): not crumbs any more,
+         * whatever its free count says next. */
+        cetrafs_sb_bg_unmark_crumbs(sb, bg_id);
+    }
     cetrafs_sb_alloc_unlock(sb);
 
-    if (crumbs) {
-        u64 total, free;
-
-        if (!cetrafs_bg_data_block_stats(sb, bg_id, &total, &free))
-            cetrafs_sb_bg_mark_crumbs(sb, bg_id, free);
-    }
     if (bit < 0)
         return (int) bit;
 

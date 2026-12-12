@@ -4158,8 +4158,10 @@ int cetrafs_alloc_pick_bg(struct super_block *sb, u32 *out_bg_id)
     bool tried_claim_more = false, tried_claim_bg = false, waited_release = false, waited_adopt = false;
     s64 adopt_pending = -1; /* a dead owner's group, waited for only after the pool claim */
     bool refreshed_layout = false, waited_drain = false, drained_prezero = false;
-    /* Crumbs (cetrafs_sb_bg_crumbs_only()) only once nothing else has
-     * room: owned groups, a claimed Zone Group, a claimed free group. */
+    /* Crumbs (cetrafs_sb_bg_crumbs_only()) only once the cheap places
+     * have no run: owned groups, a claimed Zone Group, a claimed free
+     * group. NOT after the adopt wait or the prezero give-back: see the
+     * crumbs step below for why those come later. */
     bool crumbs_ok = READ_ONCE(cetrafs_alloc_crumbs_first) || cetrafs_sb_crumbs_recent(sb), crumbs_seen = false;
     int release_seq = cetrafs_sb_release_seq(sb); /* one plain read; see waited_release */
     int ret;
@@ -4394,9 +4396,14 @@ retry_scan:
         }
     }
 
-    /* Nothing with a run left anywhere we could reach: the crumbs, before
-     * any of the waits and give-backs below, which are for a node with
-     * no free block at all. */
+    /* No run in an owned group or anything the two claims gave: the
+     * crumbs, now. Space with runs may still sit behind the steps below,
+     * and they are passed over on purpose, for a node that has free
+     * blocks: the dead owner's group is waited for up to its owner's
+     * staleness (minutes) under the caller's locks, and the prezero stock
+     * is zeroed units kept so that sparse first writes need no WRITE
+     * ZEROES -- giving it back to place one extent better spends both.
+     * They stay what they are for: a node with no free block at all. */
     if (crumbs_seen && !crumbs_ok) {
         crumbs_ok = true;
         cetrafs_sb_note_crumbs(sb);

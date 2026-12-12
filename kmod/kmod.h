@@ -445,9 +445,11 @@ u32 cetrafs_sb_alloc_cursor(struct super_block *sb);
  * (cetrafs_alloc_pick_bg()). */
 #define CETRAFS_ALLOC_CRUMB 32
 void cetrafs_sb_bg_mark_crumbs(struct super_block *sb, u32 bg_id, u64 free);
+void cetrafs_sb_bg_unmark_crumbs(struct super_block *sb, u32 bg_id);
 bool cetrafs_sb_bg_crumbs_only(struct super_block *sb, u32 bg_id, u64 free);
 void cetrafs_sb_note_crumbs(struct super_block *sb);
 bool cetrafs_sb_crumbs_recent(struct super_block *sb);
+void cetrafs_sb_note_freed(struct super_block *sb, u64 n);
 extern bool cetrafs_alloc_crumbs_first;
 extern atomic64_t cetrafs_alloc_crumb_picks;
 /* file.c: non-blocking writes served inline / answered -EAGAIN. */

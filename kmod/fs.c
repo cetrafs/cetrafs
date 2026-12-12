@@ -189,7 +189,8 @@ struct cetrafs_bg_chunk {
     /*
      * A Block Group the allocator found holding no free run of
      * CETRAFS_ALLOC_CRUMB blocks: 1 + its free count at that moment, 0
-     * when it was never found so. cetrafs_alloc_pick_bg() passes it over
+     * when it was never found so or a run was found there since
+     * (cetrafs_sb_bg_unmark_crumbs()). cetrafs_alloc_pick_bg() passes it over
      * while anything else has room (cetrafs_sb_bg_crumbs_only()) and
      * judges it again once CETRAFS_ALLOC_CRUMB more blocks are free in
      * it. Advisory and unlocked: a wrong answer only places a write,
@@ -936,8 +937,13 @@ struct cetrafs_sb_info {
      * rejected by the first check.
      */
     u32 alloc_bg_cursor;
-    /* jiffies + 1 when a pick last found only crumbs (cetrafs_sb_crumbs_recent()). */
+    /* jiffies + 1 when a pick last found only crumbs, and blocks_freed
+     * then (cetrafs_sb_crumbs_recent()). */
     unsigned long crumbs_at;
+    u64 crumbs_freed;
+    /* Data blocks this node has freed since mount, every kind of free
+     * (cetrafs_sb_note_freed()): the change stamp of the crumbs window. */
+    atomic64_t blocks_freed;
     /* Data placement alignment in blocks, from the device at mount
      * (cetrafs_alloc_align_probe()); 0 before it is set reads as 1. */
     u32 alloc_align;
@@ -8603,9 +8609,6 @@ bool cetrafs_sb_bg_is_ours(struct super_block *sb, u32 bg_id)
     return test_bit(i, c->owned_bgs);
 }
 
-/* The allocation cursor (see its field comment). Advisory: plain
- * READ_ONCE/WRITE_ONCE, no lock -- every guarantee is re-checked
- * downstream by the caller. */
 /* See crumb_free in struct cetrafs_bg_chunk. */
 void cetrafs_sb_bg_mark_crumbs(struct super_block *sb, u32 bg_id, u64 free)
 {
@@ -8616,6 +8619,17 @@ void cetrafs_sb_bg_mark_crumbs(struct super_block *sb, u32 bg_id, u64 free)
     c = sbi ? cetrafs_bgc(sbi, bg_id, &i) : NULL;
     if (c)
         WRITE_ONCE(c->crumb_free[i], (u32) min_t(u64, free, U32_MAX - 1) + 1);
+}
+
+void cetrafs_sb_bg_unmark_crumbs(struct super_block *sb, u32 bg_id)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+    struct cetrafs_bg_chunk *c;
+    u32 i;
+
+    c = sbi ? cetrafs_bgc(sbi, bg_id, &i) : NULL;
+    if (c && READ_ONCE(c->crumb_free[i]))
+        WRITE_ONCE(c->crumb_free[i], 0);
 }
 
 bool cetrafs_sb_bg_crumbs_only(struct super_block *sb, u32 bg_id, u64 free)
@@ -8632,18 +8646,33 @@ bool cetrafs_sb_bg_crumbs_only(struct super_block *sb, u32 bg_id, u64 free)
 }
 
 /*
- * A pick that found only crumbs tried both claims first, and the pool's
- * answer does not change from one allocation to the next: for a second
+ * A pick that found only crumbs tried both claims first, and their
+ * answer does not change from one allocation to the next: for a while
  * after, the picks take the crumbs at once instead of paying the claim
- * attempts per allocation. Advisory: at worst crumbs for a second after
- * space appeared.
+ * attempts per allocation. The window closes when CETRAFS_ALLOC_CRUMB
+ * blocks have been freed here since it opened -- a local free can give
+ * an owned group a run again, and is the change this node can see --
+ * and after a second at most, for what it cannot: a peer handing a
+ * group back to the pool. Advisory: a stale window places writes in
+ * crumbs, it never refuses one.
  */
+/* TEST ONLY: the crumbs window's time bound, and the window kept open
+ * through local frees, as before (tests/kernel/alloc_skip_crumbs.sh 3). */
+static unsigned int cetrafs_alloc_crumbs_window_ms = 1000;
+cetrafs_test_param(alloc_crumbs_window_ms, cetrafs_alloc_crumbs_window_ms, uint, 0644);
+MODULE_PARM_DESC(alloc_crumbs_window_ms, "TEST ONLY: how long allocations go straight to crumbs after a pick found nothing else");
+static bool cetrafs_alloc_crumbs_stamp_off;
+cetrafs_test_param(alloc_crumbs_stamp_off, cetrafs_alloc_crumbs_stamp_off, bool, 0644);
+MODULE_PARM_DESC(alloc_crumbs_stamp_off, "TEST ONLY: local frees do not end the crumbs window");
+
 void cetrafs_sb_note_crumbs(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
 
-    if (sbi)
-        WRITE_ONCE(sbi->crumbs_at, jiffies + 1);
+    if (!sbi)
+        return;
+    WRITE_ONCE(sbi->crumbs_freed, (u64) atomic64_read(&sbi->blocks_freed));
+    WRITE_ONCE(sbi->crumbs_at, jiffies + 1);
 }
 
 bool cetrafs_sb_crumbs_recent(struct super_block *sb)
@@ -8651,9 +8680,23 @@ bool cetrafs_sb_crumbs_recent(struct super_block *sb)
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
     unsigned long at = sbi ? READ_ONCE(sbi->crumbs_at) : 0;
 
-    return at && time_before(jiffies, at - 1 + HZ);
+    return at && time_before(jiffies, at - 1 + msecs_to_jiffies(READ_ONCE(cetrafs_alloc_crumbs_window_ms))) &&
+           (READ_ONCE(cetrafs_alloc_crumbs_stamp_off) ||
+            (u64) atomic64_read(&sbi->blocks_freed) - READ_ONCE(sbi->crumbs_freed) < CETRAFS_ALLOC_CRUMB);
 }
 
+/* Called wherever a free is accrued (cetrafs_bg_adjust_free_blocks()). */
+void cetrafs_sb_note_freed(struct super_block *sb, u64 n)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    if (sbi)
+        atomic64_add((s64) n, &sbi->blocks_freed);
+}
+
+/* The allocation cursor (see its field comment). Advisory: plain
+ * READ_ONCE/WRITE_ONCE, no lock -- every guarantee is re-checked
+ * downstream by the caller. */
 u32 cetrafs_sb_alloc_cursor(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
