@@ -306,6 +306,22 @@ static bool cetrafs_lock_mode_ok_test(u32 m)
 
 static int __cetrafs_read_raw_inode(struct super_block *sb, u64 ino, cetrafs_inode_t *out, bool zero_ok);
 
+/* Is inode #ino's record block in the buffer cache, read? Never sleeps:
+ * a non-blocking caller reads the record only when this says yes. */
+bool cetrafs_raw_inode_cached(struct super_block *sb, u64 ino)
+{
+    sector_t blk = cetrafs_inode_lba(sb, ino);
+    struct buffer_head *bh;
+    bool ok;
+
+    if (!blk)
+        return false;
+    bh = sb_find_get_block(sb, blk);
+    ok = bh && buffer_uptodate(bh);
+    brelse(bh);
+    return ok;
+}
+
 /*
  * Read inode #ino's raw record out of the global inode table. As of
  * v0x0007 every record occupies its own whole block --

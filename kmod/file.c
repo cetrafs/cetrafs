@@ -702,6 +702,90 @@ MODULE_PARM_DESC(nowait_off, "TEST ONLY: files opened from now on do not adverti
 atomic64_t cetrafs_dio_nowait_writes = ATOMIC64_INIT(0);
 atomic64_t cetrafs_nowait_punts = ATOMIC64_INIT(0);
 
+/* TEST ONLY: non-blocking I/O does not ask whether the mapping is in
+ * memory, as before -- the control of tests/kernel/dio_nowait.sh. */
+static bool cetrafs_nowait_map_unchecked;
+cetrafs_test_param(nowait_map_unchecked, cetrafs_nowait_map_unchecked, bool, 0644);
+MODULE_PARM_DESC(nowait_map_unchecked, "TEST ONLY: non-blocking direct I/O maps through the device on a cache miss");
+
+static int cetrafs_tree_lookup_hole(struct inode *inode, const cetrafs_inode_t *raw, u64 iblock, u64 *out_lba,
+                                    u32 *out_run, bool *out_uninit, bool *found, bool reader, u64 *out_hole_end,
+                                    bool hole_cache);
+
+/*
+ * May a non-blocking direct read or write of [pos, pos + count) be mapped
+ * without the device? The mapping it then makes (the overwrite's probe,
+ * the DIO's get_block) reads the record and the extent tree through the
+ * cache, and on a miss from the device -- on io_uring's submitting
+ * thread, qemu's I/O thread, where a worker used to wait instead. The
+ * first read after an open even builds the whole read map, every leaf
+ * of a fragmented image. So only from memory: this node holds the file's
+ * lock in the default mode and its cache is warm
+ * (cetrafs_lock_writer_cache_warm()), the record's block is cached, and
+ * every block of the range is answered by the inline extents or the
+ * in-memory map (cetrafs_inode_ext_cache_lookup_hole()) -- written, for a
+ * write; anything known, for a read, a hole included. Anything else:
+ * false, and the caller answers -EAGAIN for a worker to do it as before.
+ * Called with inode_lock held (shared). Advisory: a miss between this and
+ * the mapping blocks once, it never changes an answer.
+ */
+static bool cetrafs_dio_nowait_mapped(struct inode *inode, loff_t pos, size_t count, bool write)
+{
+    struct super_block *sb = inode->i_sb;
+    unsigned int bits = inode->i_blkbits;
+    loff_t isize = i_size_read(inode);
+    cetrafs_inode_t *raw;
+    sector_t b, end;
+    bool ok = false;
+
+    if (READ_ONCE(cetrafs_nowait_map_unchecked))
+        return true;
+    if (!write && pos + (loff_t) count > isize)
+        count = pos < isize ? (size_t) (isize - pos) : 0;
+    b = (sector_t) (pos >> bits);
+    end = (sector_t) ((pos + (loff_t) count + (1 << bits) - 1) >> bits);
+    if (!cetrafs_lock_writer_cache_warm(inode) || !cetrafs_raw_inode_cached(sb, inode->i_ino))
+        return false;
+    raw = kmalloc(sizeof(*raw), GFP_NOWAIT);
+    if (!raw)
+        return false;
+    if (cetrafs_read_raw_inode_overlaid(sb, inode, raw) ||
+        cetrafs_le64(raw->generation) != cetrafs_inode_get_generation(inode) ||
+        cetrafs_le16(raw->eh.eh_magic) != CETRAFS_EXT_MAGIC || cetrafs_le16(raw->eh.eh_depth) > CETRAFS_EXT_MAX_DEPTH ||
+        cetrafs_le16(raw->eh.eh_entries) > ARRAY_SIZE(raw->et.leaf))
+        goto out;
+    while (b < end) {
+        u64 lba = 0, hole_end = 0;
+        u32 run = 0;
+        bool uninit = false, found = false;
+
+        if (!cetrafs_le16(raw->eh.eh_depth)) {
+            /* The inline extents: the record itself, already in hand. */
+            if (cetrafs_tree_lookup_hole(inode, raw, b, &lba, &run, &uninit, &found, true, &hole_end, false))
+                goto out;
+        } else {
+            found = cetrafs_inode_ext_cache_lookup_hole(inode, raw, b, &lba, &run, &uninit,
+                                                        write ? NULL : &hole_end);
+            if (!found)
+                goto out; /* not in memory */
+            found = hole_end <= b; /* a hole answered from memory has no run */
+        }
+        if (found) {
+            if (write && uninit)
+                goto out; /* not written: the shared path declines anyway */
+            b += max_t(u64, run, 1);
+        } else {
+            if (write || hole_end <= b)
+                goto out;
+            b = hole_end;
+        }
+    }
+    ok = true;
+out:
+    kfree(raw);
+    return ok;
+}
+
 /* TEST ONLY: the next N shared-path direct writes find a cached page that
  * will not invalidate (generic_file_direct_write() returns 0);
  * _zero_ok returns that 0 to the caller, as before -- the control of
@@ -814,6 +898,12 @@ static ssize_t cetrafs_dio_overwrite_write(struct kiocb *iocb, struct iov_iter *
         goto out;
     }
 
+    /* Non-blocking: the probe and the DIO map through the device on a
+     * miss; decline unless all of it is in memory. */
+    if (nowait && !cetrafs_dio_nowait_mapped(inode, iocb->ki_pos, iov_iter_count(from), true)) {
+        ret = 0;
+        goto out;
+    }
     probe = cetrafs_dio_overwrite_probe(inode, iocb->ki_pos, iov_iter_count(from), nowait);
     if (probe <= 0) {
         ret = probe; /* 0: not all written, the exclusive path; < 0: failed */
@@ -1008,7 +1098,14 @@ static ssize_t cetrafs_file_read_iter(struct kiocb *iocb, struct iov_iter *to)
             inode_lock(inode);
         }
     }
-    ret = generic_file_read_iter(iocb, to);
+    /* Non-blocking: the DIO maps through the device on a miss, on the
+     * submitting thread. Only a range mapped from memory goes inline. */
+    if ((iocb->ki_flags & IOCB_NOWAIT) && !cetrafs_dio_nowait_mapped(inode, iocb->ki_pos, iov_iter_count(to), false)) {
+        atomic64_inc(&cetrafs_nowait_punts);
+        ret = -EAGAIN;
+    } else {
+        ret = generic_file_read_iter(iocb, to);
+    }
     if (mode == 0)
         inode_unlock_shared(inode);
     else if (mode == 1)

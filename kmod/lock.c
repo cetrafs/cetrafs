@@ -6220,6 +6220,22 @@ bool cetrafs_lock_held_for_write_locally(struct inode *inode)
     return !cetrafs_tree_is_cold(CETRAFS_I(inode));
 }
 
+/*
+ * file.c's non-blocking I/O: may this file be mapped from memory alone?
+ * The default mode's answer of cetrafs_lock_held_for_write_locally() --
+ * this node holds the file's lock, not suspended, the tree not cold --
+ * and nothing else: under nofilelock, or with the lock suspended, the
+ * answer asks the device (cetrafs_inode_foreign_opener_cached()), which a
+ * non-blocking caller may not wait for.
+ */
+bool cetrafs_lock_writer_cache_warm(struct inode *inode)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+
+    return cetrafs_sb_file_lock_enabled(inode->i_sb) && !READ_ONCE(ci->lock_suspended) &&
+           atomic_read(&ci->lock_writer_count) > 0 && !cetrafs_tree_is_cold(ci);
+}
+
 static bool cetrafs_read_trust_off;
 cetrafs_test_param(read_trust_off, cetrafs_read_trust_off, bool, 0644);
 MODULE_PARM_DESC(read_trust_off, "TEST ONLY: readers re-read the record per block (the pre-fix behaviour)");

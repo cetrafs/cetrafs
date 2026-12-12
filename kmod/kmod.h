@@ -453,6 +453,9 @@ extern atomic64_t cetrafs_alloc_crumb_picks;
 /* file.c: non-blocking writes served inline / answered -EAGAIN. */
 extern atomic64_t cetrafs_dio_nowait_writes;
 extern atomic64_t cetrafs_nowait_punts;
+/* lock.c, inode.c: what a non-blocking caller may answer from memory. */
+bool cetrafs_lock_writer_cache_warm(struct inode *inode);
+bool cetrafs_raw_inode_cached(struct super_block *sb, u64 ino);
 void cetrafs_sb_set_alloc_cursor(struct super_block *sb, u32 bg_id);
 /* fs.c: the error policy -- docs/internal/ERRORS.md. A stopped mount
  * (any cause) does no I/O and refuses every VFS access; cetrafs_sb_is_fenced()

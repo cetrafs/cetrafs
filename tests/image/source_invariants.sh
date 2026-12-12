@@ -2531,7 +2531,8 @@ cetrafs_deferred_set_current none:a-device-read-compared-to-a-crc-every-tree-blo
 cetrafs_sb_bmap_bad_fresh none:a-damage-verdict-that-expires-in-seconds-and-only-refuses
 cetrafs_layout_current_unlocked key:layout_gen
 cetrafs_cas_cached_region none:a-caw-compare-image-the-device-judges-never-a-verdict
-cetrafs_dmpath_cached none:a-presence-test-that-only-spares-a-mounts-path-slot-from-the-probe'
+cetrafs_dmpath_cached none:a-presence-test-that-only-spares-a-mounts-path-slot-from-the-probe
+cetrafs_raw_inode_cached none:a-presence-test-that-only-lets-a-nowait-io-try-the-mapping-the-probe-still-validates'
 c51_names() { # <files...>: every function whose name says it trusts cached state
     grep -hoE '^(static )?(inline )?(void|bool|int|u32|u64) \*?cetrafs_[a-z0-9_]*(cache_lookup|_cached|_trusted|_current|_fresh|_key_matches)[a-z0-9_]*\(' "$@" |
         grep -oE 'cetrafs_[a-z0-9_]*' | sort -u

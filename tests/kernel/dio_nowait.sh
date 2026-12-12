@@ -22,6 +22,9 @@
 #   3. an O_DIRECT read of written blocks is served, the data right;
 #   4. while a slowed fallocate holds the file's lock, a NOWAIT overwrite
 #      is -EAGAIN at once, and a plain one waits;
+#   7. a fresh open of a fragmented file (read map not built): a NOWAIT
+#      read is -EAGAIN rather than reading every leaf on the submitting
+#      thread; after one plain write, NOWAIT reads and writes go inline;
 #   6. a setuid file written by a user without CAP_FSETID: NOWAIT is
 #      -EAGAIN with the bit kept; the plain write then strips it;
 #   5. fio, io_uring, depth 16, 4 KiB random overwrites with verify:
@@ -29,13 +32,14 @@
 #      (tracepoint io_uring_queue_async_work), verify clean; fsck clean.
 #
 # DISCRIMINATION: nowait_off=1 (no FMODE_NOWAIT, as before) -> 1 fails
-# with EOPNOTSUPP and 5 hands every write to a worker.
+# with EOPNOTSUPP and 5 hands every write to a worker;
+# nowait_map_unchecked=1 (map through the device) -> 7's cold read is served.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
 P=/sys/module/cetrafs/parameters
-for k in nowait_off fallocate_block_delay_us; do
+for k in nowait_off fallocate_block_delay_us nowait_map_unchecked; do
     [ -w "$P/$k" ] || { skip "$k is missing"; ct_exit; }
 done
 T=/sys/kernel/tracing
@@ -48,6 +52,7 @@ ct_param_set auto_defrag 0
 ct_param_set scrub 0
 ct_param_set nowait_off 0
 ct_param_set fallocate_block_delay_us 0
+ct_param_set nowait_map_unchecked 0
 DEV="$(ct_dev 600 dnw)"
 MNT="$(ct_mnt dnw)"
 ct_track mnt "$MNT"
@@ -139,6 +144,30 @@ elif op == "suid":                        # 6: run unprivileged (no CAP_FSETID)
     buf.seek(0); os.preadv(f, [buf], 4 * B); ok = buf.read(B) == stamp(4, 6)
     os.close(f)
     print("nowait=%d mode_after_nowait=%o plain=%d mode_after_plain=%o data=%d" % (r, m1, w, m2, ok))
+elif op == "fragprep":                    # 7: every other block written: 2,048 extents, a spilled tree
+    f = os.open(d + "/x", os.O_RDWR | os.O_CREAT | os.O_DIRECT, 0o644)
+    os.ftruncate(f, 2 * N * B)
+    for b in range(0, 2 * N, 2):
+        buf.seek(0); buf.write(stamp(b, 7)); os.pwritev(f, [buf], b * B)
+    os.fsync(f); os.close(f)
+    print("fragprep=ok")
+elif op == "cold":                        # 7: a fresh open, its read map not built yet
+    f = os.open(d + "/x", os.O_RDWR | os.O_DIRECT)
+    try:
+        r1 = os.preadv(f, [buf], 2 * B, os.RWF_NOWAIT)
+    except OSError as e:
+        r1 = -e.errno
+    buf.seek(0); buf.write(stamp(0, 7)); os.pwritev(f, [buf], 0)   # plain: builds the map, sets S_NOSEC
+    try:
+        r2 = os.preadv(f, [buf], 2 * B, os.RWF_NOWAIT)
+    except OSError as e:
+        r2 = -e.errno
+    ok2 = buf[:B] == stamp(2, 7)
+    buf.seek(0); buf.write(stamp(4, 8))
+    w2 = nw(f, buf, 4 * B)
+    buf.seek(0); os.preadv(f, [buf], 4 * B); ok4 = buf[:B] == stamp(4, 8)
+    os.close(f)
+    print("cold_read=%d warm_read=%d warm_write=%d data=%d" % (r1, r2, w2, ok2 and ok4))
 elif op == "contend":                     # 4: opened first, then told to go while a fallocate holds the lock
     f = os.open(d + "/f", os.O_RDWR | os.O_DIRECT)
     buf.seek(0); buf.write(stamp(3, 3))
@@ -189,6 +218,25 @@ if command -v setpriv >/dev/null 2>&1; then
 else
     skip "6: setpriv is not installed"
 fi
+
+# 7: a fresh open of a fragmented file: its read map is not built, and
+# mapping would read every leaf on the submitting thread. -EAGAIN until a
+# plain access has built it; then inline.
+python3 -I "$DRV" fragprep "$MNT" >/dev/null
+cold() { sync; echo 3 >/proc/sys/vm/drop_caches; python3 -I "$DRV" cold "$MNT"; }
+K="$(cold)"
+log "cold map: $K"
+[ "$(get cold_read "$K")" = "$EAGAIN" ] && [ "$(get warm_read "$K")" = 4096 ] && [ "$(get warm_write "$K")" = 4096 ] &&
+    [ "$(get data "$K")" = 1 ] &&
+    pass "7: a cold map is -EAGAIN, not read on the submitter; once built, reads and writes go inline" ||
+    fail "7: $K"
+echo 1 >$P/nowait_map_unchecked
+KC="$(cold)"
+echo 0 >$P/nowait_map_unchecked
+log "control (map not checked): $KC"
+[ "$(get cold_read "$KC")" = 4096 ] &&
+    pass "control: without the check the cold read is served inline, reading the tree -- 7 can fail" ||
+    fail "control: without the check the cold read was still refused -- 7 cannot fail ($KC)"
 
 # 4: a fallocate past EOF (KEEP_SIZE) holds inode_lock exclusively, slowed per block.
 echo 400 >$P/fallocate_block_delay_us
