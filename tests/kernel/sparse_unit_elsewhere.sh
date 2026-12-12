@@ -56,6 +56,10 @@ ct_param_set prezero_units 0 # the inline path's placement: a stock unit comes f
 # ours to place a unit in. Both hand-backs held for the whole suite.
 ct_param_set bg_release_off 1
 ct_param_set zg_release_hold 1
+# The fallback under test is reached only while the cursor sits on a
+# group with no unit-long run; the allocator now moves the cursor off
+# such a group first (alloc_skip_crumbs.sh). The old pick, to isolate it.
+ct_param_set alloc_crumbs_first 1
 UNIT=128
 
 DRV="$(ct_tmp spue-drv)"
