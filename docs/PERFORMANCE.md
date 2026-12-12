@@ -1312,6 +1312,37 @@ array's ~0.45 ms). Regression suite: `tests/kernel/sparse_unit_strided.sh`
 (every step a unit; a sequential writer still one unit; control: the
 old hint gives half the steps a lone block).
 
+## 39. A new allocation does not start in a group's crumbs
+
+`cetrafs_alloc_pick_bg()` stays on the Block Group it is filling (the
+cursor, then best-fit by free COUNT) until that count reads zero. A
+group with free blocks only in pieces shorter than `CETRAFS_ALLOC_CRUMB`
+(32) still has a count, so every allocation that had to start somewhere
+new -- an O_DIRECT write whose file run ran out, a zeroed-range
+preallocation -- landed in a crumb, and the run it then claimed after
+that block got nothing: an extent per crumb. A group whose run search
+falls through to single blocks is now marked with its free count
+(`cetrafs_sb_bg_mark_crumbs()`), and picked again only once 32 more
+blocks are free in it, or when no owned group, Zone Group claim or pool
+group has room. The crumbs are still taken before an ENOSPC; after a
+pick finds nothing else, the claims are skipped for a second
+(`cetrafs_sb_crumbs_recent()`) instead of being retried per allocation.
+
+**Measured** on the FC array: a 64 GiB VM image rebuilt by a 15 GB
+database load in the guest, with every allocation traced. Before, 1,477
+of 2,514 new allocations got 1-4 blocks for writes of 60-84 blocks, and
+1,855 zeroed-range extents of 1-4 blocks sat back to back in the file;
+the node owned 34 groups 72% full while the volume was 4% used. Same
+module, `alloc_crumbs_first` toggled, back to back: 3,685 extents (114
+of 4 KiB, 220 under 512 KiB) against 6,914 (1,283 and 2,177); OCFS2's
+image of the same load has 2,992. Load time, sparse random writes and
+the 16-writer mail test unchanged within their spread: the mail gap to
+OCFS2 is not the image's layout. `alloc_crumb_picks` in procfs counts the
+picks that found only crumbs. Regression suite:
+`tests/kernel/alloc_skip_crumbs.sh` (a 16 MiB write next to a group of
+crumbs: 5 extents, control 3,880; a fill to ENOSPC still takes the
+crumbs; fsck clean).
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

@@ -440,6 +440,16 @@ bool cetrafs_sb_zg_pf_take_drops(struct super_block *sb, u32 zg_id, u64 *runs, u
 bool cetrafs_sb_owns_any_zg(struct super_block *sb);
 bool cetrafs_sb_bg_is_ours(struct super_block *sb, u32 bg_id);
 u32 cetrafs_sb_alloc_cursor(struct super_block *sb);
+/* A free run shorter than this is a crumb: the allocator takes one only
+ * when no owned or claimable Block Group has a longer run
+ * (cetrafs_alloc_pick_bg()). */
+#define CETRAFS_ALLOC_CRUMB 32
+void cetrafs_sb_bg_mark_crumbs(struct super_block *sb, u32 bg_id, u64 free);
+bool cetrafs_sb_bg_crumbs_only(struct super_block *sb, u32 bg_id, u64 free);
+void cetrafs_sb_note_crumbs(struct super_block *sb);
+bool cetrafs_sb_crumbs_recent(struct super_block *sb);
+extern bool cetrafs_alloc_crumbs_first;
+extern atomic64_t cetrafs_alloc_crumb_picks;
 void cetrafs_sb_set_alloc_cursor(struct super_block *sb, u32 bg_id);
 /* fs.c: the error policy -- docs/internal/ERRORS.md. A stopped mount
  * (any cause) does no I/O and refuses every VFS access; cetrafs_sb_is_fenced()

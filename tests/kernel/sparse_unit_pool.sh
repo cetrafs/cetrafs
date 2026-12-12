@@ -40,7 +40,7 @@ require_module
 # (CT_ALIGN) the file sits differently and the holes leave one.
 ct_param_set alloc_align_blocks 1
 P=/sys/module/cetrafs/parameters
-for k in sparse_unit_claim_off prezero_one_group prezero_units sparse_unit_off pool_claim_nodedupe pool_claim_delay_ms; do
+for k in sparse_unit_claim_off prezero_one_group prezero_units sparse_unit_off pool_claim_nodedupe pool_claim_delay_ms alloc_crumbs_first; do
     [ -w "$P/$k" ] || { skip "$k is missing"; ct_exit; }
 done
 # A unit is zeroed with WRITE ZEROES, which a loop device serves as
@@ -58,6 +58,11 @@ MNT="$(ct_mnt spup)"
 ct_track mnt "$MNT"
 ct_param_set auto_defrag 0
 ct_param_set scrub 0
+# The unit's own pool claim, alone: the allocator passing over a group of
+# crumbs (alloc_skip_crumbs.sh) would claim the pool group for it first.
+# The claim here still serves a group whose runs are past a crumb and
+# short of a unit.
+ct_param_set alloc_crumbs_first 1
 ct_param_set alloc_run_blocks 0
 ct_param_set convert_unit_blocks 128
 ct_param_set sparse_unit_off 0

@@ -4143,6 +4143,14 @@ int cetrafs_alloc_claim_pool_bg(struct super_block *sb, int seen, u32 *out_bg_id
     return ret;
 }
 
+/* TEST ONLY: the allocator fills a group's crumbs before looking
+ * elsewhere, as before (the control of tests/kernel/alloc_skip_crumbs.sh). */
+bool cetrafs_alloc_crumbs_first;
+cetrafs_test_param(alloc_crumbs_first, cetrafs_alloc_crumbs_first, bool, 0644);
+MODULE_PARM_DESC(alloc_crumbs_first, "TEST ONLY: allocate from a group's leftover short free runs before claiming another");
+/* Read by procfs info: picks that found only crumbs left anywhere. */
+atomic64_t cetrafs_alloc_crumb_picks = ATOMIC64_INIT(0);
+
 int cetrafs_alloc_pick_bg(struct super_block *sb, u32 *out_bg_id)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
@@ -4150,6 +4158,9 @@ int cetrafs_alloc_pick_bg(struct super_block *sb, u32 *out_bg_id)
     bool tried_claim_more = false, tried_claim_bg = false, waited_release = false, waited_adopt = false;
     s64 adopt_pending = -1; /* a dead owner's group, waited for only after the pool claim */
     bool refreshed_layout = false, waited_drain = false, drained_prezero = false;
+    /* Crumbs (cetrafs_sb_bg_crumbs_only()) only once nothing else has
+     * room: owned groups, a claimed Zone Group, a claimed free group. */
+    bool crumbs_ok = READ_ONCE(cetrafs_alloc_crumbs_first) || cetrafs_sb_crumbs_recent(sb), crumbs_seen = false;
     int release_seq = cetrafs_sb_release_seq(sb); /* one plain read; see waited_release */
     int ret;
 
@@ -4221,7 +4232,7 @@ int cetrafs_alloc_pick_bg(struct super_block *sb, u32 *out_bg_id)
         u64 total, free;
 
         if (cetrafs_sb_bg_is_ours(sb, cursor) && !cetrafs_bg_data_block_stats(sb, cursor, &total, &free) &&
-            free > 0) {
+            free > 0 && (crumbs_ok || !cetrafs_sb_bg_crumbs_only(sb, cursor, free))) {
             atomic64_inc(&cetrafs_bg_pick_cursor);
             *out_bg_id = cursor;
             return 0;
@@ -4271,6 +4282,10 @@ retry_scan:
                 if (ret)
                     return ret;
 
+                if (free > 0 && !crumbs_ok && cetrafs_sb_bg_crumbs_only(sb, bg, free)) {
+                    crumbs_seen = true;
+                    continue;
+                }
                 if (free > 0 && (!have_best || free < best_free)) {
                     best_bg = bg;
                     best_free = free;
@@ -4377,6 +4392,16 @@ retry_scan:
         } else {
             cetrafs_sb_release_read_unlock(sb);
         }
+    }
+
+    /* Nothing with a run left anywhere we could reach: the crumbs, before
+     * any of the waits and give-backs below, which are for a node with
+     * no free block at all. */
+    if (crumbs_seen && !crumbs_ok) {
+        crumbs_ok = true;
+        cetrafs_sb_note_crumbs(sb);
+        atomic64_inc(&cetrafs_alloc_crumb_picks);
+        goto retry_scan;
     }
 
     /* The pool had nothing: now the dead owner's group (above). */

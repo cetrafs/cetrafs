@@ -2759,6 +2759,7 @@ static int __cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 log
 {
     struct cetrafs_bg_geom bg;
     long bit;
+    bool crumbs = false;
     int ret;
 
     if (unlikely(cetrafs_alloc_test_enospc(sb, bg_id)))
@@ -2791,7 +2792,7 @@ static int __cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 log
      * lands, so one good placement here saves a whole extent-per-hole
      * cascade later. */
     {
-        static const u64 run_targets[] = {1024, 256, 32, 1};
+        static const u64 run_targets[] = {1024, 256, CETRAFS_ALLOC_CRUMB, 1};
         u64 mask = logical == CETRAFS_ALLOC_ANY_LBLK ? 0 : cetrafs_sb_alloc_align(sb) - 1;
         u64 phase = (logical - (bg.start_block + bg.off_data_region)) & mask;
         unsigned int t;
@@ -2801,6 +2802,10 @@ static int __cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 log
             bit = cetrafs_bitmap_alloc_run_start(sb, bg.start_block + bg.off_data_bmap,
                                                  bg.off_data_region - bg.off_data_bmap, bg.data_block_count,
                                                  run_targets[t], mask, phase);
+        /* Nothing CETRAFS_ALLOC_CRUMB long is free here: what is left are
+         * crumbs, and every extent placed in one is a few blocks long.
+         * Said once, so the next pick looks elsewhere first. */
+        crumbs = bit < 0 || run_targets[t - 1] < CETRAFS_ALLOC_CRUMB;
         /* No free block on the phase anywhere in the group: an unaligned
          * one rather than ENOSPC with space free. */
         if (bit == -ENOSPC && mask) {
@@ -2819,6 +2824,12 @@ static int __cetrafs_alloc_data_block(struct super_block *sb, u32 bg_id, u64 log
     }
     cetrafs_sb_alloc_unlock(sb);
 
+    if (crumbs) {
+        u64 total, free;
+
+        if (!cetrafs_bg_data_block_stats(sb, bg_id, &total, &free))
+            cetrafs_sb_bg_mark_crumbs(sb, bg_id, free);
+    }
     if (bit < 0)
         return (int) bit;
 

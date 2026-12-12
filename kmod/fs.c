@@ -187,6 +187,17 @@ struct cetrafs_bg_chunk {
     DECLARE_BITMAP(drained_bgs, CETRAFS_BGC_SIZE);
 
     /*
+     * A Block Group the allocator found holding no free run of
+     * CETRAFS_ALLOC_CRUMB blocks: 1 + its free count at that moment, 0
+     * when it was never found so. cetrafs_alloc_pick_bg() passes it over
+     * while anything else has room (cetrafs_sb_bg_crumbs_only()) and
+     * judges it again once CETRAFS_ALLOC_CRUMB more blocks are free in
+     * it. Advisory and unlocked: a wrong answer only places a write,
+     * never refuses one -- the crumbs are still taken before an ENOSPC.
+     */
+    u32 crumb_free[CETRAFS_BGC_SIZE];
+
+    /*
      * Where each Block Group's DESCRIPTOR lives.
      *
      * It used to be bg_table_start + bg_id, full stop. The table is a
@@ -925,6 +936,8 @@ struct cetrafs_sb_info {
      * rejected by the first check.
      */
     u32 alloc_bg_cursor;
+    /* jiffies + 1 when a pick last found only crumbs (cetrafs_sb_crumbs_recent()). */
+    unsigned long crumbs_at;
     /* Data placement alignment in blocks, from the device at mount
      * (cetrafs_alloc_align_probe()); 0 before it is set reads as 1. */
     u32 alloc_align;
@@ -8593,6 +8606,54 @@ bool cetrafs_sb_bg_is_ours(struct super_block *sb, u32 bg_id)
 /* The allocation cursor (see its field comment). Advisory: plain
  * READ_ONCE/WRITE_ONCE, no lock -- every guarantee is re-checked
  * downstream by the caller. */
+/* See crumb_free in struct cetrafs_bg_chunk. */
+void cetrafs_sb_bg_mark_crumbs(struct super_block *sb, u32 bg_id, u64 free)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+    struct cetrafs_bg_chunk *c;
+    u32 i;
+
+    c = sbi ? cetrafs_bgc(sbi, bg_id, &i) : NULL;
+    if (c)
+        WRITE_ONCE(c->crumb_free[i], (u32) min_t(u64, free, U32_MAX - 1) + 1);
+}
+
+bool cetrafs_sb_bg_crumbs_only(struct super_block *sb, u32 bg_id, u64 free)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+    struct cetrafs_bg_chunk *c;
+    u32 i, at;
+
+    c = sbi ? cetrafs_bgc(sbi, bg_id, &i) : NULL;
+    if (!c)
+        return false;
+    at = READ_ONCE(c->crumb_free[i]);
+    return at && free < (u64) (at - 1) + CETRAFS_ALLOC_CRUMB;
+}
+
+/*
+ * A pick that found only crumbs tried both claims first, and the pool's
+ * answer does not change from one allocation to the next: for a second
+ * after, the picks take the crumbs at once instead of paying the claim
+ * attempts per allocation. Advisory: at worst crumbs for a second after
+ * space appeared.
+ */
+void cetrafs_sb_note_crumbs(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    if (sbi)
+        WRITE_ONCE(sbi->crumbs_at, jiffies + 1);
+}
+
+bool cetrafs_sb_crumbs_recent(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+    unsigned long at = sbi ? READ_ONCE(sbi->crumbs_at) : 0;
+
+    return at && time_before(jiffies, at - 1 + HZ);
+}
+
 u32 cetrafs_sb_alloc_cursor(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
