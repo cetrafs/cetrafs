@@ -2495,7 +2495,7 @@ static int cetrafs_zg_release_surplus_locked(struct super_block *sb, u32 my_node
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
     u32 zg_count, z, owned_count = 0, deferred = 0;
-    unsigned long pass_started = 0;
+    struct cetrafs_handback_pass pass = {};
     int room = -1; /* cetrafs_zg_keep_for_grace(): not read yet */
     int ret;
 
@@ -2530,7 +2530,7 @@ static int cetrafs_zg_release_surplus_locked(struct super_block *sb, u32 my_node
         /* In its hand-back grace (claimed or allocated in lately) on a
          * volume with room: its empty groups stay, its outstanding
          * discards are still seen to (cetrafs_sb_zg_in_handback_grace()). */
-        if (cetrafs_bg_release_empty(sb, z, cetrafs_zg_keep_for_grace(sb, z, &room), &freed, &held, &pass_started) ==
+        if (cetrafs_bg_release_empty(sb, z, cetrafs_zg_keep_for_grace(sb, z, &room), &freed, &held, &pass) ==
                 0 &&
             freed)
             cetrafs_event("ZG %u: handed back %u empty Block Group(s)\n", z, freed);

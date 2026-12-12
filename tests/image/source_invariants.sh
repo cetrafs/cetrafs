@@ -710,6 +710,7 @@ space_wait_secs:how long an overwrite or a last close waits for a full thin pool
 hb_interval_secs:heartbeat period for new mounts; clamped 1..3600 (cetrafs_param_hb_interval_secs)
 stale_secs:stale window for new mounts; refused above 240, clamped 3..240 and to >= 3 beats (cetrafs_param_stale_secs)
 handback_grace_secs:how long a Zone Group in use keeps its empty Block Groups for new mounts; clamped 30..1800 (cetrafs_handback_grace_default); space only, a kept group stays owned by this node either way
+handback_discard_mib:MiB one heartbeat may discard at hand-back, for new mounts; 0 lifts the cap; pacing only, a group past it stays owned by this node, empty, and goes on a later beat
 node_uuid:load-time only (0444): this node identity
 pf_full_backoff_ms:pending-free queue backoff (latency)
 alloc_align_blocks:data placement alignment, read at mount (performance); 0 is the device minimum I/O size, 1 is off, a power of two up to 256 is that -- a placement choice only, with an unaligned fallback (cetrafs_alloc_align_probe)
@@ -3804,7 +3805,7 @@ rm -rf "$TK_P"
 # tunable named here; a new one fails until it is judged and listed.
 TK_PROD="alloc_align_blocks alloc_run_blocks alloc_run_max_blocks auto_defrag auto_defrag_interval_secs auto_defrag_max_avg_kib
 auto_defrag_min_extents auto_defrag_min_mib auto_defrag_min_pct
-auto_defrag_quiet_secs bg_sweep_min_secs caw_probe caw_probe_now dio_fill_holes ext_cache handback_grace_secs hb_interval_secs lock_yield_wait_ms
+auto_defrag_quiet_secs bg_sweep_min_secs caw_probe caw_probe_now dio_fill_holes ext_cache handback_discard_mib handback_grace_secs hb_interval_secs lock_yield_wait_ms
 node_uuid own_claim_resweep_secs pf_drain_min_ms pf_full_backoff_ms prezero_idle_secs prezero_units scrub scrub_gap_secs scrub_interval_secs
 space_wait_secs stale_secs trim_quarantine_secs log_events"
 tk_unlocked() {

@@ -349,7 +349,11 @@ back as 1 GiB on an FC array (docs/internal/UNMAP-BENCHMARK.md);
 
 It is one command per Block Group (the block layer splits it at the
 device's limit) and runs inside the heartbeat, so a pass may spend at
-most a second starting discards. A group past the budget is kept, and
+most a second starting discards, and send at most `handback_discard_mib`
+(default 4 GiB, per mount in `controls`): a fast array would otherwise
+take everything a big delete freed as one burst while it serves the
+other nodes' writes. A pass's first group always goes, so each pass
+makes progress. A group past either budget is kept, and
 released (and discarded) on a later tick, and a Zone Group with such a
 group is not given back whole that tick, so nothing reaches the pool
 untrimmed while discard is on. One discard that hangs still holds the

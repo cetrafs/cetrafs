@@ -15,9 +15,11 @@
  *    else able to claim it until the descriptor reads FREE. Space in the
  *    pool is then always space already given back. On by default where
  *    the device supports discard; `nodiscard` / the `discard` control
- *    turn it off. Time-budgeted per pass, so a slow array defers the
- *    rest of the releases to the next tick instead of holding the
- *    heartbeat (which renews the lease) for as long as the array takes.
+ *    turn it off. Budgeted per pass, in time and in size: a slow array
+ *    defers the rest of the releases to the next tick instead of holding
+ *    the heartbeat (which renews the lease) for as long as the array
+ *    takes, and a fast one gets at most `handback_discard_mib` (controls)
+ *    a beat instead of one burst the size of everything a delete freed.
  *
  *  - FITRIM (fstrim). For the space freed inside Block Groups that stay
  *    in use: a guest's TRIM punching holes in a VM image. Each free run
@@ -73,6 +75,7 @@ atomic64_t cetrafs_discard_refused = ATOMIC64_INIT(0);
 atomic64_t cetrafs_discard_handback_bgs = ATOMIC64_INIT(0);
 atomic64_t cetrafs_discard_handback_deferred = ATOMIC64_INIT(0); /* over budget */
 atomic64_t cetrafs_discard_handback_unknown = ATOMIC64_INIT(0);  /* outcome unknown: kept */
+atomic64_t cetrafs_discard_handback_capped = ATOMIC64_INIT(0);   /* of those, by the size cap */
 
 /* TEST ONLY: hold a claimed run this long before its discard, so a
  * writer allocates while the UNMAP is still to come
@@ -641,6 +644,26 @@ static bool cetrafs_handback_budget_late;
 cetrafs_test_param(handback_budget_late, cetrafs_handback_budget_late, bool, 0644);
 MODULE_PARM_DESC(handback_budget_late, "TEST ONLY: test the hand-back budget only after a group's release work");
 
+/* Is the pass over either budget? Its first group never is: each pass
+ * makes progress, however large one group is. */
+static bool cetrafs_handback_over(struct super_block *sb, struct cetrafs_handback_pass *pass)
+{
+    unsigned int budget = READ_ONCE(cetrafs_handback_budget_ms);
+    u64 cap = (u64) cetrafs_sb_handback_discard_mib(sb) * (1024 * 1024 / CETRAFS_BLOCK_SIZE);
+
+    if (!pass->started)
+        return false;
+    if (!budget)
+        budget = CETRAFS_HANDBACK_TRIM_BUDGET_MS;
+    if (time_after(jiffies, pass->started + msecs_to_jiffies(budget)))
+        return true;
+    if (cap && pass->blocks >= cap) {
+        atomic64_inc(&cetrafs_discard_handback_capped);
+        return true;
+    }
+    return false;
+}
+
 /*
  * Is this pass's hand-back budget spent, for a group whose release would
  * send a discard? Asked BEFORE the group's release work: drained,
@@ -650,18 +673,15 @@ MODULE_PARM_DESC(handback_budget_late, "TEST ONLY: test the hand-back budget onl
  * tick (audit 2026-11-22 N-37). cetrafs_discard_handback() still tests
  * it too: the work in between takes time.
  */
-bool cetrafs_discard_handback_spent(struct super_block *sb, unsigned long *pass_started, bool pending, bool force)
+bool cetrafs_discard_handback_spent(struct super_block *sb, struct cetrafs_handback_pass *pass, bool pending,
+                                    bool force)
 {
-    unsigned int budget = READ_ONCE(cetrafs_handback_budget_ms);
-
-    if (READ_ONCE(cetrafs_handback_budget_late) || !*pass_started)
+    if (READ_ONCE(cetrafs_handback_budget_late) || !pass->started)
         return false;
     if (pending ? !cetrafs_discard_supported(sb) || cetrafs_sb_is_fenced(sb)
                 : !cetrafs_discard_handback_would_send(sb, force))
         return false;
-    if (!budget)
-        budget = CETRAFS_HANDBACK_TRIM_BUDGET_MS;
-    if (!time_after(jiffies, *pass_started + msecs_to_jiffies(budget)))
+    if (!cetrafs_handback_over(sb, pass))
         return false;
     atomic64_inc(&cetrafs_discard_handback_deferred);
     return true;
@@ -671,8 +691,9 @@ bool cetrafs_discard_handback_spent(struct super_block *sb, unsigned long *pass_
  * The hand-back half, from cetrafs_bg_release_one() with BG 'bg_id'
  * drained and its bitmap proven empty on the device. 0: release it (the
  * region was discarded, or discard is off, unsupported or refused, or
- * its data region could not be resolved). -EBUSY: this pass's budget is
- * spent -- keep the group and release it on a later tick, so the space
+ * its data region could not be resolved). -EBUSY: this pass's budget --
+ * time, or the blocks it may discard -- is spent: keep the group and
+ * release it on a later tick, so the space
  * it holds is not handed back untrimmed while discard is on. The first
  * group of a pass to get this far starts the clock and is attempted, so
  * each pass makes progress.
@@ -688,10 +709,9 @@ bool cetrafs_discard_handback_spent(struct super_block *sb, unsigned long *pass_
  * discards, a fenced mount, or a data region that cannot be resolved
  * keeps it pending.
  */
-int cetrafs_discard_handback(struct super_block *sb, u32 bg_id, unsigned long *pass_started, bool pending,
+int cetrafs_discard_handback(struct super_block *sb, u32 bg_id, struct cetrafs_handback_pass *pass, bool pending,
                              bool force, bool *discarded)
 {
-    unsigned int budget = READ_ONCE(cetrafs_handback_budget_ms);
     u64 data_start, data_count;
     u32 owner;
     int ret;
@@ -704,16 +724,16 @@ int cetrafs_discard_handback(struct super_block *sb, u32 bg_id, unsigned long *p
                cetrafs_sb_is_fenced(sb)) {
         return 0;
     }
-    if (!budget)
-        budget = CETRAFS_HANDBACK_TRIM_BUDGET_MS;
-    if (!*pass_started) {
-        *pass_started = jiffies ? jiffies : 1;
-    } else if (time_after(jiffies, *pass_started + msecs_to_jiffies(budget))) {
+    if (!pass->started) {
+        pass->started = jiffies ? jiffies : 1;
+    } else if (cetrafs_handback_over(sb, pass)) {
         atomic64_inc(&cetrafs_discard_handback_deferred);
         return -EBUSY;
     }
     if (cetrafs_bg_data_region(sb, bg_id, &data_start, &data_count, &owner))
         return pending ? -EAGAIN : 0;
+    /* Sent is sent, whatever the array answers: it counts against the cap. */
+    pass->blocks += data_count;
     ret = cetrafs_discard_issue(sb, bg_id, data_start, data_count);
     if (!ret) {
         atomic64_inc(&cetrafs_discard_handback_bgs);

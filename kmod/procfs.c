@@ -470,6 +470,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "discard_handback_bgs: %llu\n", atomic64_read(&cetrafs_discard_handback_bgs));
     seq_printf(m, "discard_handback_deferred: %llu\n", atomic64_read(&cetrafs_discard_handback_deferred));
     seq_printf(m, "discard_handback_unknown: %llu\n", atomic64_read(&cetrafs_discard_handback_unknown));
+    seq_printf(m, "discard_handback_capped: %llu\n", atomic64_read(&cetrafs_discard_handback_capped));
     seq_printf(m, "discard_pending_bgs: %u\n", cetrafs_sb_discard_pending_count(sb));
     seq_printf(m, "trim_leaked_blocks: %llu\n", atomic64_read(&cetrafs_trim_leaked_blocks));
     seq_printf(m, "trim_quarantined: %llu\n", (unsigned long long) cetrafs_trim_quarantined_count(sb));
@@ -918,6 +919,9 @@ static int cetrafs_proc_controls_show(struct seq_file *m, void *v)
      * empty Block Groups before the heartbeat hands them back (and
      * UNMAPs them): handback_grace=<secs>, 30 .. 1800. */
     seq_printf(m, "handback_grace_secs: %u\n", cetrafs_sb_handback_grace_secs(sb));
+    /* MiB one beat's hand-back may UNMAP, the rest on later beats:
+     * handback_discard_mib=<MiB>, 0 = no cap. */
+    seq_printf(m, "handback_discard_mib: %u\n", cetrafs_sb_handback_discard_mib(sb));
     seq_printf(m, "shutdown: %s\n", cetrafs_sb_is_fenced(sb) ? "yes" : "no");
     /* The automatic UNMAP at Block Group hand-back (discard.c), and
      * whether the device takes discards at all -- "on" over a device
@@ -1138,6 +1142,19 @@ timing_out:
             return -EINVAL;
         cetrafs_sb_set_handback_grace_secs(sb, v);
         pr_info("%s: controls: handback_grace -> %u s\n", sb->s_id, v);
+        return len;
+    }
+
+    /* handback_discard_mib=<MiB>: how much one heartbeat's hand-back may
+     * UNMAP (discard.c); the groups past it go on the next beats. 0 lifts
+     * the cap. Pacing only: a kept group is this node's either way. */
+    if (!strcmp(key, "handback_discard_mib")) {
+        unsigned int v;
+
+        if (kstrtouint(val, 10, &v) || v > (1U << 30))
+            return -EINVAL;
+        cetrafs_sb_set_handback_discard_mib(sb, v);
+        pr_info("%s: controls: handback_discard_mib -> %u MiB\n", sb->s_id, v);
         return len;
     }
 

@@ -897,6 +897,8 @@ struct cetrafs_sb_info {
      * heartbeat hands it back (cetrafs_sb_zg_in_handback_grace()). */
     unsigned long zg_last_use[CETRAFS_MAX_ZONE_GROUPS];
     unsigned int handback_grace_secs;
+    /* MiB one heartbeat's hand-back may discard, 0: no cap (discard.c). */
+    unsigned int handback_discard_mib;
     /* Zone Groups a free found full under a dead owner: the heartbeat
      * adopts them (cetrafs_zg_adopt_wanted()), never the freeing thread,
      * which may hold inode_lock/invalidate_lock or run from reclaim. */
@@ -3675,6 +3677,7 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
         INIT_LIST_HEAD(&sbi->trim_quarantine);
         mutex_init(&sbi->pool_owed.lock);
         sbi->handback_grace_secs = cetrafs_handback_grace_default();
+        sbi->handback_discard_mib = READ_ONCE(cetrafs_handback_discard_mib_param);
         INIT_LIST_HEAD(&sbi->pool_owed.list);
 
         spin_lock_init(&sbi->peer_lock);
@@ -8768,6 +8771,19 @@ MODULE_PARM_DESC(handback_grace_secs,
                  "seconds a Zone Group this node claimed or allocated in keeps its empty Block Groups (default 150; "
                  "per mount: controls handback_grace=)");
 
+/*
+ * How much one heartbeat's hand-back may discard. A delete of a big image
+ * empties many Block Groups at once; sent whole, the array takes one UNMAP
+ * burst the size of all of it while it serves every node's writes. The
+ * groups past the cap wait for the next beats (discard.c). Per mount,
+ * through procfs controls (handback_discard_mib=<MiB>); the module
+ * parameter is the value a new mount starts with. 0: no cap.
+ */
+unsigned int cetrafs_handback_discard_mib_param = 4096;
+module_param_named(handback_discard_mib, cetrafs_handback_discard_mib_param, uint, 0644);
+MODULE_PARM_DESC(handback_discard_mib, "MiB of emptied Block Groups one heartbeat may discard (default 4096, 0: no "
+                                       "cap; per mount: controls handback_discard_mib=)");
+
 unsigned int cetrafs_handback_grace_default(void)
 {
     return clamp_t(unsigned int, READ_ONCE(cetrafs_handback_grace_secs_param), CETRAFS_HANDBACK_GRACE_MIN_SECS,
@@ -8818,6 +8834,21 @@ void cetrafs_sb_set_handback_grace_secs(struct super_block *sb, unsigned int sec
 
     if (sbi)
         WRITE_ONCE(sbi->handback_grace_secs, secs);
+}
+
+unsigned int cetrafs_sb_handback_discard_mib(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    return sbi ? READ_ONCE(sbi->handback_discard_mib) : 0;
+}
+
+void cetrafs_sb_set_handback_discard_mib(struct super_block *sb, unsigned int mib)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    if (sbi)
+        WRITE_ONCE(sbi->handback_discard_mib, mib);
 }
 
 /*

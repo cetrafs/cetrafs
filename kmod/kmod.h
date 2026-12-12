@@ -429,6 +429,9 @@ void cetrafs_sb_zg_touch(struct super_block *sb, u32 zg_id);
 bool cetrafs_sb_zg_in_handback_grace(struct super_block *sb, u32 zg_id);
 unsigned int cetrafs_sb_handback_grace_secs(struct super_block *sb);
 void cetrafs_sb_set_handback_grace_secs(struct super_block *sb, unsigned int secs);
+extern unsigned int cetrafs_handback_discard_mib_param;
+unsigned int cetrafs_sb_handback_discard_mib(struct super_block *sb);
+void cetrafs_sb_set_handback_discard_mib(struct super_block *sb, unsigned int mib);
 extern bool cetrafs_zg_unreadable_fatal;
 bool cetrafs_sb_zg_pf_backoff_active(struct super_block *sb, u32 zg_id);
 bool cetrafs_sb_zg_pf_residue(struct super_block *sb, u32 zg_id);
@@ -719,8 +722,15 @@ struct cetrafs_space_probe_state {
 };
 struct cetrafs_space_probe_state *cetrafs_sb_space_probe(struct super_block *sb); /* fs.c */
 bool cetrafs_discard_handback_would_send(struct super_block *sb, bool force);
-bool cetrafs_discard_handback_spent(struct super_block *sb, unsigned long *pass_started, bool pending, bool force);
-int cetrafs_discard_handback(struct super_block *sb, u32 bg_id, unsigned long *pass_started, bool pending,
+/* One heartbeat pass of hand-back discards: when its first discard
+ * started, and how many blocks it has sent. Zeroed per pass. */
+struct cetrafs_handback_pass {
+    unsigned long started;
+    u64 blocks;
+};
+bool cetrafs_discard_handback_spent(struct super_block *sb, struct cetrafs_handback_pass *pass, bool pending,
+                                    bool force);
+int cetrafs_discard_handback(struct super_block *sb, u32 bg_id, struct cetrafs_handback_pass *pass, bool pending,
                              bool force, bool *discarded);
 long cetrafs_fitrim_ioctl(struct file *file, struct fstrim_range __user *arg);
 extern atomic64_t cetrafs_discard_cmds;
@@ -730,6 +740,7 @@ extern atomic64_t cetrafs_discard_refused;
 extern atomic64_t cetrafs_discard_handback_bgs;
 extern atomic64_t cetrafs_discard_handback_deferred;
 extern atomic64_t cetrafs_discard_handback_unknown;
+extern atomic64_t cetrafs_discard_handback_capped;
 /* Inline discard (`-o discard`): frees noted, a worker discards them. */
 struct cetrafs_inline_discard;
 struct cetrafs_inline_discard *cetrafs_inline_discard_create(struct super_block *sb, bool on);
@@ -1704,10 +1715,10 @@ int cetrafs_bg_trim_pool_one(struct super_block *sb, u32 b, u64 *out_blocks);
 void cetrafs_bg_refresh_owner_map(struct super_block *sb);
 /* Hand back every empty Block Group of zg_id. The hoarding fix.
  * docs/internal/BG-OWNERSHIP-DESIGN.md */
-/* pass_started: 0 before a heartbeat pass's first call, then left to the
+/* pass: zeroed before a heartbeat pass's first call, then left to the
  * callee -- the hand-back discard budget runs per pass (discard.c). */
 int cetrafs_bg_release_empty(struct super_block *sb, u32 zg_id, bool keep_empty, u32 *out_released,
-                             u32 *out_deferred, unsigned long *pass_started);
+                             u32 *out_deferred, struct cetrafs_handback_pass *pass);
 bool cetrafs_sb_drain_bg(struct super_block *sb, u32 bg_id);
 void cetrafs_sb_undrain_bg(struct super_block *sb, u32 bg_id);
 bool cetrafs_sb_bg_drained(struct super_block *sb, u32 bg_id);

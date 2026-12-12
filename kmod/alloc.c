@@ -5749,7 +5749,7 @@ static int cetrafs_bg_set_discard_pending_flag(struct super_block *sb, u32 zg_id
  * it went back to the pool, 0 when it was kept, -EBUSY when it was kept
  * for a later pass (discard budget, or a discard of unknown outcome).
  */
-static int cetrafs_bg_release_one(struct super_block *sb, u32 zg_id, u32 b, unsigned long *pass_started, bool force,
+static int cetrafs_bg_release_one(struct super_block *sb, u32 zg_id, u32 b, struct cetrafs_handback_pass *pass, bool force,
                                   bool *out_discarded)
 {
     struct cetrafs_bg_release_ctx ctx = {.zg_id = zg_id};
@@ -5770,7 +5770,7 @@ static int cetrafs_bg_release_one(struct super_block *sb, u32 zg_id, u32 b, unsi
      * not ours (drained), so it is looked for first.
      */
     if (cetrafs_sb_bg_discard_pending(sb, b)) {
-        if (cetrafs_discard_handback_spent(sb, pass_started, true, force))
+        if (cetrafs_discard_handback_spent(sb, pass, true, force))
             return -EBUSY; /* kept for a later pass, nothing done (N-37) */
         if (cetrafs_bg_data_block_stats(sb, b, &total, &free) != 0 || total == 0 || free != total ||
             cetrafs_bg_release_bitmap_ready(sb, b)) {
@@ -5787,7 +5787,7 @@ static int cetrafs_bg_release_one(struct super_block *sb, u32 zg_id, u32 b, unsi
             pr_warn("BG %u: its outstanding discard is waived by the operator -- releasing it untrimmed\n", b);
             goto release;
         }
-        ret = cetrafs_discard_handback(sb, b, pass_started, true, force, &ctx.discarded);
+        ret = cetrafs_discard_handback(sb, b, pass, true, force, &ctx.discarded);
         if (ret) {
             return -EBUSY; /* kept for a later pass */
         }
@@ -5832,7 +5832,7 @@ static int cetrafs_bg_release_one(struct super_block *sb, u32 zg_id, u32 b, unsi
 
     /* Over this pass's budget for a group that would be discarded: kept
      * for a later pass before anything is done to it (N-37). */
-    if (cetrafs_discard_handback_spent(sb, pass_started, false, force))
+    if (cetrafs_discard_handback_spent(sb, pass, false, force))
         return -EBUSY;
 
     /* Take it out of the allocator's reach first, then look. The
@@ -5908,7 +5908,7 @@ static int cetrafs_bg_release_one(struct super_block *sb, u32 zg_id, u32 b, unsi
         }
         flagged = true;
     }
-    ret = cetrafs_discard_handback(sb, b, pass_started, false, force, &ctx.discarded);
+    ret = cetrafs_discard_handback(sb, b, pass, false, force, &ctx.discarded);
     if (ret == -EAGAIN) {
         /* The UNMAP may still execute: the group stays drained --
          * not ours to allocate in, not the pool's -- until a discard
@@ -6032,7 +6032,7 @@ atomic64_t cetrafs_release_visits = ATOMIC64_INIT(0);
  * goes back.
  */
 int cetrafs_bg_release_empty(struct super_block *sb, u32 zg_id, bool keep_empty, u32 *out_released,
-                             u32 *out_deferred, unsigned long *pass_started)
+                             u32 *out_deferred, struct cetrafs_handback_pass *pass)
 {
     const cetrafs_superblock_t *raw_sb = cetrafs_sb_raw(sb);
     u32 b, nbg, released = 0, deferred = 0;
@@ -6095,7 +6095,7 @@ int cetrafs_bg_release_empty(struct super_block *sb, u32 zg_id, bool keep_empty,
                 continue;
             }
         }
-        ret = cetrafs_bg_release_one(sb, zg_id, b, pass_started, false, NULL);
+        ret = cetrafs_bg_release_one(sb, zg_id, b, pass, false, NULL);
         if (ret > 0)
             released++;
         else if (ret == -EBUSY)
@@ -6109,7 +6109,7 @@ int cetrafs_bg_release_empty(struct super_block *sb, u32 zg_id, bool keep_empty,
 
         if (cetrafs_sb_bg_owner(sb, b) != zg_id)
             continue;
-        ret = cetrafs_bg_release_one(sb, zg_id, b, pass_started, false, NULL);
+        ret = cetrafs_bg_release_one(sb, zg_id, b, pass, false, NULL);
         if (ret > 0)
             released++;
         else if (ret == -EBUSY)
@@ -6672,7 +6672,7 @@ MODULE_PARM_DESC(fitrim_pool_stall_ms, "TEST ONLY: pause one FITRIM pool-pass gr
 int cetrafs_bg_trim_pool_one(struct super_block *sb, u32 b, u64 *out_blocks)
 {
     struct cetrafs_bg_geom geom;
-    unsigned long started = 0; /* one group, one discard: never over budget */
+    struct cetrafs_handback_pass started = {}; /* one group, one discard: never over budget */
     bool discarded = false;
     unsigned int pause;
     u32 zg_id;
