@@ -450,6 +450,9 @@ void cetrafs_sb_note_crumbs(struct super_block *sb);
 bool cetrafs_sb_crumbs_recent(struct super_block *sb);
 extern bool cetrafs_alloc_crumbs_first;
 extern atomic64_t cetrafs_alloc_crumb_picks;
+/* file.c: non-blocking writes served inline / answered -EAGAIN. */
+extern atomic64_t cetrafs_dio_nowait_writes;
+extern atomic64_t cetrafs_nowait_punts;
 void cetrafs_sb_set_alloc_cursor(struct super_block *sb, u32 bg_id);
 /* fs.c: the error policy -- docs/internal/ERRORS.md. A stopped mount
  * (any cause) does no I/O and refuses every VFS access; cetrafs_sb_is_fenced()

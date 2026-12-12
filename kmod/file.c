@@ -577,8 +577,6 @@ static ssize_t cetrafs_write_capacity(struct kiocb *iocb, struct iov_iter *from)
 
     if (pos + (loff_t) count <= cetrafs_sb_max_file_size(sb))
         return count;
-    if (iocb->ki_flags & IOCB_NOWAIT)
-        return -EAGAIN; /* the catch-up reads the device */
     r = cetrafs_sb_capacity_for(sb, pos + count, &cap);
     if (r)
         return r;
@@ -661,7 +659,7 @@ static bool cetrafs_dio_may_strip_privs(struct file *file)
  * reports, and never steps by less than one block: a run of zero would be
  * a loop that never ends (CLAUDE.md rule 14).
  */
-static int cetrafs_dio_overwrite_probe(struct inode *inode, loff_t pos, size_t count)
+static int cetrafs_dio_overwrite_probe(struct inode *inode, loff_t pos, size_t count, bool nowait)
 {
     unsigned int bits = inode->i_blkbits;
     sector_t b = (sector_t) (pos >> bits);
@@ -673,8 +671,12 @@ static int cetrafs_dio_overwrite_probe(struct inode *inode, loff_t pos, size_t c
         int ret;
 
         bh.b_size = (size_t) ((end - b) << bits);
-        if (down_read_killable(&inode->i_mapping->invalidate_lock))
+        if (nowait) {
+            if (!down_read_trylock(&inode->i_mapping->invalidate_lock))
+                return -EAGAIN;
+        } else if (down_read_killable(&inode->i_mapping->invalidate_lock)) {
             return -EINTR;
+        }
         ret = __cetrafs_get_block(inode, b, &bh, 0, false, CETRAFS_GB_OVERWRITE);
         up_read(&inode->i_mapping->invalidate_lock);
         if (ret)
@@ -689,6 +691,16 @@ static int cetrafs_dio_overwrite_probe(struct inode *inode, loff_t pos, size_t c
     }
     return 1;
 }
+
+/* TEST ONLY: regular files do not advertise FMODE_NOWAIT, as before -- the
+ * control of tests/kernel/dio_nowait.sh. Read at open. */
+static bool cetrafs_nowait_off;
+cetrafs_test_param(nowait_off, cetrafs_nowait_off, bool, 0644);
+MODULE_PARM_DESC(nowait_off, "TEST ONLY: files opened from now on do not advertise non-blocking I/O");
+/* Read by procfs info: non-blocking writes served inline, and those
+ * answered -EAGAIN for a worker to redo. */
+atomic64_t cetrafs_dio_nowait_writes = ATOMIC64_INIT(0);
+atomic64_t cetrafs_nowait_punts = ATOMIC64_INIT(0);
 
 /* TEST ONLY: the next N shared-path direct writes find a cached page that
  * will not invalidate (generic_file_direct_write() returns 0);
@@ -732,7 +744,7 @@ MODULE_PARM_DESC(dio_overwrite_zero_ok, "TEST ONLY: a shared-path direct write t
  * Only what the lock covers qualifies, and everything else takes the
  * exclusive path unchanged: a direct write that is not block aligned (its
  * partial blocks are zeroed through the convert machinery, which needs the
- * exclusive section), NOWAIT, O_APPEND, a write reaching past i_size (a
+ * exclusive section), O_APPEND, a write reaching past i_size (a
  * hole or preallocated block, or a size change), a write that would strip a
  * privilege (cetrafs_dio_may_strip_privs(): stripping is a setattr, which
  * needs the exclusive lock), or a range with any block that is not
@@ -743,6 +755,17 @@ MODULE_PARM_DESC(dio_overwrite_zero_ok, "TEST ONLY: a shared-path direct write t
  * a short direct write, and a write_begin under the shared lock would
  * allocate. A short direct write is returned as the short count it is.
  *
+ * NOWAIT (io_uring's inline issue, RWF_NOWAIT) is served here and nowhere
+ * else: the same section with every lock taken by trylock, -EAGAIN for a
+ * privilege check that would read the record (no S_NOSEC yet), for O_DSYNC
+ * (its fsync blocks), and for a cached page in the way
+ * (kiocb_invalidate_pages()). What this path declines gets -EAGAIN from
+ * the caller, so io_uring's worker redoes it without the flag. Best effort,
+ * as OCFS2's: the probe's and the DIO's mapping are answered from the
+ * cached record and tree in the steady state, and read the device only on
+ * a miss -- that blocks the submitter once, it never changes an answer.
+ * tests/kernel/dio_nowait.sh.
+ *
  * Regression suite: tests/kernel/dio_overwrite_shared.sh (classification,
  * concurrency, the exclusive control, and the race against punch, truncate
  * and defrag with the window knob and its nolock negative control).
@@ -752,17 +775,25 @@ static ssize_t cetrafs_dio_overwrite_write(struct kiocb *iocb, struct iov_iter *
     struct file *file = iocb->ki_filp;
     struct inode *inode = file_inode(file);
     bool locked = !READ_ONCE(cetrafs_dio_overwrite_nolock);
+    bool nowait = iocb->ki_flags & IOCB_NOWAIT;
     unsigned int gap;
     ssize_t ret;
     int probe;
 
     *took = false;
+    /* A synchronous (O_DSYNC) write ends in an fsync, which blocks. */
     if (!READ_ONCE(cetrafs_dio_shared_overwrite) || !(iocb->ki_flags & IOCB_DIRECT) ||
-        (iocb->ki_flags & (IOCB_NOWAIT | IOCB_APPEND)))
+        (iocb->ki_flags & IOCB_APPEND) || (nowait && (iocb->ki_flags & IOCB_DSYNC)))
         return 0;
 
-    if (locked)
-        inode_lock_shared(inode);
+    if (locked) {
+        if (!nowait) {
+            inode_lock_shared(inode);
+        } else if (!inode_trylock_shared(inode)) {
+            *took = true;
+            return -EAGAIN;
+        }
+    }
     ret = cetrafs_lock_write_gate(inode);
     if (ret) {
         *took = true;
@@ -773,13 +804,17 @@ static ssize_t cetrafs_dio_overwrite_write(struct kiocb *iocb, struct iov_iter *
         *took = ret < 0;
         goto out;
     }
+    /* Without S_NOSEC the privilege check reads the record and maybe the
+     * xattr block: not without blocking. The first write that finds
+     * nothing to strip sets it, so this is a file's first write only. */
     if (cetrafs_dio_unaligned(inode, iocb, from) || iocb->ki_pos + (loff_t) ret > i_size_read(inode) ||
+        (nowait && (READ_ONCE(cetrafs_dio_privs_nosec_off) || !IS_NOSEC(inode))) ||
         cetrafs_dio_may_strip_privs(file)) {
         ret = 0;
         goto out;
     }
 
-    probe = cetrafs_dio_overwrite_probe(inode, iocb->ki_pos, iov_iter_count(from));
+    probe = cetrafs_dio_overwrite_probe(inode, iocb->ki_pos, iov_iter_count(from), nowait);
     if (probe <= 0) {
         ret = probe; /* 0: not all written, the exclusive path; < 0: failed */
         *took = probe < 0;
@@ -799,8 +834,11 @@ static ssize_t cetrafs_dio_overwrite_write(struct kiocb *iocb, struct iov_iter *
         } else {
             ret = generic_file_direct_write(iocb, from);
         }
-        if (ret > 0 || ret == -EIOCBQUEUED)
+        if (ret > 0 || ret == -EIOCBQUEUED) {
             atomic64_inc(&cetrafs_dio_overwrites);
+            if (nowait)
+                atomic64_inc(&cetrafs_dio_nowait_writes);
+        }
         /* 0 is generic_file_direct_write()'s "a cached page would not
          * invalidate: fall back to a buffered write" (mm/filemap.c), with
          * nothing written and the iterator untouched. The fallback needs
@@ -858,12 +896,17 @@ static ssize_t __cetrafs_file_write_iter(struct kiocb *iocb, struct iov_iter *fr
     if (took)
         return ret;
 
+    /* Non-blocking, and not an overwrite of written blocks the shared
+     * path could take: it may allocate, convert, zero, extend the file or
+     * drain direct I/O, and everything below can block. -EAGAIN before
+     * anything is mapped or taken: io_uring hands the write to a worker,
+     * which calls again without IOCB_NOWAIT -- exactly the path it took
+     * when cetrafs advertised no FMODE_NOWAIT at all. */
     if (iocb->ki_flags & IOCB_NOWAIT) {
-        if (!inode_trylock(inode))
-            return -EAGAIN;
-    } else {
-        inode_lock(inode);
+        atomic64_inc(&cetrafs_nowait_punts);
+        return -EAGAIN;
     }
+    inode_lock(inode);
     ret = cetrafs_lock_write_gate(inode);
     if (!ret) {
         ret = generic_write_checks(iocb, from);
@@ -875,29 +918,17 @@ static ssize_t __cetrafs_file_write_iter(struct kiocb *iocb, struct iov_iter *fr
          * faulting in between is concurrent with this write and may be
          * ordered after it; one made before is gone. */
         if (ret > 0 && iocb->ki_pos > i_size_read(inode)) {
-            if (iocb->ki_flags & IOCB_NOWAIT) {
-                if (!down_write_trylock(&inode->i_mapping->invalidate_lock))
-                    ret = -EAGAIN;
-            } else {
-                filemap_invalidate_lock(inode->i_mapping);
-            }
-            if (ret > 0) {
-                cetrafs_zero_post_eof(inode, i_size_read(inode), iocb->ki_pos);
-                filemap_invalidate_unlock(inode->i_mapping);
-            }
+            filemap_invalidate_lock(inode->i_mapping);
+            cetrafs_zero_post_eof(inode, i_size_read(inode), iocb->ki_pos);
+            filemap_invalidate_unlock(inode->i_mapping);
         }
         if (ret > 0 && cetrafs_dio_unaligned(inode, iocb, from)) {
-            /* Both drains below may sleep on I/O. */
-            if (iocb->ki_flags & IOCB_NOWAIT) {
-                ret = -EAGAIN;
-            } else {
-                inode_dio_wait(inode);
-                ret = __generic_file_write_iter(iocb, from);
-                /* An async submission returned with its bio in flight
-                 * (-EIOCBQUEUED); it completes, converting, before the
-                 * next writer can map the block. */
-                inode_dio_wait(inode);
-            }
+            inode_dio_wait(inode);
+            ret = __generic_file_write_iter(iocb, from);
+            /* An async submission returned with its bio in flight
+             * (-EIOCBQUEUED); it completes, converting, before the
+             * next writer can map the block. */
+            inode_dio_wait(inode);
         } else if (ret > 0) {
             ret = __generic_file_write_iter(iocb, from);
         }
@@ -11487,6 +11518,11 @@ static int cetrafs_open(struct inode *inode, struct file *file)
 
     if (ret)
         return ret;
+    /* Non-blocking I/O (io_uring's inline issue, RWF_NOWAIT): see
+     * cetrafs_dio_overwrite_write() for what is served without blocking
+     * and __cetrafs_file_write_iter() for the -EAGAIN everything else gets. */
+    if (S_ISREG(inode->i_mode) && !READ_ONCE(cetrafs_nowait_off))
+        file->f_mode |= FMODE_NOWAIT;
     if (S_ISREG(inode->i_mode) && (file->f_mode & FMODE_WRITE) && READ_ONCE(cetrafs_open_publish_stall_ms))
         msleep(cetrafs_test_take(cetrafs_open_publish_stall_ms)); /* test-only, one-shot; see the parameter */
     ret = cetrafs_lock_open(inode, file);

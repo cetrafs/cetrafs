@@ -337,6 +337,8 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "bg_pick_cursor: %llu\n", atomic64_read(&cetrafs_bg_pick_cursor));
     seq_printf(m, "bg_pick_scan: %llu\n", atomic64_read(&cetrafs_bg_pick_scan));
     seq_printf(m, "alloc_crumb_picks: %llu\n", atomic64_read(&cetrafs_alloc_crumb_picks));
+    seq_printf(m, "dio_nowait_writes: %llu\n", atomic64_read(&cetrafs_dio_nowait_writes));
+    seq_printf(m, "nowait_punts: %llu\n", atomic64_read(&cetrafs_nowait_punts));
     /* Descriptor reads by the LBA -> Block Group lookup once its
      * arithmetic missed (a grown volume, or an LBA in no region). */
     seq_printf(m, "bg_lookup_reads: %llu\n", atomic64_read(&cetrafs_bg_lookup_reads));
