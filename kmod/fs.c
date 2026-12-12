@@ -4577,6 +4577,24 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
     else
         pr_info("%s: UNMAP not supported by the device: no discard at hand-back or fstrim\n", sb->s_id);
 
+    /* And what it says about its write cache. A volatile one (write back)
+     * makes every durability point a device cache flush, which on some
+     * arrays costs hundreds of milliseconds; a cache the device declares
+     * safe (write through) makes every flush a no-op in the block layer.
+     * Only the operator knows whether a write-back cache is in fact
+     * battery or flash backed, so it is said here with the one setting
+     * that declares it -- the block layer's, for every filesystem on the
+     * device, not a cetrafs option that would guess. */
+    if (bdev_write_cache(sb->s_bdev))
+        pr_notice("%s: write cache: write back (volatile) -- every fsync and metadata commit waits for a device "
+                  "cache flush; if this cache is battery or flash backed, declare it: "
+                  "echo \"write through\" > /sys/block/%s/queue/write_cache\n",
+                  sb->s_id, sb->s_bdev->bd_disk->disk_name);
+    else
+        pr_info("%s: write cache: write through -- the device keeps written data safe itself; cache flushes cost "
+                "nothing\n",
+                sb->s_id);
+
     /*
      * A phase that only logs its own failure may still have stopped the
      * mount on the way (a refused metadata write, an undecidable swap:

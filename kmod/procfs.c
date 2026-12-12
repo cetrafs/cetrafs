@@ -28,6 +28,7 @@
  */
 #define pr_fmt(fmt) "cetrafs: " fmt
 
+#include <linux/blkdev.h>
 #include <linux/fs.h>
 #include <linux/moduleparam.h>
 #include <linux/kernel.h>
@@ -458,6 +459,10 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "pf_drain_sweeps: %llu\n", atomic64_read(&cetrafs_pf_drain_sweeps));
     seq_printf(m, "pf_drain_held: %llu\n", atomic64_read(&cetrafs_pf_drain_held));
     seq_printf(m, "pf_drain_busy_waits: %llu\n", atomic64_read(&cetrafs_pf_drain_busy_waits));
+    /* The device's cache mode, as the block layer has it now (an
+     * operator may change it while mounted): "write back" means every
+     * durability point is a device cache flush. */
+    seq_printf(m, "write_cache: %s\n", bdev_write_cache(sb->s_bdev) ? "write back" : "write through");
     seq_printf(m, "discard_cmds: %llu\n", atomic64_read(&cetrafs_discard_cmds));
     seq_printf(m, "discard_blocks: %llu\n", atomic64_read(&cetrafs_discard_blocks));
     seq_printf(m, "discard_errors: %llu\n", atomic64_read(&cetrafs_discard_errors));
