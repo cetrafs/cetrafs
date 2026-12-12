@@ -108,7 +108,7 @@ require_cetrafs_mount "$IDX_MNT"
 # interleaving it (a loaded 8-core traced the janitor moving 4, then 7,
 # then 10... blocks as the file grew), so the "20 fragments, then one
 # move" premise this gate asserts never exists to begin with.
-echo "auto_defrag off" >"$(ct_procdir "$IDX_LOOPDEV")/controls"
+echo "defrag_auto_enabled off" >"$(ct_procdir "$IDX_LOOPDEV")/controls"
 ct_param_set auto_defrag 1  # this section tests the index gate
 
 DMESG_MARK_IDX="$(dmesg_mark)"
@@ -125,7 +125,7 @@ sync "$IDX_MNT/contig" "$IDX_MNT/fragged"
 # bare write-open+close on each to fire the close trigger
 # Probes built and verified: NOW arm the janitor and only then take the
 # window the asserts read. The bare re-opens below are the triggers.
-echo "auto_defrag on" >"$(ct_procdir "$IDX_LOOPDEV")/controls"
+echo "defrag_auto_enabled on" >"$(ct_procdir "$IDX_LOOPDEV")/controls"
 DMESG_MARK_IDX="$(dmesg_mark)"
 : >> "$IDX_MNT/contig"
 : >> "$IDX_MNT/fragged"

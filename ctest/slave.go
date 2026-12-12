@@ -1826,10 +1826,10 @@ var deviceReadHelpers = map[string]struct {
 // adjust how a node behaves, not to let the master write anywhere it
 // likes under /proc.
 var settableControls = map[string]bool{
-	"hb_interval_secs": true,
-	"stale_secs":       true,
-	"defrag":           true,
-	"auto_defrag":      true,
+	"hb_interval_secs":    true,
+	"stale_secs":          true,
+	"defrag_enabled":      true,
+	"defrag_auto_enabled": true,
 	// fstrim-pool: hand emptied groups back undiscarded, so the pool
 	// holds groups the FITRIM pool pass has to claim.
 	"discard": true,

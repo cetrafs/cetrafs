@@ -43,7 +43,7 @@ for mode in default nofilelock; do
     if [ "$mode" = nofilelock ]; then mount -t cetrafs -o nofilelock "$DEV" "$MNT"; ct_track mnt "$MNT"; else ct_mount "$DEV" "$MNT"; fi
     require_cetrafs_mount "$MNT"
     ct_param_set auto_defrag 0
-    grep -q "^defrag: on$" "$(ct_procdir "$DEV")/controls" || fail "$mode: the defrag switch is not on"
+    grep -q "^defrag_enabled: on$" "$(ct_procdir "$DEV")/controls" || fail "$mode: the defrag switch is not on"
     frag "$MNT/f"
     OUT="$("$ROOT/userspace/defrag.cetra" "$MNT/f" 2>&1)" && RAN=1 || RAN=0
     A="$(avail "$DEV")"

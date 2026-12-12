@@ -57,7 +57,7 @@ func RunDefragYield(clients []*Client, baseDir string) (bool, error) {
 	}
 	defer func() {
 		if stepDelaySet {
-			_ = callOK(a, "set_control", SetControlArgs{Key: "auto_defrag", Value: "on"})
+			_ = callOK(a, "set_control", SetControlArgs{Key: "defrag_auto_enabled", Value: "on"})
 			_ = callOK(a, "mod_param", ModParamArgs{Name: "defrag_step_delay_ms", Value: "0"})
 			_ = callOK(a, "mod_param", ModParamArgs{Name: "defrag_ignore_yield", Value: "0"})
 			_ = callOK(b, "mod_param", ModParamArgs{Name: "lock_yield_wait_ms", Value: "10000"})
@@ -119,7 +119,7 @@ func RunDefragYield(clients []*Client, baseDir string) (bool, error) {
 		// moved too (4237c76) its own pass would be the one pinned --
 		// defrag_pinned is the mount's, not the file's. It is then
 		// switched on and handed this file alone, by a writer's close.
-		if err := callOK(a, "set_control", SetControlArgs{Key: "auto_defrag", Value: "off"}); err != nil {
+		if err := callOK(a, "set_control", SetControlArgs{Key: "defrag_auto_enabled", Value: "off"}); err != nil {
 			return err
 		}
 		if !waitPinned(0, 5*time.Minute) {
@@ -144,7 +144,7 @@ func RunDefragYield(clients []*Client, baseDir string) (bool, error) {
 		if err := decodeResult(a.Name, resp, e, &bw); err != nil || !bw.Done {
 			return fmt.Errorf("waiting for %s: %v (done %v)", pad, err, bw.Done)
 		}
-		if err := callOK(a, "set_control", SetControlArgs{Key: "auto_defrag", Value: "on"}); err != nil {
+		if err := callOK(a, "set_control", SetControlArgs{Key: "defrag_auto_enabled", Value: "on"}); err != nil {
 			return err
 		}
 		var wh OpenHoldResult

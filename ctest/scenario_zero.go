@@ -348,8 +348,8 @@ func RunFstrimPool(clients []*Client, baseDir string) (bool, error) {
 	// of a file just written used to refuse the peer's read-back
 	// with ETXTBSY; the open now asks the mover back, class 43.)
 	for _, c := range []*Client{a, b} {
-		if err := callOK(c, "set_control", SetControlArgs{Key: "auto_defrag", Value: "off"}); err != nil {
-			return false, fmt.Errorf("%s: auto_defrag=off: %w", c.Name, err)
+		if err := callOK(c, "set_control", SetControlArgs{Key: "defrag_auto_enabled", Value: "off"}); err != nil {
+			return false, fmt.Errorf("%s: defrag_auto_enabled=off: %w", c.Name, err)
 		}
 	}
 	for _, c := range []*Client{a, b} {

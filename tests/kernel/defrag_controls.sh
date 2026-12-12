@@ -43,10 +43,21 @@ CTL="$PROC/controls"
 [ -w "$CTL" ] && pass "and is writable" || fail "$CTL is not writable"
 
 # Defaults: both on, so behaviour is unchanged unless an operator says so.
-grep -q "^auto_defrag: on$"  "$CTL" && pass "auto_defrag defaults to on" ||
-    fail "auto_defrag default wrong: $(cat "$CTL")"
-grep -q "^defrag: on$" "$CTL" && pass "defrag defaults to on" ||
-    fail "defrag default wrong: $(cat "$CTL")"
+grep -q "^defrag_auto_enabled: on$"  "$CTL" && pass "defrag_auto_enabled defaults to on" ||
+    fail "defrag_auto_enabled default wrong: $(cat "$CTL")"
+grep -q "^defrag_enabled: on$" "$CTL" && pass "defrag_enabled defaults to on" ||
+    fail "defrag_enabled default wrong: $(cat "$CTL")"
+# The four defrag lines share one prefix, and the old names are gone:
+# "auto_defrag: on" read as a running janitor while the module kept it off.
+DL="$(grep -c '^defrag_\(enabled\|available\|auto_enabled\|auto_active\): ' "$CTL" || true)"
+OLD="$(grep -c '^\(defrag\|auto_defrag\|auto_defrag_active\): ' "$CTL" || true)"
+[ "$DL" = 4 ] && [ "$OLD" = 0 ] && pass "the four defrag lines are defrag_*, none under an old name" ||
+    fail "defrag lines: $DL with the defrag_ prefix, $OLD under an old name: $(grep defrag "$CTL")"
+if echo "auto_defrag=off" >"$CTL" 2>/dev/null; then
+    fail "the old key auto_defrag= is still accepted"
+else
+    pass "the old key auto_defrag= is refused"
+fi
 
 # A genuinely fragmented file: consecutive blocks, with a filler file
 # grown between each pair so the allocator cannot keep the run going.
@@ -96,9 +107,9 @@ leafcount_of() {
 DEFRAG="$ROOT/userspace/defrag.cetra"
 
 log "defrag: off refuses the ioctl"
-echo "defrag=off" >"$CTL"
-grep -q "^defrag: off$" "$CTL" && pass "the switch reads back off" ||
-    fail "defrag=off did not take: $(cat "$CTL")"
+echo "defrag_enabled=off" >"$CTL"
+grep -q "^defrag_enabled: off$" "$CTL" && pass "the switch reads back off" ||
+    fail "defrag_enabled=off did not take: $(cat "$CTL")"
 mkfrag f1
 BEFORE="$(shape_of "$MNT/f1")"
 case "$BEFORE" in
@@ -112,10 +123,10 @@ else
 fi
 AFTER="$(shape_of "$MNT/f1")"
 [ "$BEFORE" = "$AFTER" ] && pass "and the extent tree was not touched" ||
-    fail "extent tree changed with defrag off: $BEFORE -> $AFTER"
+    fail "extent tree changed with defrag_enabled off: $BEFORE -> $AFTER"
 
 log "defrag: on allows it again"
-echo "defrag=on" >"$CTL"
+echo "defrag_enabled=on" >"$CTL"
 OUT="$("$DEFRAG" "$MNT/f1" 2>&1)" && pass "defrag.cetra succeeds once re-enabled" ||
     fail "defrag.cetra still refused after re-enabling: $OUT"
 N="$(echo "$OUT" | grep -oP 'extents \K[0-9]+' || true)"
@@ -124,16 +135,16 @@ N="$(echo "$OUT" | grep -oP 'extents \K[0-9]+' || true)"
     fail "defrag reported no real work: $OUT"
 
 log "auto_defrag: off leaves the manual path working"
-echo "auto_defrag=off" >"$CTL"
-grep -q "^auto_defrag: off$" "$CTL" && pass "auto_defrag reads back off" ||
-    fail "auto_defrag=off did not take: $(cat "$CTL")"
-grep -q "^defrag: on$" "$CTL" && pass "and defrag is independent of it" ||
-    fail "auto_defrag=off also turned defrag off"
+echo "defrag_auto_enabled=off" >"$CTL"
+grep -q "^defrag_auto_enabled: off$" "$CTL" && pass "auto_defrag reads back off" ||
+    fail "defrag_auto_enabled=off did not take: $(cat "$CTL")"
+grep -q "^defrag_enabled: on$" "$CTL" && pass "and defrag is independent of it" ||
+    fail "defrag_auto_enabled=off also turned defrag_enabled off"
 mkfrag f2
 OUT2="$("$DEFRAG" "$MNT/f2" 2>&1)" && pass "a manual defrag still runs with the janitor off" ||
-    fail "manual defrag refused with only auto_defrag off: $OUT2"
+    fail "manual defrag refused with only defrag_auto_enabled off: $OUT2"
 
-log "the janitor does not run with auto_defrag off"
+log "the janitor does not run with defrag_auto_enabled off"
 # The module-wide param stays ON for both probes, so the PER-MOUNT
 # switch is the only variable -- otherwise this section would be
 # testing the harness's own default (require_module turns the module
@@ -144,7 +155,7 @@ ct_param_set auto_defrag 1
 # relocated during its own construction; the only difference between
 # them is that switch's state when each is poked afterwards. A bare
 # write-open and close is the trigger (same as defrag_auto.sh).
-echo "auto_defrag=off" >"$CTL"
+echo "defrag_auto_enabled=off" >"$CTL"
 mkfrag f3
 mkfrag f4
 B3="$(leafcount_of "$MNT/f3")"
@@ -157,12 +168,12 @@ B4="$(leafcount_of "$MNT/f4")"
 sync; sleep 6
 A3="$(leafcount_of "$MNT/f3")"
 [ "$B3" = "$A3" ] && pass "and the janitor left it alone ($A3 extents)" ||
-    fail "the janitor relocated a file with auto_defrag off: $B3 -> $A3"
+    fail "the janitor relocated a file with defrag_auto_enabled off: $B3 -> $A3"
 
 log "the janitor DOES run when it is on -- the opposite control"
 # Without this, the assertion above passes against a build whose janitor
 # never runs at all, which proves nothing about the switch.
-echo "auto_defrag=on" >"$CTL"
+echo "defrag_auto_enabled=on" >"$CTL"
 : >>"$MNT/f4"
 # 30s was too tight. The janitor is a background workqueue, and when
 # this suite follows a heavy one (churn_oracle, right before it
@@ -181,7 +192,7 @@ done
 if [ "$A4" = "1" ]; then
     pass "the same probe is collapsed to 1 extent once the janitor is on ($B4 -> 1)"
 else
-    fail "the janitor never ran with auto_defrag on: still $A4 extents"
+    fail "the janitor never ran with defrag_auto_enabled on: still $A4 extents"
     # DIAGNOSTIC: the janitor declines with -ENOSPC from
     # cetrafs_alloc_pick_run(), which walks only the Block Groups this
     # node OWNS. Show what it had to work with.
@@ -224,7 +235,7 @@ echo "defrag=maybe" >"$CTL" 2>/dev/null && fail "accepted a non-boolean value" |
     pass "a non-boolean value is refused"
 echo "nosuchkey=on" >"$CTL" 2>/dev/null && fail "accepted an unknown key" ||
     pass "an unknown key is refused"
-grep -q "^defrag: on$" "$CTL" && pass "and the refused writes changed nothing" ||
+grep -q "^defrag_enabled: on$" "$CTL" && pass "and the refused writes changed nothing" ||
     fail "a refused write still altered state: $(cat "$CTL")"
 
 ct_umount "$MNT"

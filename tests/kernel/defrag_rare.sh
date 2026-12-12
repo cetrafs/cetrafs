@@ -101,17 +101,17 @@ log "1: defaults and the active line"
     [ "$(cat $P/auto_defrag_max_avg_kib)" = 1024 ] && [ "$(cat $P/auto_defrag_interval_secs)" = 3600 ] &&
     pass "1: the gates default to 1024 MiB, 1024 extents, 1024 KiB average, 3600 s" ||
     fail "1: gates read $(cat $P/auto_defrag_min_mib) MiB, $(cat $P/auto_defrag_min_extents) extents, $(cat $P/auto_defrag_max_avg_kib) KiB, $(cat $P/auto_defrag_interval_secs) s"
-A="$(sed -n 's/^auto_defrag_active: //p' "$CTL")"
+A="$(sed -n 's/^defrag_auto_active: //p' "$CTL")"
 [ "$A" = "no (module parameter auto_defrag=0)" ] && pass "1: controls: not active while auto_defrag=0" ||
-    fail "1: auto_defrag_active reads '$A' with auto_defrag=0"
+    fail "1: defrag_auto_active reads '$A' with auto_defrag=0"
 ct_param_set auto_defrag 1
-A="$(sed -n 's/^auto_defrag_active: //p' "$CTL")"
-[ "$A" = yes ] && pass "1: controls: active with auto_defrag=1" || fail "1: auto_defrag_active reads '$A' with auto_defrag=1"
-echo "auto_defrag off" >"$CTL"
-A="$(sed -n 's/^auto_defrag_active: //p' "$CTL")"
+A="$(sed -n 's/^defrag_auto_active: //p' "$CTL")"
+[ "$A" = yes ] && pass "1: controls: active with auto_defrag=1" || fail "1: defrag_auto_active reads '$A' with auto_defrag=1"
+echo "defrag_auto_enabled off" >"$CTL"
+A="$(sed -n 's/^defrag_auto_active: //p' "$CTL")"
 [ "$A" = "no (switched off here)" ] && pass "1: controls: not active on a mount switched off" ||
-    fail "1: auto_defrag_active reads '$A' switched off here"
-echo "auto_defrag on" >"$CTL"
+    fail "1: defrag_auto_active reads '$A' switched off here"
+echo "defrag_auto_enabled on" >"$CTL"
 ct_param_set auto_defrag 0
 
 # ------------------------------------------------------------------- 2

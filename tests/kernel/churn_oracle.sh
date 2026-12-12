@@ -92,10 +92,10 @@ ct_mount "$DEV" "$MNT"
 require_cetrafs_mount "$MNT"
 PROC="$(ct_procdir "$DEV")"
 if [ "$DEFRAG" = 1 ]; then
-    echo "defrag on" >"$PROC/controls"
-    echo "auto_defrag on" >"$PROC/controls"
+    echo "defrag_enabled on" >"$PROC/controls"
+    echo "defrag_auto_enabled on" >"$PROC/controls"
 else
-    echo "defrag off" >"$PROC/controls"
+    echo "defrag_enabled off" >"$PROC/controls"
 fi
 mkdir -p "$MNT"/d0 "$MNT"/d1 "$MNT"/d2 "$MNT"/d3
 

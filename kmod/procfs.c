@@ -876,13 +876,17 @@ static int cetrafs_proc_cluster_show(struct seq_file *m, void *v)
  * wrong for a volume where it is not, so it has to be switchable on a
  * live mount rather than at build or mount time.
  *
- *   defrag       off stops defragmentation entirely, the ioctl
- *                included -- the only setting under which nothing on
- *                this mount pins that lock for an optimisation.
- *   auto_defrag  off stops the background janitor alone; a deliberate
- *                defrag.cetra run still works.
- *   defrag_available  read-only: "no" on a nofilelock mount, where
- *                every defrag is refused whatever the switches say.
+ * All four defrag lines share the prefix; the two "_enabled" ones are
+ * switches, the two others say what actually runs:
+ *   defrag_enabled       off stops defragmentation entirely, the ioctl
+ *                        included -- the only setting under which nothing
+ *                        on this mount pins that lock for an optimisation.
+ *   defrag_available     read-only: "no" on a nofilelock mount, where
+ *                        every defrag is refused whatever the switches say.
+ *   defrag_auto_enabled  off stops the background janitor alone; a
+ *                        deliberate defrag.cetra run still works.
+ *   defrag_auto_active   read-only: whether the janitor runs here -- the
+ *                        module's auto_defrag gates every volume first.
  *   dead=<row>:<incarnation>  write-only: declare a power-fenced peer's
  *                row dead (cetrafs_node_declare_dead()).
  *
@@ -895,24 +899,24 @@ static int cetrafs_proc_controls_show(struct seq_file *m, void *v)
 {
     struct super_block *sb = m->private;
 
-    seq_printf(m, "defrag: %s\n", cetrafs_sb_defrag_enabled(sb) ? "on" : "off");
-    seq_printf(m, "auto_defrag: %s\n", cetrafs_sb_auto_defrag_enabled(sb) ? "on" : "off");
-    /* Read-only: the switch above is this volume's; the module's
-     * auto_defrag (off by default) gates every volume, and "auto_defrag:
-     * on" alone would claim a janitor that never runs. */
-    seq_printf(m, "auto_defrag_active: %s\n",
-               !READ_ONCE(cetrafs_auto_defrag)        ? "no (module parameter auto_defrag=0)"
-               : !cetrafs_sb_auto_defrag_enabled(sb) ? "no (switched off here)"
-               : !cetrafs_sb_defrag_allowed(sb)      ? "no (defrag not available on this mount)"
-                                                     : "yes");
+    seq_printf(m, "defrag_enabled: %s\n", cetrafs_sb_defrag_enabled(sb) ? "on" : "off");
     /* Read-only, beside the switch: under nofilelock defrag is refused
      * (cetrafs_sb_defrag_allowed(), issue 13), whatever the switch says.
-     * "defrag: on" alone told an operator it would run (audit 2026-11-06
+     * The switch alone told an operator it would run (audit 2026-11-06
      * L26). */
     seq_printf(m, "defrag_available: %s\n",
                cetrafs_sb_file_lock_enabled(sb) ? "yes"
                : cetrafs_defrag_nofilelock_refused() ? "no (nofilelock: no file lock to pin)"
                                                      : "yes (nofilelock: a file no peer has open)");
+    seq_printf(m, "defrag_auto_enabled: %s\n", cetrafs_sb_auto_defrag_enabled(sb) ? "on" : "off");
+    /* Read-only: the switch above is this volume's; the module's
+     * auto_defrag (off by default) gates every volume, and the switch
+     * alone would claim a janitor that never runs. */
+    seq_printf(m, "defrag_auto_active: %s\n",
+               !READ_ONCE(cetrafs_auto_defrag)        ? "no (module parameter auto_defrag=0)"
+               : !cetrafs_sb_auto_defrag_enabled(sb) ? "no (switched off here)"
+               : !cetrafs_sb_defrag_allowed(sb)      ? "no (defrag not available on this mount)"
+                                                     : "yes");
     seq_printf(m, "hb_interval_secs: %u\n", cetrafs_sb_hb_interval_secs(sb));
     seq_printf(m, "stale_secs: %u\n", cetrafs_sb_stale_secs(sb));
     /* How long a Zone Group this node claimed or allocated in keeps its
@@ -1173,9 +1177,9 @@ timing_out:
     if (cetrafs_proc_parse_bool(val, &on))
         return -EINVAL;
 
-    if (!strcmp(key, "defrag"))
+    if (!strcmp(key, "defrag_enabled"))
         cetrafs_sb_set_defrag_enabled(sb, on);
-    else if (!strcmp(key, "auto_defrag"))
+    else if (!strcmp(key, "defrag_auto_enabled"))
         cetrafs_sb_set_auto_defrag_enabled(sb, on);
     else if (!strcmp(key, "discard"))
         cetrafs_sb_set_discard_enabled(sb, on);

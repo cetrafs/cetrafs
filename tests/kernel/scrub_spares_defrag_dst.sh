@@ -42,7 +42,7 @@ ct_param_set scrub_gap_secs 1
 ct_mount "$DEV" "$MNT"
 require_cetrafs_mount "$MNT"
 PROC="$(ct_procdir "$DEV")"
-echo "defrag on" >"$PROC/controls"
+echo "defrag_enabled on" >"$PROC/controls"
 reclaimed() { sed -n 's/^scrub_reclaimed: //p' "$PROC/info"; }
 cycles() { sed -n 's/^scrub_cycles: //p' "$PROC/info"; }
 
@@ -143,7 +143,7 @@ if [ -w /sys/module/cetrafs/parameters/defrag_skip_resv ]; then
     ct_mkfs_small "$DEV" >/dev/null
     ct_mount "$DEV" "$MNT"
     require_cetrafs_mount "$MNT"
-    echo "defrag on" >"$PROC/controls"
+    echo "defrag_enabled on" >"$PROC/controls"
     ct_param_set defrag_skip_resv 1
     run_move "with the destination unregistered" yes
     ct_param_set defrag_skip_resv 0
