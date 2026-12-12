@@ -1343,6 +1343,34 @@ picks that found only crumbs. Regression suite:
 crumbs: 5 extents, control 3,880; a fill to ENOSPC still takes the
 crumbs; fsck clean).
 
+## 40. io_uring issues O_DIRECT overwrites inline (FMODE_NOWAIT)
+
+io_uring issues a request from the submitting thread with `IOCB_NOWAIT`
+only to a file that advertises `FMODE_NOWAIT`; otherwise every request
+goes to an io-wq worker, and those run the writes to one regular file
+one at a time. cetrafs advertised none, so a VM disk on io_uring (qemu's
+default) had every write handed off: during a 16-writer mail run in a
+guest, all 86,359 of cetrafs's writes against 3,086 of OCFS2's. Files now
+advertise it. An aligned O_DIRECT overwrite of written blocks inside
+`i_size` -- the steady state of a VM image -- runs the shared-lock
+overwrite path with trylocks (`cetrafs_dio_overwrite_write()`); every
+other non-blocking write is `-EAGAIN` before anything is mapped, and the
+worker redoes it as before. Writes without the flag run unchanged code.
+
+**Measured** on the FC array, same session, qemu `aio` switched between
+io_uring and threads on both data disks, interleaved: 96-97% of cetrafs's
+writes inline on io_uring, none on threads. cetrafs on io_uring against
+threads: mail16 1,811-1,882 msgs/s vs 1,415-1,477, pgbench read-write
+8,066-8,195 tps vs 6,828-7,201, read-only 57,413-81,393 vs
+34,156-45,872. Host fio, 4 KiB random at depth 32: io_uring now matches
+libaio on writes (21,885-24,463 vs 22,961-23,933 IOPS) and leads it on
+reads (101,367-106,219 vs 92,713-97,370); it used to trail by 13-20%.
+`dio_nowait_writes` and `nowait_punts` in procfs count both outcomes.
+Regression suite: `tests/kernel/dio_nowait.sh` (overwrites served,
+six kinds of write refused with nothing changed, -EAGAIN at once under
+a held lock, fio on io_uring with verify; control: without the flag
+every request goes to a worker).
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two
