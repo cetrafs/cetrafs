@@ -57,7 +57,12 @@ sync
 umount "$MNT"
 FREE0="$(bg_field 0 free | cut -d/ -f1)"
 ct_mount "$DEV" "$MNT"
+# The old pick for the fill only: with an alignment the group's last
+# blocks are crumbs, which the allocator now leaves for another group
+# (alloc_skip_crumbs.sh), and this needs the group at exactly zero.
+ct_param_set alloc_crumbs_first 1
 dd if=/dev/zero of="$MNT/fill" bs=4096 count="$FREE0" conv=fsync status=none
+ct_param_set alloc_crumbs_first 0
 sync
 umount "$MNT"
 FREE0="$(bg_field 0 free | cut -d/ -f1)"
