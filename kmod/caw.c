@@ -2551,6 +2551,18 @@ int cetrafs_cas_record_seeded(struct super_block *sb,
                                              /*killable=*/true, /*cache_seed=*/false);
 }
 
+/* cetrafs_cas_record() whose first compare is this node's clean cached
+ * copy of the namespace sector -- for a swap whose fresh read would
+ * feed nothing but the swap. No cached copy, or a dirty one, and the
+ * first attempt reads fresh; a stale one miscompares and the next does.
+ * Every verdict on the cached image that writes nothing, or fails, is
+ * asked again of the device (cetrafs_cas_region_seeded_impl()). */
+int cetrafs_cas_record_cache_seeded(struct super_block *sb, u64 fs_lba, cetrafs_cas_fn mutate, void *priv)
+{
+    return cetrafs_cas_region_seeded_publish(sb, fs_lba, 0, NULL, 0, mutate, priv, /*sole_region=*/true,
+                                             /*killable=*/true, /*cache_seed=*/true);
+}
+
 /* On a device whose atomic unit is wider than the namespace sector (4Kn:
  * one CAS region = the whole record block), the file-domain sector is
  * no region of its own -- it lives at CETRAFS_INODE_FD_OFF inside region

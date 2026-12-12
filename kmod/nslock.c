@@ -302,6 +302,12 @@ static int cetrafs_nslock_mutate(void *image, unsigned int len, void *priv)
         rec.ns_lock_owner = cetrafs_cpu_to_le32(ctx->my_node_id);
         rec.ns_lock_incarnation = cetrafs_cpu_to_le32(ctx->my_incarnation);
     } else {
+        /* This attempt's image decides, as on acquire: a release swap
+         * seeded from the cache is asked again of the device when its
+         * verdict is "not ours" (cetrafs_cas_record_cache_seeded()), and
+         * that first verdict must not outlive the second. */
+        ctx->clobbered = CETRAFS_NODE_ID_NONE;
+        ctx->not_ours = false;
         if (cetrafs_le32(rec.ns_lock_owner) != ctx->my_node_id) {
             /* Anomalous: the generation still matches, so this is the
              * same live record we locked, yet the lock is no longer
@@ -910,6 +916,30 @@ void cetrafs_nslock_release(struct inode *inode)
      * recoverable, which silent nlink corruption is not.
      */
     for (attempt = 0; attempt < CETRAFS_NSLOCK_RELEASE_RETRIES; attempt++) {
+        /*
+         * The first swap compares against the cached record instead of a
+         * forced-fresh read: the read fed nothing but this swap, and the
+         * swap is its own freshness check. A cache older than the device
+         * miscompares and the CAS reads fresh; a verdict that writes
+         * nothing ("not ours", a reused number) is asked again of the
+         * device before it counts. One device read less per release --
+         * a create has two, a rename three. The identity must already be
+         * known (the generation the lock was taken on); without it, and
+         * on every retry, the fresh read below as before.
+         */
+        if (attempt == 0 && ctx.generation && !cetrafs_nslock_release_read_fail &&
+            !READ_ONCE(cetrafs_nslock_release_fresh_gen)) {
+            ctx.clobbered = CETRAFS_NODE_ID_NONE;
+            ctx.not_ours = false;
+            ret = cetrafs_cas_record_cache_seeded(sb, cetrafs_inode_lba(sb, inode->i_ino), cetrafs_nslock_mutate,
+                                                  &ctx);
+            if (ret == 0 || ret == -ESTALE)
+                break;
+            if (cetrafs_sb_is_fenced(sb))
+                break;
+            msleep(CETRAFS_NSLOCK_SLEEP_MS);
+            continue; /* the retries read fresh, as they always have */
+        }
         cetrafs_invalidate_raw_inode(sb, inode->i_ino);
         ret = cetrafs_nslock_release_read_fail ? -EIO /* test-only, see the knob */
                                                : cetrafs_read_raw_inode(sb, inode->i_ino, &recs[0]);
