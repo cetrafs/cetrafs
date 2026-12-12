@@ -452,6 +452,32 @@ static int cetrafs_nslock_try(struct inode *inode, u32 my_node_id, bool *took_ov
     cetrafs_inode_t raw;
     int ret;
 
+    /*
+     * Fast path: this node's clean cached copy shows the lock FREE on
+     * the record this object is -- the case the swap takes outright. Try
+     * the swap against that copy, with no device read first. The CAW is
+     * the freshness check: a peer's lock, a reused number or anything
+     * else the cache has not seen miscompares, and the CAS reads fresh
+     * and asks the mutator again. Any outcome but a taken lock goes on
+     * to the forced-fresh read below, unchanged. A cached copy never
+     * reaches the stale-holder branch -- fencing a peer, replaying its
+     * journal -- which acts on a fresh read only (CLAUDE.md rule 6).
+     * One device read less per lock taken: a rename takes three.
+     */
+    ctx.generation = cetrafs_inode_get_generation(inode);
+    if (ctx.generation && cetrafs_cas_record_cached_ns(sb, cetrafs_inode_lba(sb, inode->i_ino), &raw) &&
+        cetrafs_le64(raw.generation) == ctx.generation && cetrafs_le32(raw.ns_lock_owner) == CETRAFS_NODE_ID_NONE) {
+        ret = cetrafs_cas_record_cache_seeded(sb, cetrafs_inode_lba(sb, inode->i_ino), cetrafs_nslock_mutate, &ctx);
+        if (!ret) {
+            *took_over = ctx.took_over;
+            *owed = ctx.owed;
+            return 0;
+        }
+        if (cetrafs_sb_is_fenced(sb))
+            return -EIO;
+        memset(&raw, 0, sizeof(raw));
+    }
+
     /* Read fresh: the holder may be any node, so a cached copy says
      * nothing (CLAUDE.md cross-node review rule #1). */
     cetrafs_invalidate_raw_inode(sb, inode->i_ino);

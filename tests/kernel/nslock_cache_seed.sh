@@ -1,25 +1,29 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-2.0-or-later
-# a namespace-lock release compares against the cached record, and a stale one still releases right
+# a namespace lock is taken and released against the cached record, and a stale one still works
 #
-# Every namespace operation ends by releasing its locks: one swap of each
-# locked record that clears the lock and publishes the operation's staged
-# update. Each swap was preceded by a forced-fresh device read of the
-# record, which fed nothing but the swap. The first attempt now compares
-# against this node's clean cached copy: a peer's write since only makes
-# the CAW miscompare, and the next attempt reads the device as before.
-# On a NAS LUN a device round trip is ~0.25 ms and a mail delivery made
-# five such reads in its create and rename.
+# Every namespace operation takes its locks with one swap of each locked
+# record and releases them with another. Each swap was preceded by a
+# forced-fresh device read of the record. On release that read fed
+# nothing but the swap; on take, when the cached copy shows the lock
+# free, it decides nothing the swap does not check again. Both now
+# compare against this node's clean cached copy first: a peer's write
+# since only makes the CAW miscompare, and the next attempt reads the
+# device as before. A take whose cached copy shows another holder still
+# reads fresh before judging that holder. On a NAS LUN a device round
+# trip is ~0.25 ms; a mail delivery made nine such reads.
 #
 # On a real CAW target (the LIO loopback fabric), one node:
-#   setup: creates took cache seeds, none with the seed off;
-#   1. 200 creates read the device at least 200 times less than with
-#      the cache seed off (cas_cache_seed_off=1, the control) -- the new
-#      file's release and the directory's;
+#   setup: each create took at least four cache seeds -- the directory's
+#          lock taken, both releases, the open's publish -- none with the
+#          seed off;
+#   1. 200 creates read the device at least 600 times less than with
+#      the cache seed off (cas_cache_seed_off=1, the control);
 #   2. a peer's swap between the seed and the CAW
-#      (cas_cache_seed_stale_once) makes the release's CAW miscompare;
-#      the create still succeeds, no "no longer ours" is reported, and
-#      the next create in that directory takes the lock at once;
+#      (cas_cache_seed_stale_once: the next create's first seeded swap,
+#      the directory's lock take) makes that CAW miscompare; the create
+#      still succeeds, no "no longer ours" is reported, and the next
+#      create in that directory takes the lock at once;
 #   3. every name is there after a remount, and fsck is clean.
 #
 # NOT OBSERVABLE HERE: a cached image whose verdict is "not ours" is
@@ -28,8 +32,9 @@
 # holds itself.
 #
 # DISCRIMINATION: with cas_cache_seed_off=1 in both rounds, the setup
-# fails (no seeds) and 1 fails (equal reads); 2 fails if the stale knob
-# reaches no cache-seeded swap.
+# fails (no seeds) and 1 fails (equal reads); without the take's fast
+# path a create takes three seeds and the setup fails; 2 fails if the
+# stale knob reaches no cache-seeded swap.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -89,15 +94,15 @@ C1="$(round 1 c1)"
 A2="$(round 0 a2)"
 C2="$(round 1 c2)"
 log "seeded: $A1 / $A2; control (seed off): $C1 / $C2"
-[ "$(field seeds "$A1")" -ge 400 ] && [ "$(field seeds "$A2")" -ge 400 ] ||
-    { fail "setup: 200 creates took too few cache seeds ($A1 / $A2)"; ct_exit; }
+[ "$(field seeds "$A1")" -ge 800 ] && [ "$(field seeds "$A2")" -ge 800 ] ||
+    { fail "setup: 200 creates took too few cache seeds, four each expected ($A1 / $A2)"; ct_exit; }
 [ "$(field seeds "$C1")" = 0 ] && [ "$(field seeds "$C2")" = 0 ] ||
     { fail "setup: the control took cache seeds anyway ($C1 / $C2)"; ct_exit; }
-pass "setup: every create's releases took cache seeds, none with the seed off"
+pass "setup: every create's lock take and releases took cache seeds, none with the seed off"
 SA=$(($(field reads "$A1") + $(field reads "$A2")))
 SC=$(($(field reads "$C1") + $(field reads "$C2")))
-# Both rounds summed: at least one read saved per create.
-[ $((SC - SA)) -ge 400 ] && pass "1: the seeded rounds read the device $SA times against $SC" ||
+# Both rounds summed: at least three reads saved per create.
+[ $((SC - SA)) -ge 1200 ] && pass "1: the seeded rounds read the device $SA times against $SC" ||
     fail "1: the cache seed saved too few device reads ($SA against $SC)"
 
 mkdir -p "$MNT/st"

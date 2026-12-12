@@ -1096,6 +1096,7 @@ int cetrafs_cas_region_judged(struct super_block *sb, u64 fs_lba, unsigned int r
 /* Seeded variants: pass the caller's already-fresh image of the region to
  * skip the CAS's own read on the first attempt. A stale seed costs one
  * failed CAW and falls back to a fresh re-read -- never correctness. */
+bool cetrafs_cas_record_cached_ns(struct super_block *sb, u64 fs_lba, void *out);
 int cetrafs_cas_record_cache_seeded(struct super_block *sb, u64 fs_lba, cetrafs_cas_fn mutate, void *priv);
 int cetrafs_cas_record_seeded(struct super_block *sb,
                               u64 fs_lba,

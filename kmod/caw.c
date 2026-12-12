@@ -2563,6 +2563,14 @@ int cetrafs_cas_record_cache_seeded(struct super_block *sb, u64 fs_lba, cetrafs_
                                              /*killable=*/true, /*cache_seed=*/true);
 }
 
+/* The clean cached copy of a record's namespace sector, for a caller
+ * choosing whether a cache-seeded swap is worth a try. Nothing here is
+ * a verdict: whatever it holds, that swap compares against the device. */
+bool cetrafs_cas_record_cached_ns(struct super_block *sb, u64 fs_lba, void *out)
+{
+    return cetrafs_cas_cached_region(sb, fs_lba, 0, out, CETRAFS_INODE_NS_BYTES);
+}
+
 /* On a device whose atomic unit is wider than the namespace sector (4Kn:
  * one CAS region = the whole record block), the file-domain sector is
  * no region of its own -- it lives at CETRAFS_INODE_FD_OFF inside region
