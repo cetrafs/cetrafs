@@ -23,7 +23,7 @@
 #      free is under 4 MiB, of the 64 MiB the punch freed; fsck clean;
 #   3. that fill left the node sending allocations straight to crumbs
 #      for a while (cetrafs_sb_crumbs_recent()); deleting the 16 MiB file
-#      ends that at once, and a 16 MiB rewrite takes the freed run.
+#      ends that at once, and an 8 MiB rewrite takes the freed run.
 #
 # DISCRIMINATION: alloc_crumbs_first=1 (the crumbs first, as before) ->
 # 1 fails, the write lands one extent per crumb. alloc_crumbs_stamp_off=1
@@ -67,10 +67,10 @@ if op == "punch":                  # one block in every eight
         done += 1
     os.close(f)
     print("punched=%d" % done)
-elif op == "write":                # 16 MiB, 1 MiB O_DIRECT writes past EOF
+elif op == "write":                # 16 MiB (or argv[3] MiB), 1 MiB O_DIRECT writes past EOF
     f = os.open(path, os.O_RDWR | os.O_CREAT | os.O_DIRECT, 0o644)
     buf = mmap.mmap(-1, 256 * B)
-    for w in range(16):
+    for w in range(int(sys.argv[3]) if len(sys.argv) > 3 else 16):
         buf.seek(0)
         for i in range(256):
             buf.write(stamp(w * 256 + i))
@@ -122,8 +122,9 @@ round() {
     # while. Fresh crumbs first (the fill took the old ones: one block in
     # eight of its first 16 MiB), and a small direct write that finds
     # nothing else, which opens that window. Then delete the 16 MiB file
-    # and write 16 MiB again: the frees end the window, so the write
-    # takes the run they made. The window is stretched to minutes so
+    # and write again: the frees end the window, so the write takes the
+    # run they made. 8 MiB, so the run holds all of it: the volume is
+    # full, and what does not fit goes to crumbs whatever the window. The window is stretched to minutes so
     # only the frees can end it. Control first, the stamp off: the
     # window stays open, the write goes to the crumbs. Then the same
     # with the stamp on.
@@ -146,7 +147,7 @@ round() {
         echo 0 >$P/alloc_crumbs_stamp_off
         rm -f "$MNT/w3c"
         sync
-        python3 -I "$DRV" write "$MNT/w3" >/dev/null 2>&1 || true
+        python3 -I "$DRV" write "$MNT/w3" 8 >/dev/null 2>&1 || true
         e3="$(filefrag "$MNT/w3" | awk '{print $(NF-2)}')"
         echo 1000 >$P/alloc_crumbs_window_ms
     fi
@@ -170,7 +171,7 @@ log "crumbs passed over: $R"
     pass "3: control -- with the window kept open the rewrite took $(get e3c "$R") extents -- 3 can fail" ||
     fail "3: control -- the window kept open did not send the rewrite to the crumbs -- 3 cannot fail ($R)"
 [ "$(get e3 "$R")" -le 8 ] &&
-    pass "3: after 16 MiB freed the rewrite took $(get e3 "$R") extent(s): the frees ended the crumbs window" ||
+    pass "3: after 16 MiB freed an 8 MiB rewrite took $(get e3 "$R") extent(s): the frees ended the crumbs window" ||
     fail "3: the crumbs window outlived the frees ($R)"
 
 C="$(round c 1 0)"
