@@ -1,3 +1,45 @@
+cetrafs (0.11.1) unstable; urgency=medium
+
+  A feature and speed release for VM datastores. Recommended for
+  everyone; one control was renamed (below), nothing else to configure.
+
+  * VM disks using io_uring (the Proxmox default) run faster: rewrites
+    of a disk's existing data no longer wait for a helper thread.
+
+  * Writing into preallocated VM disks is faster, and so are file
+    opens, closes and creates under load.
+
+  * Space is now allocated in steps that suit the storage: 64 KiB on
+    spinning disks, 512 KiB on flash. mkfs.cetra -U or the sparse_unit=
+    mount option sets it for the whole volume.
+
+  * Space a VM trims while it is being live-migrated is now given back
+    once the migration is over. Trimming or zeroing part of a disk no
+    longer fails while another host has it open.
+
+  * Background defragmentation, when turned on, keeps its own disk
+    activity between a floor and a ceiling, so it cannot crowd out the
+    VMs. Its lines in the controls file are now called defrag_*: update
+    any script that writes auto_defrag.
+
+  * Less fragmentation on busy volumes, and fewer "no space left"
+    errors on volumes that still had room.
+
+  * mkfs.cetra erases what an older filesystem or RAID left on the
+    device, so other tools no longer mistake a cetrafs volume for it.
+
+  * New tool caw-probe.cetra: checks whether a device supports the
+    atomic COMPARE AND WRITE needed to share it between hosts, without
+    mounting it. Every tool now has a man page.
+
+  * Quieter logs: routine space-management messages only appear with
+    log_events=1. A mount now says whether the device's write cache is
+    volatile.
+
+  No format change: 0.10 volumes mount as they are.
+
+ -- Massimo Cetra <mcetra@gmail.com>  Sun, 13 Dec 2026 23:49:40 +0000
+
 cetrafs (0.10.7) unstable; urgency=medium
 
   A speed release: VM disks and databases run faster. Recommended for
