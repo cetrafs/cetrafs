@@ -7,8 +7,8 @@ the workload, with VM disk images (raw/vmdk) living directly on the one
 volume — the way VMFS backs vSphere.
 
 It is an out-of-tree kernel module (`kmod/`) plus the userspace tools
-`mkfs.cetra`, `fsck.cetra`, `growfs.cetra` and `defrag.cetra`
-(`userspace/`). Nodes coordinate through the storage itself — one atomic SCSI COMPARE AND WRITE
+`mkfs.cetra`, `fsck.cetra`, `growfs.cetra`, `defrag.cetra` and
+`caw-probe.cetra` (`userspace/`), each with a man page (`man/`). Nodes coordinate through the storage itself — one atomic SCSI COMPARE AND WRITE
 per contested claim, the same idea as VMFS's ATS — not over a network.
 
 > **Found it useful?** A **star** on
@@ -61,12 +61,12 @@ shared, CAW-capable LUN. The on-disk format, the cluster protocol and the
 recovery paths are complete, and the open-defect list is empty.
 
 That claim rests on the test effort, which is larger than the
-filesystem: 936 regression suites and ~7,350 assertions per gate, a
+filesystem: 1,026 regression suites and ~7,350 assertions per gate, a
 negative control in five suites of six proving each fails without the
-fix it guards, 70 two-node scenarios on real Fibre Channel and iSCSI
+fix it guards, 62 two-node scenarios on real Fibre Channel and iSCSI
 storage,
 crash replay at arbitrary cuts, hostile-image fuzzing of both `fsck` and
-the mount path, a KASAN build, and 60 catalogued bug classes each audited
+the mount path, a KASAN build, and 62 catalogued bug classes each audited
 across the whole tree. **[How cetrafs is tested](docs/QUALITY.md)** is the
 one-page summary.
 
@@ -208,7 +208,7 @@ In this repo:
 ```
 make            # kernel module + userspace tools
 make mod        # kernel module only (kmod/cetrafs.ko)
-make userspace  # mkfs.cetra, fsck.cetra, defrag.cetra, growfs.cetra
+make userspace  # mkfs.cetra, fsck.cetra, defrag.cetra, growfs.cetra (caw-probe.cetra is a script)
 make check      # the test suite: loop-backed images, never a real device (needs root)
 make soak       # mixed-workload soak with a full fsck after each round
 ```
@@ -232,10 +232,10 @@ tree needs `kmod/`, `include/` and `dkms.conf` (the module builds in `kmod/`
 and includes the shared format header from `../include`):
 
 ```
-sudo cp -r . /usr/src/cetrafs-0.10.7      # kmod/ + include/ + dkms.conf
-sudo dkms add     -m cetrafs -v 0.10.7
-sudo dkms build   -m cetrafs -v 0.10.7
-sudo dkms install -m cetrafs -v 0.10.7
+sudo cp -r . /usr/src/cetrafs-0.11.1      # kmod/ + include/ + dkms.conf
+sudo dkms add     -m cetrafs -v 0.11.1
+sudo dkms build   -m cetrafs -v 0.11.1
+sudo dkms install -m cetrafs -v 0.11.1
 ```
 
 #### Kernel upgrades
@@ -248,7 +248,7 @@ cetrafs. So keep the running kernel pinned (on Proxmox,
 `proxmox-boot-tool kernel pin <version>`) and move the pin only after
 `dkms status` lists cetrafs as installed for the new kernel.
 
-Make a distributable source tarball with `dkms mktarball -m cetrafs -v 0.10.7
+Make a distributable source tarball with `dkms mktarball -m cetrafs -v 0.11.1
 --source-only` (install it elsewhere with `dkms ldtarball` + `dkms
 install`). Keep the version in step with `debian/changelog`.
 
@@ -268,8 +268,8 @@ beside the source tree, so `make deb` moves what it produced into
 
 It produces **`cetrafs-dkms`** (the module source plus DKMS wiring, so
 `cetrafs.ko` is rebuilt on every kernel upgrade) and **`cetrafs-tools`**
-(`mkfs.cetra`, `fsck.cetra`, `growfs.cetra`, `defrag.cetra` in
-`/usr/sbin`). Install the
+(`mkfs.cetra`, `fsck.cetra`, `growfs.cetra`, `defrag.cetra` and
+`caw-probe.cetra` in `/usr/sbin`, each with its man page). Install the
 pair and nothing else is needed: the module declares the `fs-cetrafs`
 alias, so the first `mount -t cetrafs` loads it.
 

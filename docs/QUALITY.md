@@ -15,18 +15,18 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
 
 | | |
 |---|---|
-| Automated regression suites (`make check`) | **936** -- 851 against a mounted kernel module, 85 against the tools alone |
+| Automated regression suites (`make check`) | **1,026** -- 931 against a mounted kernel module, 95 against the tools alone |
 | Assertions per full gate | **~7,350**, every one of which must pass; a suite that aborts without failing an assertion also fails the gate |
-| Suites with a negative control | about **five in six** of the 851 kernel suites name the protection they test and prove the test fails without it |
-| Test-only fault switches in the module | **767** -- each removes exactly one protection, so a suite can show *that* protection is what prevents the damage |
-| Two-node scenarios on real shared storage (`ctest/`) | **70**; the release suite runs 48 of them, ~500 cross-node assertions, on Fibre Channel and iSCSI LUNs with real COMPARE AND WRITE |
-| Mechanical checks on the source itself | **166** -- locking order, sleeping under spinlocks, allocator families, async drains, signal handlers, one per bug class where a grep can decide it |
-| Bug classes on file | **60**, each with the question an audit must ask, a sweep of the tree, and a mechanical check or instrument |
+| Suites with a negative control | about **five in six** of the 931 kernel suites name the protection they test and prove the test fails without it |
+| Test-only fault switches in the module | **794** -- each removes exactly one protection, so a suite can show *that* protection is what prevents the damage |
+| Two-node scenarios on real shared storage (`ctest/`) | **62**; the release suite runs 53 of them, ~500 cross-node assertions, on Fibre Channel and iSCSI LUNs with real COMPARE AND WRITE |
+| Mechanical checks on the source itself | **209** -- locking order, sleeping under spinlocks, allocator families, async drains, signal handlers, one per bug class where a grep can decide it |
+| Bug classes on file | **62**, each with the question an audit must ask, a sweep of the tree, and a mechanical check or instrument |
 | Distinct faults `fsck.cetra` names | **118** errors (131 findings with warnings); the image suites inject faults one at a time and require `fsck` to name the one injected |
 | Fuzz campaigns per release | 4: hostile images against `fsck` and against the mount path, blind and field-aware |
 | Crash-consistency scenarios | 8, replaying every write the filesystem made up to an arbitrary cut |
 | Performance invariants | **22**, each measured on real SAN hardware and guarded by a test |
-| Lines of test code | **~169,000** -- 1.7x the kernel module and tools combined |
+| Lines of test code | **~157,000** -- 1.5x the kernel module and tools combined |
 | Known open defects | **none** (`docs/internal/OPEN-DEFECTS.md` is kept empty by fixing, not by moving things out of it) |
 
 ---
@@ -37,12 +37,12 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
    reproduces the fault. The fix is then removed -- or its test-only switch
    flipped -- and the suite must fail. A check that has never been seen to
    fail is not counted as coverage.
-2. **The full gate.** All 936 suites on loop-backed volumes, sharded across
+2. **The full gate.** All 1,026 suites on loop-backed volumes, sharded across
    three machines. Nothing ships on a red gate, and a
    change to the userspace tools gets the whole gate too: almost every kernel
    suite runs `mkfs` and `fsck`.
 3. **The source invariants.** `image/source_invariants.sh` reads the code,
-   not its behaviour: 166 checks that hold the tree to rules learned from
+   not its behaviour: 209 checks that hold the tree to rules learned from
    real bugs (below).
 4. **The two-node suite on real hardware.** `ctest/` drives two or three
    machines against one shared LUN. It is the only tier that exercises the
@@ -95,7 +95,7 @@ no test**, because it reads as coverage. So:
 
 ## Bugs are filed by class
 
-A fixed bug is one instance. The project keeps a registry of **60 bug
+A fixed bug is one instance. The project keeps a registry of **62 bug
 classes** (`docs/internal/BUG-CLASSES.md`), each phrased as the question
 that would have found it:
 
