@@ -7,7 +7,7 @@
 # man page, or keep the page in step with the options. Checked here, from
 # the tree, without building a package:
 #   1. every tool userspace/ builds or carries (the Makefile's binaries,
-#      the tracked *.cetra scripts) is installed into cetrafs-tools by
+#      the *.cetra scripts) is installed into cetrafs-tools by
 #      debian/rules;
 #   2. every installed tool has man/<tool>.8, listed in
 #      debian/cetrafs-tools.manpages (dh_installman), and every listed
@@ -33,7 +33,12 @@ INTERNAL_OPTS="--live-pass"
 # The tools userspace/ provides: the Makefile's binaries and the scripts git tracks.
 tools() {
     sed -n 's/^[A-Z]* *= *\([a-z-]*\.cetra\)$/\1/p' "$U/Makefile"
-    git -C "$ROOT" ls-files 'userspace/*.cetra' | sed 's#^userspace/##'
+    # The scripts: a *.cetra that starts with #! (a built one is ELF).
+    # Not git ls-files: the gate also runs in trees copied without .git.
+    local f
+    for f in "$U"/*.cetra; do
+        if [ "$(head -c2 "$f" 2>/dev/null | tr -d '\0')" = '#!' ]; then basename "$f"; fi
+    done
 }
 TOOLS="$(tools | sort -u)"
 n="$(printf '%s\n' "$TOOLS" | grep -c .)"
