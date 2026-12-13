@@ -1,0 +1,154 @@
+.\" SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-cetrafs-Proprietary
+.TH MKFS.CETRA 8 "December 2026" "cetrafs" "System Administration"
+.SH NAME
+mkfs.cetra \- create a cetrafs volume
+.SH SYNOPSIS
+.B mkfs.cetra
+.I device
+.RB [ \-z
+.IR zone-groups ]
+.RB [ \-b
+.IR MiB ]
+.RB [ \-N
+.IR inodes ]
+.RB [ \-J
+.IR MiB ]
+.RB [ \-M
+.IR nodes ]
+.RB [ \-A
+.IR KiB ]
+.RB [ \-U
+.BR 64 | 512 | auto ]
+.RB [ \-s
+.IR size ]
+.RB [ \-n ]
+.RB [ \-f ]
+.SH DESCRIPTION
+.B mkfs.cetra
+writes a new cetrafs volume on
+.IR device ,
+a block device that one or more nodes will mount with
+.BR "mount \-t cetrafs" .
+The device comes first; options follow it.
+.PP
+A volume is divided into Zone Groups, each owned by one node at a time,
+which in turn hold the Block Groups that data is allocated from. A node
+allocates only from the Zone Groups it owns, so nodes do not contend for
+free space. Every region's position is recorded in the superblock.
+.PP
+Before writing, the device is checked: one that holds anything
+recognisable \- another filesystem, a partition table, a cetrafs volume \-
+is refused unless
+.B \-f
+is given, and a cetrafs volume on which any node is still heartbeating
+is refused even with
+.BR \-f .
+Signatures of other formats are cleared from the whole device, including
+its tail (a backup GPT, RAID metadata), so no other tool mistakes the new
+volume for what was there before.
+.PP
+To be mounted by more than one node, the device must support atomic SCSI
+COMPARE AND WRITE; see
+.BR caw-probe.cetra (8).
+.SH OPTIONS
+.TP
+.BI \-z " zone-groups"
+The number of Zone Groups. Default: the larger of 16 and
+.BR \-M ,
+so every node that may ever write can own one. Clamped to the number of
+Block Groups the device can hold.
+.TP
+.BI \-b " MiB"
+The Block Group size in MiB. Default 1024, reduced to 512 on small devices
+where 1024 would waste more than 10% of the capacity to rounding; giving
+.B \-b
+turns that reduction off.
+.TP
+.BI \-N " inodes"
+The number of inodes. Default: one per 4 MiB of the volume, at most 65536.
+.B growfs.cetra
+can add more later.
+.TP
+.BI \-J " MiB"
+The journal size per node, in MiB. Default 2, reduced on small devices so
+that the journals of all
+.B \-M
+node slots take at most about 5% of the capacity; giving
+.B \-J
+turns that reduction off.
+.B 0
+creates no journals.
+.TP
+.BI \-M " nodes"
+The most nodes that can ever mount the volume (the Node Registry's size).
+Default 64.
+.TP
+.BI \-A " KiB"
+Data alignment in KiB. Every Block Group and its data region start on a
+multiple of it: set it to the storage array's allocation unit (its UNMAP
+granularity) or stripe size. A power of two from 4 to 65536 that divides
+the Block Group size. Default 1024;
+.B 4
+means no alignment. Fixed for the volume's life.
+.TP
+.BR \-U " " 64 | 512 | auto
+The sparse unit, in KiB: how much a first write into a hole or into
+preallocated space allocates or converts at once.
+.B 64
+suits spinning disks,
+.B 512
+flash.
+.B auto
+(the default) lets each node choose from its own device. A mount with
+.BI sparse_unit= value
+changes it later.
+.TP
+.BI \-s " size"
+Format only this much of the device and leave the rest unused until the
+volume is grown with
+.BR growfs.cetra (8).
+Accepts a
+.BR K ,
+.BR M ,
+.B G
+or
+.B T
+suffix; a bare number is MiB. Default: the whole device.
+.TP
+.B \-n
+Dry run: compute and print the layout, write nothing.
+.TP
+.B \-f
+Force: format a device that looks in use. Never overrides a volume a node
+is still heartbeating on.
+.SH EXIT STATUS
+.TP
+.B 0
+The volume was created (or, with
+.BR \-n ,
+the layout computed).
+.TP
+.B 1
+Creating the volume failed.
+.TP
+.B 2
+Bad arguments.
+.TP
+.B 3
+The device could not be used: it cannot be opened, holds something and
+.B \-f
+was not given, or a node is mounted on it.
+.SH EXAMPLES
+.EX
+mkfs.cetra /dev/mapper/36000d31000abcdef0000000000000001
+mkfs.cetra /dev/sdb \-U 64 \-A 4096
+mkfs.cetra /dev/sdb \-n
+.EE
+.SH SEE ALSO
+.BR fsck.cetra (8),
+.BR growfs.cetra (8),
+.BR defrag.cetra (8),
+.BR caw-probe.cetra (8),
+.BR mount (8)
+.PP
+https://cetrafs.com/docs/

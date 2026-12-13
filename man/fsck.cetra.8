@@ -1,0 +1,85 @@
+.\" SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-cetrafs-Proprietary
+.TH FSCK.CETRA 8 "December 2026" "cetrafs" "System Administration"
+.SH NAME
+fsck.cetra \- check and repair a cetrafs volume
+.SH SYNOPSIS
+.B fsck.cetra
+.RB [ \-r | \-\-repair ]
+.RB [ \-\-discard\-journal
+.IR row ]
+.I device
+.br
+.B fsck.cetra \-\-live
+.I device
+.SH DESCRIPTION
+.B fsck.cetra
+checks every structure of a cetrafs volume: the superblock and its
+replica, the Zone Group and Block Group tables, the allocation bitmaps,
+the inode table, every directory, extent tree and extended-attribute
+block, the Node Registry and the journals. Every finding is printed with
+what it concerns.
+.PP
+By default the volume must not be mounted by any node, and nothing is
+written. A volume on which a node is mounted \- this host or another \- is
+refused, unless
+.B \-\-live
+is given.
+.SH OPTIONS
+.TP
+.BR \-r ", " \-\-repair
+Fix the faults that have one answer derivable from the rest of the volume:
+allocation bitmap bits, cached free counts, link counts. Faults with no
+single right answer \- blocks two files both claim, inodes no directory
+reaches, directory entries naming nothing \- are reported and left alone.
+The repair holds the volume's repair claim, so no node can mount it while
+it runs.
+.TP
+.BI \-\-discard\-journal " row"
+Mark the journal of Node Registry row
+.I row
+clean without replaying it. Only for a journal a mount cannot replay
+(an unreadable block): its pending redo is lost, and the blocks it would
+have repaired are reported by the check that follows. Implies
+.BR \-r .
+.TP
+.B \-\-live
+Check a mounted volume, from any node, read-only and without claiming it.
+The volume is walked up to three times, and a finding counts only if
+every walk repeats it, so a peer's write in flight is not reported as
+damage. Cannot be combined with
+.B \-r
+or
+.BR \-\-discard\-journal .
+.SH EXIT STATUS
+.TP
+.B 0
+The volume is clean.
+.TP
+.B 1
+Problems were found and reported (with
+.BR \-r ,
+those left after the repair).
+.TP
+.B 2
+Bad arguments.
+.TP
+.B 3
+The volume could not be examined: the device cannot be opened or read,
+or it is mounted.
+.SH NOTES
+A mount that finds damage at runtime refuses writes to what the damage
+touches and leaves a lasting "needs fsck" mark in the superblock; the
+mark is cleared by a clean run.
+.SH EXAMPLES
+.EX
+fsck.cetra /dev/sdb
+fsck.cetra \-r /dev/sdb
+fsck.cetra \-\-live /dev/mapper/36000d31000abcdef0000000000000001
+.EE
+.SH SEE ALSO
+.BR mkfs.cetra (8),
+.BR growfs.cetra (8),
+.BR defrag.cetra (8),
+.BR caw-probe.cetra (8)
+.PP
+https://cetrafs.com/docs/

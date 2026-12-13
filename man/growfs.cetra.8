@@ -1,0 +1,84 @@
+.\" SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-cetrafs-Proprietary
+.TH GROWFS.CETRA 8 "December 2026" "cetrafs" "System Administration"
+.SH NAME
+growfs.cetra \- grow a cetrafs volume into space its device already has
+.SH SYNOPSIS
+.B growfs.cetra
+.I device
+.RB [ \-s
+.IR size ]
+.RB [ \-N
+.IR inodes ]
+.RB [ \-n ]
+.SH DESCRIPTION
+.B growfs.cetra
+extends a cetrafs volume into space its device already has: a LUN that
+was enlarged on the storage array, or capacity that
+.B "mkfs.cetra \-s"
+left unformatted. Nothing that exists moves; the new Block Groups are
+appended after the current end of the volume.
+.PP
+It works in one of two ways, chosen by where it runs:
+.TP
+.B Live
+On a node that has the volume mounted. The tool writes the new space,
+then hands it to the kernel, which publishes it; every other node picks
+the new size up by itself. Every mounted node must run a build that
+supports live grow, and each node's device must already show the new
+size: rescan the LUN on every node first.
+.TP
+.B Offline
+With the volume unmounted on every node. The tool writes everything
+itself, and refuses if any node is still heartbeating.
+.PP
+Either way the tool holds the volume's repair claim from start to end,
+so no second grow, no repair and (offline) no mount runs alongside it.
+.SH OPTIONS
+.TP
+.BI \-s " size"
+Grow to this size instead of the whole device. Accepts a
+.BR K ,
+.BR M ,
+.B G
+or
+.B T
+suffix; a bare number is MiB, as in
+.BR mkfs.cetra (8).
+.TP
+.BI \-N " inodes"
+The inode count to grow to. Default: what
+.B mkfs.cetra
+would give a volume of the new size, when that is more than the volume has.
+.TP
+.B \-n
+Dry run: compute and print, write nothing.
+.SH EXIT STATUS
+.TP
+.B 0
+The volume was grown (or, with
+.BR \-n ,
+the grow computed).
+.TP
+.B 1
+The grow failed.
+.TP
+.B 2
+Bad arguments.
+.TP
+.B 3
+The device could not be used: it cannot be opened, or the volume is in
+use in a way that forbids the grow (offline with a node heartbeating, or
+another grow or repair holding the volume).
+.SH EXAMPLES
+.EX
+# after enlarging the LUN and rescanning it on every node:
+growfs.cetra /dev/mapper/36000d31000abcdef0000000000000001
+growfs.cetra /dev/sdb \-s 2T \-n
+.EE
+.SH SEE ALSO
+.BR mkfs.cetra (8),
+.BR fsck.cetra (8),
+.BR defrag.cetra (8),
+.BR caw-probe.cetra (8)
+.PP
+https://cetrafs.com/docs/

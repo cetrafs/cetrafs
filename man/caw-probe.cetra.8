@@ -1,0 +1,44 @@
+.\" SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-cetrafs-Proprietary
+.TH CAW-PROBE.CETRA 8 "December 2026" "cetrafs" "System Administration"
+.SH NAME
+caw-probe.cetra \- check whether a device offers atomic COMPARE AND WRITE
+.SH SYNOPSIS
+.B caw-probe.cetra
+.IR device " ..."
+.SH DESCRIPTION
+More than one node can mount a cetrafs volume only if its device offers
+atomic SCSI COMPARE AND WRITE (also called ATS); without it a volume is
+limited to one node.
+.B caw-probe.cetra
+asks the loaded cetrafs module whether each
+.I device
+offers it, and prints the answer.
+.PP
+It runs the module's own probe, on every path of a multipath device, so
+its verdict is the one a mount reaches. Nothing is written to the device,
+the module stays loaded, and mounted volumes keep running.
+.PP
+It must run as root, with the cetrafs module loaded
+.RB ( "modprobe cetrafs" ),
+and it reads the answer from the kernel log.
+.SH EXIT STATUS
+.TP
+.B 0
+Every device offers atomic COMPARE AND WRITE.
+.TP
+.B 1
+At least one device does not.
+.TP
+.B 2
+The probe could not decide: a path did not answer, a name is not a block
+device, the module is not loaded or too old, or not run as root.
+.SH EXAMPLES
+.EX
+caw-probe.cetra /dev/mapper/36000d31000abcdef0000000000000001
+.EE
+.SH SEE ALSO
+.BR mkfs.cetra (8),
+.BR fsck.cetra (8),
+.BR multipath (8)
+.PP
+https://cetrafs.com/docs/

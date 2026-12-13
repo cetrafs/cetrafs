@@ -1,0 +1,46 @@
+.\" SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-cetrafs-Proprietary
+.TH DEFRAG.CETRA 8 "December 2026" "cetrafs" "System Administration"
+.SH NAME
+defrag.cetra \- defragment one file on a mounted cetrafs volume
+.SH SYNOPSIS
+.B defrag.cetra
+.I file
+.SH DESCRIPTION
+.B defrag.cetra
+moves the blocks of a regular file on a mounted cetrafs volume into one
+contiguous run, while the volume stays in use. Holes stay holes and
+preallocated ranges stay preallocated.
+.PP
+The file is opened for writing on purpose: that open takes the file's
+cluster-wide exclusive lock, which is what makes moving its blocks safe
+while other nodes are running. A file another node holds open for
+writing is therefore refused. A file with more extents than one move can
+take is declined.
+.PP
+On success it prints the number of extents before and after, and how
+many blocks it moved.
+.PP
+The module can also defragment files in the background; see the
+operations guide.
+.SH EXIT STATUS
+.TP
+.B 0
+The file was defragmented (or needed nothing).
+.TP
+.B 1
+It failed: the file is held open for writing by another node, is not on
+a cetrafs mount, has too many extents, or the move failed.
+.TP
+.B 2
+Bad arguments.
+.SH EXAMPLES
+.EX
+defrag.cetra /mnt/cetrafs/images/101/vm\-101\-disk\-0.raw
+.EE
+.SH SEE ALSO
+.BR mkfs.cetra (8),
+.BR fsck.cetra (8),
+.BR growfs.cetra (8),
+.BR filefrag (8)
+.PP
+https://cetrafs.com/docs/
