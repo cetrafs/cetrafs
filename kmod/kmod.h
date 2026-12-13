@@ -1510,7 +1510,7 @@ extern const struct dentry_operations cetrafs_dentry_ops;
 
 // defrag.c -- per-file relocation core + automatic background defrag
 struct cetrafs_defrag; /* opaque; owned entirely by defrag.c */
-int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_stats);
+int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_stats, bool braked);
 int cetrafs_defrag_init(struct super_block *sb, struct cetrafs_defrag **out_d);
 void cetrafs_defrag_stop(struct cetrafs_defrag *d);
 void cetrafs_defrag_consider(struct inode *inode, u32 extents, u64 nblocks);
@@ -1520,6 +1520,11 @@ u32 cetrafs_defrag_pin_count(void);
 extern atomic64_t cetrafs_lock_yield_asks;
 extern atomic64_t cetrafs_defrag_yields;
 extern atomic64_t cetrafs_defrag_passes;
+extern atomic64_t cetrafs_defrag_throttle_us, cetrafs_defrag_step_us, cetrafs_defrag_backoffs;
+extern atomic64_t cetrafs_defrag_busy_us, cetrafs_defrag_steps;
+u64 cetrafs_defrag_peak_iops(struct super_block *sb);
+u64 cetrafs_defrag_budget_iops(struct super_block *sb);
+u64 cetrafs_defrag_floor_iops(struct super_block *sb);
 extern atomic64_t cetrafs_defrag_growth_cancels;
 extern atomic64_t cetrafs_defrag_max_step;
 

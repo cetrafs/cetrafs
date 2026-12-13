@@ -630,6 +630,14 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "scrub_inode_readahead: %llu\n", atomic64_read(&cetrafs_scrub_inode_ra));
     seq_printf(m, "defrag_passes: %llu\n", atomic64_read(&cetrafs_defrag_passes));
     seq_printf(m, "defrag_growth_cancels: %llu\n", atomic64_read(&cetrafs_defrag_growth_cancels));
+    seq_printf(m, "defrag_step_us: %llu\n", atomic64_read(&cetrafs_defrag_step_us));
+    seq_printf(m, "defrag_throttle_us: %llu\n", atomic64_read(&cetrafs_defrag_throttle_us));
+    seq_printf(m, "defrag_backoffs: %llu\n", atomic64_read(&cetrafs_defrag_backoffs));
+    seq_printf(m, "defrag_busy_us: %llu\n", atomic64_read(&cetrafs_defrag_busy_us));
+    seq_printf(m, "defrag_steps: %llu\n", atomic64_read(&cetrafs_defrag_steps));
+    seq_printf(m, "defrag_peak_iops: %llu\n", cetrafs_defrag_peak_iops(sb));
+    seq_printf(m, "defrag_budget_iops: %llu\n", cetrafs_defrag_budget_iops(sb));
+    seq_printf(m, "defrag_floor_iops: %llu\n", cetrafs_defrag_floor_iops(sb));
     seq_printf(m, "lock_yield_asks: %llu\n", atomic64_read(&cetrafs_lock_yield_asks));
     seq_printf(m, "defrag_max_step_blocks: %llu\n", atomic64_read(&cetrafs_defrag_max_step));
 

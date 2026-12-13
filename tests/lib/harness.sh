@@ -1111,14 +1111,21 @@ require_module() {
     # allocator, as a 16 KiB thin LUN does.
     [ -w /sys/module/cetrafs/parameters/alloc_align_blocks ] &&
         echo "${CT_ALIGN:-0}" >/sys/module/cetrafs/parameters/alloc_align_blocks
-    # The sparse unit is the mount's, measured from the device (sparse_unit=
-    # auto), and a loop device's answer depends on the filesystem under
-    # its image: pinned to 512 KiB for every suite unless CT_UNIT=<blocks>
+    # The sparse unit is the mount's, from the device's rotational flag
+    # (sparse_unit=auto), and a loop device's flag depends on the box: pinned to 512 KiB for every suite unless CT_UNIT=<blocks>
     # says otherwise (CT_UNIT=16 runs everything with 64 KiB units, as a
     # spinning disk gets). 0 hands it back to the mount, as in production;
     # tests/kernel/sparse_unit_auto.sh does that itself.
     [ -w /sys/module/cetrafs/parameters/convert_unit_blocks ] &&
         echo "${CT_UNIT:-128}" >/sys/module/cetrafs/parameters/convert_unit_blocks
+    # The background defrag's brakes wait out other I/O and keep to an
+    # IOPS budget: the suites that turn the janitor on wait for a pass
+    # while their own I/O runs, and time it against their budget. Off for
+    # them; tests/kernel/defrag_throttle.sh turns them on.
+    [ -w /sys/module/cetrafs/parameters/auto_defrag_max_iops ] &&
+        echo 1000000 >/sys/module/cetrafs/parameters/auto_defrag_max_iops &&
+        echo 0 >/sys/module/cetrafs/parameters/auto_defrag_busy_pct &&
+        echo 0 >/sys/module/cetrafs/parameters/auto_defrag_backoff_pct
     CT_DMESG_MARK="${CT_DMESG_MARK:-$(dmesg_mark)}"
     ct_snapshot_params
     return 0

@@ -1455,6 +1455,49 @@ randread, install and boot did not move. Regression suite:
 a non-rotational loop device, the widening of a preallocated write). The
 harness pins the unit for every other suite (`CT_UNIT`, default 512 KiB).
 
+## 43. Background defrag keeps between a floor and a ceiling
+
+A background pass (`auto_defrag=1`) used to run flat out, its only brake
+a fixed delay between steps. The disk is the VMs': now a pass uses what
+they leave, between two lines it never crosses
+(`cetrafs_defrag_throttle()`, between steps, locks dropped):
+
+- the CEILING while the device is quiet: `auto_defrag_max_iops`, or 25%
+  of the most requests per second this node has seen the device complete
+  (`auto_defrag_iops_pct`), learnt from the steps' first 100 ms;
+- the FLOOR while it is busy: `auto_defrag_min_iops`, or 2% of that peak
+  (`auto_defrag_floor_pct`, at least 20). Never nothing: a datastore that
+  is always busy is still tidied.
+
+Busy is other I/O on this node above 5% of the peak while the pass is
+idle, or -- a peer's load, which no counter here sees -- the pass's own
+requests costing twice their quiet time. The pass counts its own work in
+4 KiB operations: counted in requests, a step over 64 KiB fragments was a
+dozen, under any floor, and the brakes never engaged while the pass
+seeked 5 MB/s through a busy spinning disk. `defrag.cetra` is not braked.
+
+**Measured** (spinning-disk NAS, one node; steady 16 KiB random load,
+70% reads, on a 2 GiB image; the janitor on another 2 GiB image of
+32,752 extents; 2 minutes a round; peak learnt ~10,000/s, so ceiling
+~2,500 and floor ~200 operations/s):
+
+| | load IOPS r/w, cycle 1 | cycle 2 | defrag moved, 2 min |
+|---|---|---|---|
+| defrag off | 1,976 / 849 | 2,455 / 1,054 | 0 |
+| floor and ceiling (defaults) | 2,357 / 1,013 | 1,856 / 797 | 44 / 55 MiB |
+| unbraked | 1,793 / 771 | 2,508 / 1,076 | 310 / 185 MiB |
+| no load: defaults / unbraked | | | 364 / >= 512 MiB |
+
+Under load the defaults move 5x less and spend the round held at the
+floor and the ceiling; idle, they move ~3 MB/s. What the load gains is
+not shown here: it swings +-25% with the array's cache from round to
+round, in both directions (TODO.md). Earlier designs, measured the same
+way: a fixed 20% duty cycle cost the load as much as no brake at all
+(the array's cache, not its disk time, was what the pass took). Suite:
+`tests/kernel/defrag_throttle.sh` (each line, busy and the floor, the
+backoff, a pause ended by an open, an unlink; the harness turns the
+brakes off for every other suite).
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

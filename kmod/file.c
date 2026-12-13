@@ -11789,7 +11789,7 @@ static long cetrafs_defrag_ioctl(struct file *file, struct cetrafs_defrag_stats 
     ret = cetrafs_lock_defrag_begin(inode);
     if (ret)
         goto out_drop_write;
-    ret = cetrafs_defrag_inode(inode, &stats);
+    ret = cetrafs_defrag_inode(inode, &stats, false);
     cetrafs_lock_defrag_end(inode);
 
     if (ret == 0 && uarg && copy_to_user(uarg, &stats, sizeof(stats)))

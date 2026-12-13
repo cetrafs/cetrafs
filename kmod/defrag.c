@@ -58,6 +58,7 @@
 #include <linux/ktime.h>
 #include <linux/math64.h>
 #include <linux/minmax.h>
+#include <linux/part_stat.h>
 #include <linux/slab.h>
 #include <linux/sort.h>
 #include <linux/string.h>
@@ -899,12 +900,357 @@ out:
     return ret;
 }
 
+/* ---- the background pass's brake ------------------------------------ */
+
+struct cetrafs_defrag {
+    struct workqueue_struct *wq;
+    /*
+     * The device's quiet cost of one defrag request (ns): the lowest a
+     * step has measured, falling at once to any lower one, and rising by
+     * 1/1024 of itself each step above it (doubling takes ~700 steps,
+     * ~350 MiB moved), so a baseline caught low by a cache hit recovers
+     * without contention teaching it to call itself quiet. Rising by a
+     * share of the GAP did exactly that: under a 100x cost it climbed
+     * ~40% a step and the backoff was gone within a few
+     * (tests/kernel/defrag_throttle.sh's open round).
+     */
+    u64 base_ns;
+    /* The most requests per second this node has seen the device
+     * complete, everyone's together, since the mount: what the auto
+     * budget and the busy line are shares of. */
+    u64 peak_iops;
+    /* Steps' requests and time added up until they cover 100 ms: a step
+     * on a fast device takes a millisecond or two, too short to judge a
+     * rate by, and a peak learnt only from long steps stayed 0 there --
+     * the ceiling sat at its minimum and a pass on an 8 MiB file took
+     * 30 s (tests/kernel/defrag_throttle.sh round 3). */
+    u64 acc_ios, acc_ns;
+    /* The ceiling and floor the last pause used (procfs). */
+    u64 budget_iops;
+    u64 floor_iops;
+    /* One pass at a time per mount (an ordered queue): no lock. */
+};
+
+/*
+ * The disk is the VMs'; a background pass uses what they leave, between
+ * two lines it never crosses. Between its steps, locks dropped, it:
+ *   - on a quiet device, keeps to the CEILING: auto_defrag_max_iops, or
+ *     when that is 0, auto_defrag_iops_pct of the most requests per second
+ *     this node has seen the device complete -- a flash array's peak is
+ *     large and the pass runs nearly unbraked, a spinning disk's is small;
+ *   - on a busy device, drops to the FLOOR: auto_defrag_min_iops, or when
+ *     that is 0, auto_defrag_floor_pct of the peak. Never nothing: a
+ *     datastore that is always busy is still tidied, slowly.
+ * Busy is the requests the device completes while the pass is idle,
+ * above auto_defrag_busy_pct of the peak -- this node's I/O only. A
+ * peer's shows as the pass's own requests taking longer than on a quiet
+ * device (auto_defrag_backoff_pct of the baseline), which counts as busy
+ * too. The pass's own I/O is counted in 4 KiB operations, each block it
+ * reads or writes one; the peak is the device's requests per second,
+ * which on a device serving larger requests errs towards a lower line.
+ * The explicit ioctl is not braked: its caller asked for the move now.
+ */
+static unsigned int cetrafs_auto_defrag_max_iops;
+module_param_named(auto_defrag_max_iops, cetrafs_auto_defrag_max_iops, uint, 0644);
+MODULE_PARM_DESC(auto_defrag_max_iops,
+                 "background defrag's ceiling in 4 KiB operations/s on a quiet device (default 0: auto_defrag_iops_pct of the peak seen)");
+static unsigned int cetrafs_auto_defrag_iops_pct = 25;
+module_param_named(auto_defrag_iops_pct, cetrafs_auto_defrag_iops_pct, uint, 0644);
+MODULE_PARM_DESC(auto_defrag_iops_pct,
+                 "with auto_defrag_max_iops=0, background defrag's ceiling as a % of the device's peak requests/s (default 25)");
+static unsigned int cetrafs_auto_defrag_min_iops;
+module_param_named(auto_defrag_min_iops, cetrafs_auto_defrag_min_iops, uint, 0644);
+MODULE_PARM_DESC(auto_defrag_min_iops,
+                 "background defrag's floor in 4 KiB operations/s on a busy device (default 0: auto_defrag_floor_pct of the peak seen)");
+static unsigned int cetrafs_auto_defrag_floor_pct = 2;
+module_param_named(auto_defrag_floor_pct, cetrafs_auto_defrag_floor_pct, uint, 0644);
+MODULE_PARM_DESC(auto_defrag_floor_pct,
+                 "with auto_defrag_min_iops=0, background defrag's floor as a % of the device's peak requests/s (default 2)");
+static unsigned int cetrafs_auto_defrag_busy_pct = 5;
+module_param_named(auto_defrag_busy_pct, cetrafs_auto_defrag_busy_pct, uint, 0644);
+MODULE_PARM_DESC(auto_defrag_busy_pct,
+                 "background defrag drops to its floor while other I/O exceeds this % of the device's peak requests/s (default 5, 0: never)");
+static unsigned int cetrafs_auto_defrag_backoff_pct = 200;
+module_param_named(auto_defrag_backoff_pct, cetrafs_auto_defrag_backoff_pct, uint, 0644);
+MODULE_PARM_DESC(auto_defrag_backoff_pct,
+                 "background defrag drops to its floor once its I/O takes this % of the quiet time -- a peer's load (default 200, 0: off)");
+
+#define CETRAFS_DEFRAG_IOPS_FLOOR 50U       /* the automatic ceiling, at least */
+#define CETRAFS_DEFRAG_MIN_FLOOR 20U        /* the automatic floor, at least */
+#define CETRAFS_DEFRAG_BUSY_FLOOR 20U       /* other I/O below this per second is never busy */
+#define CETRAFS_DEFRAG_PAUSE_MAX_MS 2000U   /* one pause at the ceiling, at most */
+#define CETRAFS_DEFRAG_FLOOR_MAX_MS 30000U  /* one pause at the floor, at most */
+#define CETRAFS_DEFRAG_COMMIT_REQS 4U       /* a step's commit, in requests: journal, record, tree */
+#define CETRAFS_DEFRAG_POLL_MS 100U         /* how often a pause looks for a stop */
+#define CETRAFS_DEFRAG_WINDOW_MS 50U        /* the shortest look at the device's other I/O */
+#define CETRAFS_DEFRAG_RECHECK_MS 250U      /* the window of each look while busy */
+
+/* TEST ONLY: every measured request costs this many times its real
+ * time (100 = as measured) once a pass has set the baseline -- device
+ * contention, on demand, for tests/kernel/defrag_throttle.sh. */
+static unsigned int cetrafs_defrag_fake_cost_pct;
+cetrafs_test_param(defrag_fake_cost_pct, cetrafs_defrag_fake_cost_pct, uint, 0644);
+MODULE_PARM_DESC(defrag_fake_cost_pct, "TEST ONLY: background defrag's measured I/O cost is scaled by this % (0: as measured)");
+
+/* TEST ONLY: a pause sleeps its whole length without looking for a
+ * stop -- the control of tests/kernel/defrag_throttle.sh's open round. */
+static bool cetrafs_defrag_pause_deaf;
+cetrafs_test_param(defrag_pause_deaf, cetrafs_defrag_pause_deaf, bool, 0644);
+MODULE_PARM_DESC(defrag_pause_deaf, "TEST ONLY: a background defrag pause ignores a stop until it ends");
+
+/* Background passes' steps and their time, the time paused at the
+ * ceiling and at the floor -- a busy device (us), and the steps a peer's
+ * load (the backoff) sent to the floor (procfs info). */
+atomic64_t cetrafs_defrag_steps = ATOMIC64_INIT(0);
+atomic64_t cetrafs_defrag_step_us = ATOMIC64_INIT(0);
+atomic64_t cetrafs_defrag_throttle_us = ATOMIC64_INIT(0);
+atomic64_t cetrafs_defrag_busy_us = ATOMIC64_INIT(0);
+atomic64_t cetrafs_defrag_backoffs = ATOMIC64_INIT(0);
+
+/* One step's measurements. */
+struct cetrafs_defrag_meter {
+    u64 t0;      /* the step's start */
+    u64 ios0;    /* the device's completed requests then */
+    u64 io_ns;   /* the copy's reads and writes, waited for */
+    u32 io_reqs; /* ...as requests: each contiguous source run, plus the write */
+    u32 blocks;  /* blocks copied */
+};
+
+/* Requests the device has completed, reads and writes, everyone's on
+ * this node. */
+static u64 cetrafs_defrag_dev_ios(struct super_block *sb)
+{
+    return part_stat_read(sb->s_bdev, ios[STAT_READ]) + part_stat_read(sb->s_bdev, ios[STAT_WRITE]);
+}
+
+static void cetrafs_defrag_meter_start(struct super_block *sb, struct cetrafs_defrag_meter *m)
+{
+    *m = (struct cetrafs_defrag_meter) {.t0 = ktime_get_ns(), .ios0 = cetrafs_defrag_dev_ios(sb)};
+}
+
+u64 cetrafs_defrag_peak_iops(struct super_block *sb)
+{
+    struct cetrafs_defrag *d = cetrafs_sb_get_defrag(sb);
+
+    return d ? READ_ONCE(d->peak_iops) : 0;
+}
+
+u64 cetrafs_defrag_budget_iops(struct super_block *sb)
+{
+    struct cetrafs_defrag *d = cetrafs_sb_get_defrag(sb);
+
+    return d ? READ_ONCE(d->budget_iops) : 0;
+}
+
+u64 cetrafs_defrag_floor_iops(struct super_block *sb)
+{
+    struct cetrafs_defrag *d = cetrafs_sb_get_defrag(sb);
+
+    return d ? READ_ONCE(d->floor_iops) : 0;
+}
+
+/* Contiguous runs in a batch's source list: on a spinning disk each is a
+ * seek, and their count is what a request's cost is averaged over. */
+static u32 cetrafs_defrag_lba_runs(const sector_t *lba, u32 n)
+{
+    u32 i, runs = n ? 1 : 0;
+
+    for (i = 1; i < n; i++)
+        if (lba[i] != lba[i - 1] + 1)
+            runs++;
+    return runs;
+}
+
+/* TEST ONLY: a background pass goes on moving a file that was
+ * unlinked under it -- the control of tests/kernel/defrag_throttle.sh's
+ * unlink round. */
+static bool cetrafs_defrag_ignore_unlink;
+cetrafs_test_param(defrag_ignore_unlink, cetrafs_defrag_ignore_unlink, bool, 0644);
+MODULE_PARM_DESC(defrag_ignore_unlink, "TEST ONLY: background defrag goes on moving a file unlinked under it");
+
+/*
+ * A background pass on a file nobody can reach any more is I/O spent on
+ * blocks about to be freed, and the pin holds the file -- and its space
+ * -- until the pass ends: deleting an image mid-pass gave nothing back
+ * for as long as the (braked, so long) pass went on. Fresh record or
+ * this node's inode, whichever says so first.
+ */
+static bool cetrafs_defrag_unlinked(struct inode *inode, const cetrafs_inode_t *raw)
+{
+    return (inode->i_nlink == 0 || cetrafs_le32(raw->nlink) == 0) && !READ_ONCE(cetrafs_defrag_ignore_unlink);
+}
+
+/* A stop the next step would act on: an unmount, a fence, a peer's ask
+ * (YIELD in the record), this node's own, or the file unlinked. Polled
+ * while paused. */
+static bool cetrafs_defrag_pause_broken(struct super_block *sb, struct inode *inode, cetrafs_inode_t *raw)
+{
+    if (cetrafs_sb_defrag_draining(sb) || cetrafs_sb_is_fenced(sb) || cetrafs_lock_defrag_stop_asked(inode))
+        return true;
+    /* A peer swaps YIELD into the record and waits lock_yield_wait_ms for
+     * the pass to stop; a pause that did not look would spend its wait. */
+    if (cetrafs_defrag_read_raw(sb, inode, raw))
+        return true; /* the next step's own read reports it */
+    return cetrafs_le32(raw->lock_mode) == CETRAFS_LOCK_YIELD || cetrafs_defrag_unlinked(inode, raw);
+}
+
+/* The pause that keeps a step of @ios requests, which took @step_ns,
+ * to @iops per second, at most @cap_ms. */
+static u64 cetrafs_defrag_pause_for(u64 ios, u64 step_ns, u64 iops, u32 cap_ms)
+{
+    u64 need = div64_u64(ios * NSEC_PER_SEC, max_t(u64, iops, 1));
+
+    return need > step_ns ? min_t(u64, need - step_ns, (u64) cap_ms * NSEC_PER_MSEC) : 0;
+}
+
+/*
+ * After a background step, locks dropped: pause as the two lines say.
+ * @raw is the pass's record buffer, used to poll for a stop; the next
+ * step re-reads it before relying on it. A stop ends the pause; the next
+ * step acts on it.
+ */
+static void cetrafs_defrag_throttle(struct super_block *sb, struct inode *inode, cetrafs_inode_t *raw,
+                                    const struct cetrafs_defrag_meter *m)
+{
+    struct cetrafs_defrag *d = cetrafs_sb_get_defrag(sb);
+    u64 now = ktime_get_ns(), step_ns = max_t(u64, now - m->t0, 1);
+    u64 step_ios = cetrafs_defrag_dev_ios(sb) - m->ios0;
+    u64 peak, ceiling, floor, own, busy_line, win_t, win_ios, polls = 0, quiet_at, floor_at, look_at, busy_from = 0;
+    u32 max_iops = READ_ONCE(cetrafs_auto_defrag_max_iops);
+    u32 min_iops = READ_ONCE(cetrafs_auto_defrag_min_iops);
+    u32 busy_pct = READ_ONCE(cetrafs_auto_defrag_busy_pct);
+    u32 backoff = READ_ONCE(cetrafs_auto_defrag_backoff_pct);
+    u32 fake = READ_ONCE(cetrafs_defrag_fake_cost_pct);
+    bool deaf = READ_ONCE(cetrafs_defrag_pause_deaf), peer_busy = false;
+
+    if (!d)
+        return;
+    atomic64_inc(&cetrafs_defrag_steps);
+    atomic64_add(div_u64(step_ns, NSEC_PER_USEC), &cetrafs_defrag_step_us);
+
+    /* What the device did during the steps, everyone's: a peak, once
+     * they add up to 100 ms. Until then -- a mount's first 100 ms of
+     * moving -- the automatic ceiling does not hold the pass back: it is
+     * measuring the device, and a fast one must not be budgeted as a
+     * slow one. */
+    peak = READ_ONCE(d->peak_iops);
+    d->acc_ios += step_ios;
+    d->acc_ns += step_ns;
+    if (d->acc_ns >= 100 * NSEC_PER_MSEC) {
+        peak = max_t(u64, peak, div64_u64(d->acc_ios * NSEC_PER_SEC, d->acc_ns));
+        d->acc_ios = 0;
+        d->acc_ns = 0;
+    }
+    /* The two lines, the floor never above the ceiling. */
+    if (max_iops)
+        ceiling = max_iops;
+    else if (!peak)
+        ceiling = U32_MAX; /* still learning the device */
+    else
+        ceiling = max_t(u64, div_u64(peak * READ_ONCE(cetrafs_auto_defrag_iops_pct), 100), CETRAFS_DEFRAG_IOPS_FLOOR);
+    floor = min_iops ? min_iops : max_t(u64, div_u64(peak * READ_ONCE(cetrafs_auto_defrag_floor_pct), 100),
+                                        CETRAFS_DEFRAG_MIN_FLOOR);
+    floor = min_t(u64, floor, ceiling);
+    WRITE_ONCE(d->budget_iops, ceiling);
+    WRITE_ONCE(d->floor_iops, floor);
+
+    /* A peer's load: the pass's own requests slower than on a quiet device. */
+    if (m->io_reqs) {
+        u64 cost = div_u64(m->io_ns, m->io_reqs), base = READ_ONCE(d->base_ns);
+
+        if (fake && base)
+            cost = div_u64(cost * fake, 100); /* TEST ONLY */
+        if (!base || cost < base)
+            WRITE_ONCE(d->base_ns, max_t(u64, cost, 1));
+        else
+            WRITE_ONCE(d->base_ns, min_t(u64, cost, base + max_t(u64, base >> 10, 1)));
+        if (base && backoff && cost * 100 > (u64) base * backoff) {
+            peer_busy = true;
+            atomic64_inc(&cetrafs_defrag_backoffs);
+        }
+    }
+
+    /*
+     * Go on at the ceiling's time if the device is quiet, at the floor's
+     * whatever it is. While the pass is idle every request the device
+     * completes is someone else's (less this pause's own record polls):
+     * that is the look. A busy look looks again, until the floor's time.
+     */
+    /*
+     * Both lines count the pass's OWN operations, each 4 KiB it read or
+     * wrote one, as a disk's IOPS are quoted -- plus a few for the
+     * commit's journal and record. Not requests: a step over 64 KiB
+     * fragments is a dozen of them, and a floor of 198 requests a second
+     * never held back a pass seeking 5 MB/s through a busy spinning
+     * disk (2026-12-13). Not everyone's either: counting the load's
+     * would starve the floor exactly when the device is busiest.
+     */
+    own = 2 * (u64) m->blocks + CETRAFS_DEFRAG_COMMIT_REQS;
+    quiet_at = now + cetrafs_defrag_pause_for(own, step_ns, ceiling, CETRAFS_DEFRAG_PAUSE_MAX_MS);
+    floor_at = now + cetrafs_defrag_pause_for(own, step_ns, floor, CETRAFS_DEFRAG_FLOOR_MAX_MS);
+    if (busy_pct)
+        quiet_at = max_t(u64, quiet_at, now + (u64) CETRAFS_DEFRAG_WINDOW_MS * NSEC_PER_MSEC);
+    quiet_at = min_t(u64, quiet_at, floor_at);
+    if (floor_at - now < NSEC_PER_MSEC || (!busy_pct && !peer_busy && quiet_at - now < NSEC_PER_MSEC)) {
+        WRITE_ONCE(d->peak_iops, peak);
+        return; /* nothing to wait for */
+    }
+    busy_line = max_t(u64, div_u64(peak * busy_pct, 100), CETRAFS_DEFRAG_BUSY_FLOOR);
+    look_at = quiet_at;
+    win_t = now;
+    win_ios = cetrafs_defrag_dev_ios(sb);
+    for (;;) {
+        u64 t = ktime_get_ns(), others, rate;
+
+        if (t >= floor_at)
+            break;
+        if (t < look_at) {
+            msleep(max_t(u64, 1, min_t(u64, div_u64(look_at - t, NSEC_PER_MSEC), CETRAFS_DEFRAG_POLL_MS)));
+            if (!deaf && cetrafs_defrag_pause_broken(sb, inode, raw))
+                break;
+            polls++;
+            continue;
+        }
+        if (!peer_busy) {
+            if (!busy_pct)
+                break;
+            others = cetrafs_defrag_dev_ios(sb) - win_ios;
+            others = others > polls ? others - polls : 0;
+            rate = div64_u64(others * NSEC_PER_SEC, max_t(u64, t - win_t, 1));
+            if (t - win_t >= 200 * NSEC_PER_MSEC)
+                peak = max_t(u64, peak, rate); /* a busy device is a peak too */
+            if (rate <= busy_line)
+                break;
+        }
+        /* Busy: counted as it goes, so procfs shows a pass held at its
+         * floor while it is. */
+        if (busy_from)
+            atomic64_add(div_u64(t - busy_from, NSEC_PER_USEC), &cetrafs_defrag_busy_us);
+        busy_from = t;
+        busy_line = max_t(u64, div_u64(peak * busy_pct, 100), CETRAFS_DEFRAG_BUSY_FLOOR);
+        win_t = t;
+        win_ios = cetrafs_defrag_dev_ios(sb);
+        polls = 0;
+        look_at = min_t(u64, t + (u64) CETRAFS_DEFRAG_RECHECK_MS * NSEC_PER_MSEC, floor_at);
+    }
+    WRITE_ONCE(d->peak_iops, peak);
+    {
+        u64 t = ktime_get_ns();
+
+        if (busy_from)
+            atomic64_add(div_u64(t - busy_from, NSEC_PER_USEC), &cetrafs_defrag_busy_us);
+        atomic64_add(div_u64((busy_from ? busy_from : t) - now, NSEC_PER_USEC), &cetrafs_defrag_throttle_us);
+    }
+}
+
 /*
  * The relocation core, shared by the explicit ioctl and the background
  * worker. Caller must already hold the defrag pin
  * (cetrafs_lock_defrag_begin()). Incremental: see the file header.
+ * @braked: pause between steps as cetrafs_defrag_throttle() says (the
+ * background pass; the ioctl's caller asked for the move now).
  */
-int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_stats)
+int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_stats, bool braked)
 {
     struct super_block *sb = inode->i_sb;
     struct cetrafs_ext_list el;
@@ -944,6 +1290,7 @@ int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_s
      * blocks to another file, and the commit published them anyway.
      */
     struct cetrafs_resv_span dst_span = {.link = LIST_HEAD_INIT(dst_span.link)};
+    struct cetrafs_defrag_meter meter = {0};
     int ret;
 
     el.cap = CETRAFS_DEFRAG_MAX_EXTENTS;
@@ -1081,6 +1428,7 @@ int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_s
             msleep(cetrafs_defrag_step_delay_ms); /* test-only: the lock is NOT held here, which is the point */
 
         /* The step below frees the old physical blocks. */
+        cetrafs_defrag_meter_start(sb, &meter);
         cetrafs_defrag_inode_lock_drained(inode);
 
         /* A buffered or mapped store into a preallocated block is data
@@ -1104,6 +1452,13 @@ int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_s
         ret = cetrafs_defrag_read_raw(sb, inode, &raw);
         if (ret || cetrafs_le64(raw.generation) != cetrafs_inode_get_generation(inode)) {
             ret = ret ? ret : -ESTALE;
+            cetrafs_defrag_inode_unlock(inode);
+            goto out_free_tail;
+        }
+        /* Unlinked since the pass began: a background pass stops (the
+         * ioctl's caller holds the file open and asked for this move). */
+        if (braked && cetrafs_defrag_unlinked(inode, &raw)) {
+            ret = -ESTALE;
             cetrafs_defrag_inode_unlock(inode);
             goto out_free_tail;
         }
@@ -1279,7 +1634,7 @@ int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_s
          */
         b = moved;
         while (b < step_end && !ret) {
-            u64 bb = b, ce_off = 0;
+            u64 bb = b, ce_off = 0, t_io;
             u32 ce = 0, nb = 0, i;
             u32 lim = READ_ONCE(cetrafs_defrag_copy_serial) ? 1 : CETRAFS_DEFRAG_STEP_BLOCKS;
 
@@ -1324,6 +1679,7 @@ int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_s
                 continue;
 
             /* Forced-fresh reads of every source block, as one batch. */
+            t_io = ktime_get_ns();
             ret = cetrafs_bread_uncached_list(sb, copy_lba, nb, copy_src);
             if (ret)
                 break;
@@ -1376,6 +1732,9 @@ int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_s
                 brelse(copy_src[i]);
                 copy_src[i] = NULL;
             }
+            meter.io_ns += ktime_get_ns() - t_io;
+            meter.io_reqs += cetrafs_defrag_lba_runs(copy_lba, nb) + 1;
+            meter.blocks += nb;
         }
         if (ret) {
             cetrafs_defrag_inode_unlock(inode);
@@ -1525,6 +1884,8 @@ int cetrafs_defrag_inode(struct inode *inode, struct cetrafs_defrag_stats *out_s
 
         cetrafs_defrag_inode_unlock(inode);
         cond_resched();
+        if (braked && moved < nblocks)
+            cetrafs_defrag_throttle(sb, inode, &raw, &meter);
     }
 
     /* Done: the file lives in order on the destination's runs. Old tree meta (the
@@ -1591,10 +1952,6 @@ out_done:
 }
 
 /* ---- automatic background defrag ------------------------------------ */
-
-struct cetrafs_defrag {
-    struct workqueue_struct *wq;
-};
 
 /* Requests that found their inode number reused by another file. */
 atomic64_t cetrafs_defrag_stale_reqs = ATOMIC64_INIT(0);
@@ -1669,7 +2026,7 @@ static void cetrafs_defrag_worker(struct work_struct *work)
             bool grew;
 
             atomic64_inc(&cetrafs_defrag_passes);
-            ret = cetrafs_defrag_inode(inode, &stats);
+            ret = cetrafs_defrag_inode(inode, &stats, true);
             /* Cancelled because the file grew under the move: a backup
              * archive or a qcow2 still being written. Every pass then
              * allocated a full-size run, moved a step, freed it and was

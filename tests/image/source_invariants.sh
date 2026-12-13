@@ -731,6 +731,12 @@ auto_defrag_min_pct:defrag trigger threshold (performance)
 auto_defrag_quiet_secs:defrag quiet period (performance)
 auto_defrag_min_extents:defrag trigger threshold (performance)
 auto_defrag_min_mib:defrag trigger threshold (performance)
+auto_defrag_max_iops:background defrag rate ceiling (performance)
+auto_defrag_iops_pct:background defrag automatic ceiling (performance)
+auto_defrag_min_iops:background defrag floor (performance)
+auto_defrag_floor_pct:background defrag automatic floor (performance)
+auto_defrag_busy_pct:background defrag busy-device line (performance)
+auto_defrag_backoff_pct:background defrag latency backoff (performance)
 auto_defrag_max_avg_kib:defrag trigger threshold (performance)
 auto_defrag_interval_secs:defrag rate limit (performance); bounded by its ops
 bg_sweep_min_secs:rate limit of a statistics sweep (performance)
@@ -3848,7 +3854,7 @@ rm -rf "$TK_P"
 # the scan above. So every parameter outside the lock is a production
 # tunable named here; a new one fails until it is judged and listed.
 TK_PROD="alloc_align_blocks alloc_run_blocks alloc_run_max_blocks auto_defrag auto_defrag_interval_secs auto_defrag_max_avg_kib
-auto_defrag_min_extents auto_defrag_min_mib auto_defrag_min_pct
+auto_defrag_backoff_pct auto_defrag_busy_pct auto_defrag_floor_pct auto_defrag_iops_pct auto_defrag_max_iops auto_defrag_min_extents auto_defrag_min_iops auto_defrag_min_mib auto_defrag_min_pct
 auto_defrag_quiet_secs bg_sweep_min_secs caw_probe caw_probe_now dio_fill_holes ext_cache handback_discard_mib handback_grace_secs hb_interval_secs lock_yield_wait_ms
 node_uuid own_claim_resweep_secs pf_drain_min_ms pf_full_backoff_ms prezero_idle_secs prezero_units scrub scrub_gap_secs scrub_interval_secs
 space_wait_secs stale_secs trim_quarantine_secs log_events"
