@@ -381,7 +381,7 @@ static void cetrafs_pz_work(struct work_struct *w)
 {
     struct cetrafs_prezero *p = container_of(to_delayed_work(w), struct cetrafs_prezero, dwork);
     unsigned int idle = clamp(READ_ONCE(cetrafs_prezero_idle_secs), 1U, 86400U);
-    u32 unit = cetrafs_sparse_unit_size(), target = cetrafs_pz_target();
+    u32 unit = cetrafs_sparse_unit_size(p->sb), target = cetrafs_pz_target();
     bool held;
 
     if (!unit || !target) {

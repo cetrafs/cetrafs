@@ -949,6 +949,11 @@ struct cetrafs_sb_info {
     /* Data placement alignment in blocks, from the device at mount
      * (cetrafs_alloc_align_probe()); 0 before it is set reads as 1. */
     u32 alloc_align;
+    /* The sparse/convert unit in blocks (sparse_unit=, or from the device:
+     * cetrafs_unit_auto()); 0 before it is set reads as 512 KiB.
+     * unit_stated: the option named it. */
+    u32 unit_blocks;
+    bool unit_stated;
 
 
 
@@ -2206,10 +2211,11 @@ struct cetrafs_fc_info {
     bool inline_discard;  /* discard */
     bool posix_lock_local; /* localposixlocks */
     bool fsync_times;      /* fsynctimes */
+    u32 sparse_unit;       /* sparse_unit=: blocks, 0 = auto */
     /* Which of the above were STATED, rather than defaulted: only a
      * stated option can be "asked for and not in force". */
     bool file_lock_set, errors_set, corruption_set, nodiscard_set, discard_set, posix_lock_local_set,
-        fsync_times_set;
+        fsync_times_set, sparse_unit_set;
     bool filled; /* fill_super ran: a new mount, not a second one of a mounted device */
 };
 
@@ -3618,6 +3624,8 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
             sbi->corruption_stop = fci ? fci->corruption_stop : false;
             sbi->posix_lock_local = fci && fci->posix_lock_local;
             sbi->fsync_times = fci && fci->fsync_times;
+            sbi->unit_stated = fci && fci->sparse_unit_set && fci->sparse_unit;
+            sbi->unit_blocks = sbi->unit_stated ? fci->sparse_unit : 0;
             sbi->discard_enabled = !(fci && fci->nodiscard);
 
             /* The operator's REQUESTED mode. May be overridden below by the
@@ -4619,6 +4627,11 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
             return -EIO;
         }
     }
+    /* The sparse unit: the option's, else the device's (cetrafs_unit_auto()). */
+    if (!sbi->unit_stated)
+        sbi->unit_blocks = cetrafs_unit_auto(sb);
+    pr_info("%s: sparse unit %u KiB (%s)\n", sb->s_id, sbi->unit_blocks * 4,
+            sbi->unit_stated ? "sparse_unit=" : cetrafs_sb_rotational(sb) ? "a rotational device" : "a non-rotational device");
     brelse(bh);
     pr_info("mounted OK: Z=%u, B=%u, bg_size=%llu blocks, data@%llu, node_id=%u\n", sbi->zg_count, sbi->layout->bg_count,
             (unsigned long long) sbi->bg_size_blocks, (unsigned long long) sbi->bg_regions_start, sbi->node_id);
@@ -8731,6 +8744,20 @@ struct cetrafs_pool_claim *cetrafs_sb_pool_claim(struct super_block *sb)
     return &((struct cetrafs_sb_info *) sb->s_fs_info)->pool_claim;
 }
 
+u32 cetrafs_sb_unit_blocks(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    return sbi && sbi->unit_blocks ? sbi->unit_blocks : 128;
+}
+
+bool cetrafs_sb_unit_stated(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    return sbi && sbi->unit_stated;
+}
+
 u32 cetrafs_sb_alloc_align(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
@@ -10088,7 +10115,16 @@ enum cetrafs_param {
     Opt_discard,
     Opt_localposixlocks,
     Opt_fsynctimes,
+    Opt_sparse_unit,
 };
+
+/* sparse_unit=: the unit a first write into a hole or into preallocated
+ * space takes, in blocks; auto measures the device at mount. */
+static const struct constant_table cetrafs_param_sparse_unit[] = {
+    {"auto", 0},
+    {"64", 16},
+    {"512", 128},
+    {}};
 
 /* errors=: what a fatal error does (docs/internal/ERRORS.md, kind 3).
  * There is deliberately no "continue". */
@@ -10131,6 +10167,10 @@ static const struct fs_parameter_spec cetrafs_fs_parameters[] = {
      * the times to writeback, as fdatasync does; data, size and extents
      * are durable either way. Per node, mount-time only. */
     fsparam_flag("fsynctimes", Opt_fsynctimes),
+    /* The sparse unit: 64 or 512 (KiB), or auto (default) -- from the
+     * device: 64 if it says it is rotational, 512 if not
+     * (cetrafs_unit_auto()). Per node, mount-time only. */
+    fsparam_enum("sparse_unit", Opt_sparse_unit, cetrafs_param_sparse_unit),
     {}};
 
 static int cetrafs_parse_param(struct fs_context *fc, struct fs_parameter *param)
@@ -10169,6 +10209,10 @@ static int cetrafs_parse_param(struct fs_context *fc, struct fs_parameter *param
         fci->fsync_times = true;
         fci->fsync_times_set = true;
         break;
+    case Opt_sparse_unit:
+        fci->sparse_unit = result.uint_32;
+        fci->sparse_unit_set = true;
+        break;
     case Opt_discard:
         fci->inline_discard = true;
         fci->discard_set = true;
@@ -10206,6 +10250,8 @@ static bool cetrafs_opts_unmet(const struct cetrafs_fc_info *fci, const struct c
         *what = "localposixlocks";
     else if (fci->fsync_times_set && !sbi->fsync_times)
         *what = "fsynctimes";
+    else if (fci->sparse_unit_set && fci->sparse_unit && (!sbi->unit_stated || fci->sparse_unit != sbi->unit_blocks))
+        *what = fci->sparse_unit == 16 ? "sparse_unit=64" : "sparse_unit=512";
     else
         return false;
     return true;

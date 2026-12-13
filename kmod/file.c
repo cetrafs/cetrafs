@@ -7256,10 +7256,24 @@ MODULE_PARM_DESC(pending_race_delay_ms, "TEST ONLY: stall get_block after the tr
  * Both are added under invalidate_lock, held here exclusively. And only
  * within the one preallocated extent the written block is in.
  */
-static unsigned int cetrafs_convert_unit_blocks = 128;
+/*
+ * The unit is the MOUNT's (cetrafs_sb_unit_blocks(): the sparse_unit=
+ * option, or from the device -- cetrafs_unit_auto()). This TEST ONLY
+ * parameter overrides it for every mount when non-zero; the harness pins
+ * it so the suites keep one fixed unit whatever the device.
+ */
+static unsigned int cetrafs_convert_unit_blocks;
 cetrafs_test_param(convert_unit_blocks, cetrafs_convert_unit_blocks, uint, 0644);
 MODULE_PARM_DESC(convert_unit_blocks,
-                 "blocks marked written together on a first write into preallocated space, and allocated together on one into a sparse hole (power of two, 1-256; 1 = off)");
+                 "TEST ONLY: blocks marked written together on a first write into preallocated space, and allocated together on one into a sparse hole (power of two, 1-256; 1 = off; 0 = the mount's, default)");
+
+/* The unit in force on 'sb': the override, else the mount's. */
+static u32 cetrafs_unit_of(struct super_block *sb)
+{
+    u32 u = READ_ONCE(cetrafs_convert_unit_blocks);
+
+    return u ? u : cetrafs_sb_unit_blocks(sb);
+}
 
 atomic64_t cetrafs_convert_widened = ATOMIC64_INIT(0);
 atomic64_t cetrafs_convert_unit_busy = ATOMIC64_INIT(0);
@@ -7423,7 +7437,7 @@ static int cetrafs_convert_zero_side_plan(struct inode *inode, struct cetrafs_cv
 static void cetrafs_convert_widen(struct inode *inode, cetrafs_inode_t *raw, u64 iblock, u64 lba, u32 want,
                                   bool pending_landed, bool *moving, u64 *cv_iblock, u64 *cv_lba, u32 *cv_want)
 {
-    u32 unit = READ_ONCE(cetrafs_convert_unit_blocks), run = 0;
+    u32 unit = cetrafs_unit_of(inode->i_sb), run = 0;
     u64 ws, we, lws = 0;
     bool uninit = false, found = false;
     struct cetrafs_cv_plan *plan = S_ISREG(inode->i_mode) ? cetrafs_inode_cv_plan(inode) : NULL;
@@ -7657,13 +7671,44 @@ found:
 
 /* The unit a first write into a sparse hole allocates, in blocks; 0 when
  * none is (the stock of zeroed units, prezero.c, follows it). */
-u32 cetrafs_sparse_unit_size(void)
+u32 cetrafs_sparse_unit_size(struct super_block *sb)
 {
-    u32 unit = READ_ONCE(cetrafs_convert_unit_blocks);
+    u32 unit = cetrafs_unit_of(sb);
 
     if (READ_ONCE(cetrafs_sparse_unit_off) || unit <= 1 || unit > 256 || !is_power_of_2(unit))
         return 0;
     return unit;
+}
+
+/*
+ * Which unit this device wants, when the mount leaves it to the device
+ * (sparse_unit=auto): what a first write into a hole or into preallocated
+ * space pays is zeroing in place (WRITE ZEROES) of the unit around it.
+ *
+ * Where zeroing writes the zeros -- spinning disks -- its cost grows with
+ * the size: each 64 KiB write paid for 448 KiB more, and a fill into
+ * preallocated images ran at 118 IOPS with 512 KiB units and 529 with
+ * 64 KiB. Where it does not -- a FC array zeroing without moving data --
+ * the larger unit is free and saves conversions: 64 KiB units cost the
+ * same fill 20-33% (docs/PERFORMANCE.md section 42). So: 64 KiB on a
+ * device that says it is rotational, 512 KiB otherwise.
+ *
+ * The device's flag, not a timing: a probe at mount measured 400 us for
+ * both sizes on the spinning-disk volume, whose cache absorbs one zeroing
+ * at idle and not the thousands of a fill. The flag can be wrong the
+ * other way -- some iSCSI targets call every LUN rotational -- and
+ * sparse_unit=512 is then the answer.
+ */
+bool cetrafs_sb_rotational(struct super_block *sb)
+{
+    /* The flag itself: bdev_nonrot() became bdev_rot() in 7.1, the flag
+     * behind both did not change. */
+    return bdev_get_queue(sb->s_bdev)->limits.features & BLK_FEAT_ROTATIONAL;
+}
+
+u32 cetrafs_unit_auto(struct super_block *sb)
+{
+    return cetrafs_sb_rotational(sb) ? 16 : 128;
 }
 
 /*
@@ -7683,7 +7728,7 @@ static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t 
                                      struct cetrafs_resv_span *hold, bool *prezeroed)
 {
     struct super_block *sb = inode->i_sb;
-    u32 unit = READ_ONCE(cetrafs_convert_unit_blocks), bg_id;
+    u32 unit = cetrafs_unit_of(sb), bg_id;
     u64 lo;
     int ret, seen;
 

@@ -1111,6 +1111,14 @@ require_module() {
     # allocator, as a 16 KiB thin LUN does.
     [ -w /sys/module/cetrafs/parameters/alloc_align_blocks ] &&
         echo "${CT_ALIGN:-0}" >/sys/module/cetrafs/parameters/alloc_align_blocks
+    # The sparse unit is the mount's, measured from the device (sparse_unit=
+    # auto), and a loop device's answer depends on the filesystem under
+    # its image: pinned to 512 KiB for every suite unless CT_UNIT=<blocks>
+    # says otherwise (CT_UNIT=16 runs everything with 64 KiB units, as a
+    # spinning disk gets). 0 hands it back to the mount, as in production;
+    # tests/kernel/sparse_unit_auto.sh does that itself.
+    [ -w /sys/module/cetrafs/parameters/convert_unit_blocks ] &&
+        echo "${CT_UNIT:-128}" >/sys/module/cetrafs/parameters/convert_unit_blocks
     CT_DMESG_MARK="${CT_DMESG_MARK:-$(dmesg_mark)}"
     ct_snapshot_params
     return 0

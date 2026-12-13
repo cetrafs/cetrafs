@@ -1421,6 +1421,40 @@ move: it failed ENOSPC with the volume 83% free. It now claims a group
 of random reads on these disks -- which is why throttling it is the
 open question, not whether to run it.
 
+## 42. The sparse unit follows the device: 64 KiB on spinning disks, 512 KiB on flash
+
+A first write into a hole allocates a whole aligned unit and zeroes it in
+place (WRITE ZEROES); one into preallocated space marks the unit around
+it written and zeroes the rest. The unit was 512 KiB everywhere, sized on
+a FC array, where zeroing costs the same at any size (section 28). On
+spinning disks the device writes the zeros, so a 64 KiB write paid for
+512 KiB of writing. The mount now takes the unit from `sparse_unit=` or,
+by default, from the device: 64 KiB when it reports itself rotational,
+512 KiB otherwise (`cetrafs_unit_auto()`).
+
+A timing at mount was tried first and dropped: on the spinning-disk
+volume it measured 400 us for both sizes, the array's cache absorbing one
+zeroing at idle and not the thousands of a fill.
+
+**Measured** (64 KiB random writes, a flush every 32, 4 images per node):
+
+| | 512 KiB unit | 64 KiB unit |
+|---|---|---|
+| spinning disks, one node, preallocated images | 118 IOPS | 526 |
+| spinning disks, one node, thin images | 327 IOPS | 1,184 |
+| spinning disks, three nodes, thin images (VM bench fill) | 218 IOPS | 1,025 |
+| FC array, one node, preallocated images | 8,051 / 6,152 | 5,411 / 4,930 |
+
+On the spinning disks the preallocated fill had spent 29% of its samples
+waiting for the mapping lock behind the zeroing of the unit around
+another write; with 64 KiB units, where a 64 KiB write is the whole unit,
+there is nothing beside it to zero. On FC, auto keeps 512 KiB: 8,296 and
+6,530 IOPS, the same as before. In the three-node VM bench, steady,
+randread, install and boot did not move. Regression suite:
+`tests/kernel/sparse_unit_auto.sh` (the option, auto on a rotational and
+a non-rotational loop device, the widening of a preallocated write). The
+harness pins the unit for every other suite (`CT_UNIT`, default 512 KiB).
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

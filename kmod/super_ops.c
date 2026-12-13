@@ -977,6 +977,10 @@ static int cetrafs_show_options(struct seq_file *m, struct dentry *root)
         seq_puts(m, ",localposixlocks");
     if (cetrafs_sb_fsync_times(root->d_sb))
         seq_puts(m, ",fsynctimes");
+    /* Only a stated unit: a measured one is in procfs info, and the
+     * line must stay a way to reproduce the mount. */
+    if (cetrafs_sb_unit_stated(root->d_sb))
+        seq_printf(m, ",sparse_unit=%u", cetrafs_sb_unit_blocks(root->d_sb) * 4);
     /* The switch as it stands: the `discard` control can move it after
      * the mount, and this line describes the mount now. */
     if (!cetrafs_sb_discard_enabled(root->d_sb))

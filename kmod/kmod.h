@@ -773,7 +773,11 @@ bool cetrafs_prezero_take(struct super_block *sb, u32 unit, u64 *lba, struct cet
 u32 cetrafs_prezero_pressure(struct super_block *sb);
 u32 cetrafs_prezero_held(struct super_block *sb);
 struct cetrafs_prezero *cetrafs_sb_prezero(struct super_block *sb); /* fs.c */
-u32 cetrafs_sparse_unit_size(void);                                 /* file.c */
+u32 cetrafs_sparse_unit_size(struct super_block *sb);               /* file.c */
+u32 cetrafs_unit_auto(struct super_block *sb);                      /* file.c */
+bool cetrafs_sb_rotational(struct super_block *sb);                 /* file.c */
+u32 cetrafs_sb_unit_blocks(struct super_block *sb);                 /* fs.c */
+bool cetrafs_sb_unit_stated(struct super_block *sb);                /* fs.c */
 extern atomic64_t cetrafs_prezero_taken, cetrafs_prezero_misses, cetrafs_prezero_refilled, cetrafs_prezero_zero_failed,
     cetrafs_prezero_pressure_freed, cetrafs_prezero_expired, cetrafs_prezero_close_freed, cetrafs_prezero_left;
 /* BG free counts (v0x0004): accrued per BG, applied by one epoch-guarded
