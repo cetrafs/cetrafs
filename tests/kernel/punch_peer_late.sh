@@ -10,9 +10,12 @@
 # destination, a guest TRIM on the source) had its extents published
 # over and its blocks freed (CLAUDE.md rule 15).
 #
-# Now the question is asked again right before the publish (refuse, free
-# nothing) and right after it (keep the publish, free nothing: what the
-# peer may still name stays allocated, for the scrub).
+# Now the question is asked again right before the publish (free
+# nothing: a truncate refuses; a punch plans again from the top, finds
+# the peer in the file and zeroes the range in place, the answer it gives
+# a peer seen at the start) and right after it (keep the publish, free
+# nothing: what the peer may still name stays allocated, for the scrub).
+# CONTROL: punch_late_refuse refuses the punch (EOPNOTSUPP) as before.
 #
 # A peer is a registered, beating node row plus its bit in the file's
 # read_open_nodes, poked on the device while the punch is held by
@@ -44,9 +47,11 @@ freeb() { sed -n 's/^free_data_blocks: //p' "$INFO"; }
 # round <name> <knob> <op>: punch 16 blocks of a 64-block file, or
 # truncate it to 8, held by <knob>; a peer opens the file meanwhile.
 round() {
-    local name="$1" knob="$2" op="$3" F="$MNT/image.$1" INO FREE0 OUT RC ERR RES
+    local name="$1" knob="$2" op="$3" F="$MNT/image.$1" INO FREE0 OUT RC ERR RES Z0 R0 want
     RES="$(ct_tmp "punchlate-$name")"
-    dd if=/dev/zero of="$F" bs=4096 count=64 conv=fsync status=none
+    dd if=/dev/urandom of="$F" bs=4096 count=64 conv=fsync status=none
+    Z0="$(sed -n 's/^peer_zeroed: //p' "$INFO")"
+    R0="$(sed -n 's/^punch_replans: //p' "$INFO")"
     INO="$(stat -c '%i' "$F")"
     sync
     FREE0="$(freeb)"
@@ -74,11 +79,29 @@ PY
     RC="${OUT% *}"; ERR="${OUT#* }"
     log "$name: $op -> rc=$RC errno=$ERR; free $FREE0 -> $(freeb)"
     case "$name" in
-        *pre)
-            # a punch says EOPNOTSUPP (qemu then skips the discard or
-            # writes the zeroes, audit 2026-11-14 A-12); a truncate ETXTBSY
+        pre)
+            # a punch plans again, finds the peer in the file and zeroes
+            # the range in place: it succeeds, the range reads zero,
+            # nothing is freed. Refusing was EOPNOTSUPP, and qemu never
+            # discards again after one.
+            local Z1 R1 DATA
+            Z1="$(sed -n 's/^peer_zeroed: //p' "$INFO")"
+            R1="$(sed -n 's/^punch_replans: //p' "$INFO")"
+            DATA="$(od -v -An -tx1 -j $((8 * 4096)) -N $((16 * 4096)) "$F" | tr -d ' \n' | tr -d 0 | wc -c)"
+            log "$name: peer_zeroed $Z0 -> $Z1, punch_replans $R0 -> $R1, nonzero bytes in the range $DATA"
+            [ "$RC" = 0 ] && [ "$Z1" -gt "$Z0" ] && [ "$R1" -gt "$R0" ] && [ "$DATA" = 0 ] &&
+                pass "$name: the punch planned again and zeroed in place under the peer that arrived" ||
+                fail "$name: punch rc=$RC errno=$ERR peer_zeroed $Z0 -> $Z1 replans $R0 -> $R1 nonzero $DATA"
+            ;;
+        ctlpre)
+            # CONTROL, punch_late_refuse: the old refusal
+            [ "$RC" != 0 ] && [ "$ERR" = 95 ] &&
+                pass "$name: control -- with punch_late_refuse the punch is refused (EOPNOTSUPP) as before" ||
+                fail "$name: control: rc=$RC errno=$ERR -- the stall did not put the peer's arrival inside the punch"
+            ;;
+        tpre)
+            # a truncate is refused, ETXTBSY
             want=26
-            [ "$op" = punch ] && want=95
             [ "$RC" != 0 ] && [ "$ERR" = "$want" ] &&
                 pass "$name: the $op refused (errno $want) when the peer arrived before its publish" ||
                 fail "$name: the $op returned rc=$RC errno=$ERR with a peer that opened the file meanwhile"
@@ -98,6 +121,9 @@ PY
 }
 
 round pre rebuild_stall_pre_ms punch
+ct_param_set punch_late_refuse 1
+round ctlpre rebuild_stall_pre_ms punch
+ct_param_set punch_late_refuse 0
 round post rebuild_stall_post_ms punch
 round tpre rebuild_stall_pre_ms truncate
 round tpost rebuild_stall_post_ms truncate

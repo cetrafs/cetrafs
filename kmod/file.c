@@ -8964,6 +8964,19 @@ cetrafs_test_param(punch_pagecache_delay_ms, cetrafs_punch_pagecache_delay_ms, u
 static bool cetrafs_punch_stamp_etxtbsy;
 cetrafs_test_param(punch_stamp_etxtbsy, cetrafs_punch_stamp_etxtbsy, bool, 0644);
 MODULE_PARM_DESC(punch_stamp_etxtbsy, "TEST ONLY: a punch refused by its planned swap returns ETXTBSY");
+
+/* A punch whose publish a peer arriving refused plans again from the
+ * top this many times in all (procfs punch_replans counts the second
+ * and later plans); TEST ONLY punch_late_refuse: refused at once, as
+ * before. */
+#define CETRAFS_PUNCH_TRIES 3
+atomic64_t cetrafs_punch_replans = ATOMIC64_INIT(0);
+/* ZERO_RANGEs that grew a file a peer had open by its size alone
+ * (cetrafs_zero_range_grow(); procfs zero_grows). */
+atomic64_t cetrafs_zero_grows = ATOMIC64_INIT(0);
+static bool cetrafs_punch_late_refuse;
+cetrafs_test_param(punch_late_refuse, cetrafs_punch_late_refuse, bool, 0644);
+MODULE_PARM_DESC(punch_late_refuse, "TEST ONLY: a punch a peer arrived during is refused (EOPNOTSUPP), not planned again");
 MODULE_PARM_DESC(punch_pagecache_delay_ms, "TEST ONLY: pause inside punch between the page-cache drop and the free");
 
 /* TEST ONLY: pause a punch or truncate just before (_pre) or just after
@@ -9019,7 +9032,7 @@ static int cetrafs_rebuild_recheck(struct inode *inode, const char *what)
     if (cetrafs_rebuild_stall_pre_ms)
         msleep(cetrafs_rebuild_stall_pre_ms); /* TEST ONLY */
     if (cetrafs_rebuild_peer_present(inode)) {
-        pr_warn_ratelimited("%s: ino=%llu was opened on another node meanwhile -- refusing\n", what,
+        pr_warn_ratelimited("%s: ino=%llu was opened on another node meanwhile -- not publishing\n", what,
                             (unsigned long long) inode->i_ino);
         return -ETXTBSY;
     }
@@ -10336,6 +10349,69 @@ out:
     return ret;
 }
 
+/* TEST ONLY: a ZERO_RANGE that must grow a file a peer has open is
+ * refused (EOPNOTSUPP), as before -- the control of
+ * tests/kernel/punch_peer_zeroes.sh. */
+static bool cetrafs_zero_grow_refuse;
+cetrafs_test_param(zero_grow_refuse, cetrafs_zero_grow_refuse, bool, 0644);
+MODULE_PARM_DESC(zero_grow_refuse, "TEST ONLY: a ZERO_RANGE growing a file a peer has open is refused, as before");
+
+/*
+ * The rest of a ZERO_RANGE that grows a file a peer has open, once the
+ * part inside EOF is zeroed in place: the size moves to new_size and
+ * nothing is allocated -- what a write past EOF does to the size, and
+ * the space between reads as zeros. The preallocation the call would
+ * otherwise make rewrites the extent map under the peer, which is the
+ * thing a peer in the file rules out. Refused only where a write would
+ * be: a peer holding the file's lock (an exclusive claim, a flock, its
+ * mover's pin), or this node having handed it over.
+ */
+static long cetrafs_zero_range_grow(struct file *file, loff_t new_size)
+{
+    struct inode *inode = file_inode(file);
+    struct super_block *sb = inode->i_sb;
+    bool blocked = false, reader = false;
+    loff_t isize;
+    u32 me;
+    int ret;
+
+    if (READ_ONCE(cetrafs_zero_grow_refuse))
+        return -ETXTBSY;
+    inode_lock(inode);
+    ret = cetrafs_fallocate_modified(file);
+    if (ret)
+        goto out_unlock;
+    ret = inode_newsize_ok(inode, new_size);
+    if (ret)
+        goto out_unlock;
+    filemap_invalidate_lock(inode->i_mapping);
+    ret = cetrafs_sb_is_fenced(sb) ? -EIO : cetrafs_lock_write_gate(inode);
+    if (!ret)
+        ret = cetrafs_sb_get_node_id(sb, &me);
+    if (!ret)
+        ret = cetrafs_lock_foreign_user_settled(inode, me, &blocked, &reader, NULL, NULL);
+    if (!ret && blocked)
+        ret = -ETXTBSY;
+    isize = i_size_read(inode);
+    if (!ret && new_size > isize) {
+        cetrafs_zero_post_eof(inode, isize, new_size);
+        truncate_setsize(inode, new_size);
+        inode_set_mtime_to_ts(inode, inode_set_ctime_current(inode));
+        mark_inode_dirty(inode);
+        atomic64_inc(&cetrafs_zero_grows);
+    }
+    filemap_invalidate_unlock(inode->i_mapping);
+    /* Published as fallocate's own size change is, before returning. */
+    if (!ret && new_size > isize) {
+        ret = cetrafs_write_vfs_inode(inode);
+        if (!ret)
+            ret = sync_inode_metadata(inode, 1);
+    }
+out_unlock:
+    inode_unlock(inode);
+    return ret;
+}
+
 /*
  * ZERO_RANGE's preallocation, reaching ahead. qemu turns a guest's zero
  * writes into ZERO_RANGE, and a guest database zeroes a WAL segment or a
@@ -10435,6 +10511,8 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
     bool zeroed = false;    /* a boundary block was partly zeroed: the contents changed */
     bool foreign;           /* a punched block outside our own groups (cetrafs_frees_begin()) */
     bool landed = false;    /* the publish reached the device, whatever it returned */
+    unsigned int tries = 0; /* plans a peer arriving refused (CETRAFS_PUNCH_TRIES) */
+    bool arrived;           /* the recheck saw a peer that opened the file during the plan */
     int ret;
 
     /* The capacity check vfs_fallocate() makes at s_maxbytes, against
@@ -10498,19 +10576,18 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
             return 0;
         /* A peer has the file open: its holes inside i_size read as
          * zeros already, and the preallocation would rewrite the map
-         * under the peer -- refused below. Only a range that must grow
-         * the file still goes on to that refusal. */
+         * under the peer. A range that grows the file moves the size
+         * alone, as a write past EOF would (cetrafs_zero_range_grow()). */
         else if (!zrc && peer && ((mode & FALLOC_FL_KEEP_SIZE) || offset + len <= i_size_read(inode)))
             return 0;
         if (!zrc && !peer)
             zrc = cetrafs_zero_range_prealloc(file, mode, offset, len);
         else if (!zrc)
-            zrc = cetrafs_fallocate(file, mode & FALLOC_FL_KEEP_SIZE, offset, len);
+            zrc = cetrafs_zero_range_grow(file, offset + len);
         /* A peer has the file open and a step could not go on past it
-         * (its lock held, no WRITE ZEROES, or a range that must grow the
-         * file): EOPNOTSUPP, so qemu writes the zeroes itself rather than
-         * failing the guest's request -- see the punch's refusal (audit
-         * 2026-11-14 A-12). */
+         * (its lock held, or no WRITE ZEROES): EOPNOTSUPP, so qemu
+         * writes the zeroes itself rather than failing the guest's
+         * request -- see the punch's refusal (audit 2026-11-14 A-12). */
         if (zrc == -ETXTBSY)
             zrc = -EOPNOTSUPP;
         return zrc;
@@ -10641,6 +10718,7 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
      * follows, and one exit point cannot forget to drop it. */
     filemap_invalidate_lock(inode->i_mapping);
 
+again:
     /* The leaves the punch walks decide what is freed: not through a
      * verdict cached a second ago (cetrafs_lock_expire_verdicts()). */
     cetrafs_lock_expire_verdicts(inode);
@@ -10891,8 +10969,9 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
         goto out;
     }
     ret = cetrafs_rebuild_recheck(inode, "punch");
+    arrived = false;
     if (ret == -ETXTBSY)
-        ret = -EOPNOTSUPP; /* a peer opened it meanwhile: as the check above (A-12) */
+        arrived = true;
     if (!ret) /* the punch's own mtime goes out with its map */
         ret = cetrafs_rebuild_publish(inode, &raw, &old_raw, &pnow, -1, &landed);
     if (ret) {
@@ -10901,10 +10980,33 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
             cetrafs_tree_free_meta_except(inode, &raw, &old_raw);
         kvfree(new_flat);
         kvfree(old_flat);
-        /* A peer that stamped the file since the plan (the planned swap
-         * refused) is the same refusal as one seen open by the recheck,
-         * and gets the same errno: qemu reads ETXTBSY as a guest I/O
-         * error (A-12; fallocate's, N-274). */
+        /*
+         * A peer that opened the file since the check above (the
+         * recheck): nothing was published and nothing freed. Asked again
+         * from the top, under the locks still held: a peer still in the
+         * file gets the range zeroed in place, the answer one seen at
+         * the start gets. Refusing instead was EOPNOTSUPP, and qemu stops
+         * discarding for good on it -- the destination of a migration
+         * opening the image mid-TRIM was enough (TEST ONLY
+         * punch_late_refuse: as before). Bounded: a peer that keeps
+         * coming and going gets the refusal.
+         *
+         * NOT a peer that STAMPED the file since the plan (the planned
+         * swap refused): it changed the file while this node had it
+         * open, so the size this node holds in core is older than the
+         * record, and a second plan publishes it over the peer's
+         * (tests/kernel/rebuild_peer_stamp.sh caught exactly that).
+         * Refused, as before.
+         */
+        if (arrived && !landed && ++tries < CETRAFS_PUNCH_TRIES && !READ_ONCE(cetrafs_punch_late_refuse)) {
+            freed = 0;
+            discard = 0;
+            meta_blocks = 0;
+            atomic64_inc(&cetrafs_punch_replans);
+            goto again;
+        }
+        /* The refusal: qemu reads ETXTBSY as a guest I/O error (A-12;
+         * fallocate's, N-274). */
         if (ret == -ETXTBSY && !READ_ONCE(cetrafs_punch_stamp_etxtbsy))
             ret = -EOPNOTSUPP;
         goto out;

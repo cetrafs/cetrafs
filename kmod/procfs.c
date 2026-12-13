@@ -587,6 +587,8 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "alloc_trust_cold: %llu\n", atomic64_read(&cetrafs_alloc_trust_cold));
     seq_printf(m, "peer_zeroed: %llu\n", atomic64_read(&cetrafs_peer_zeroed));
     seq_printf(m, "punch_early_refusals: %llu\n", atomic64_read(&cetrafs_punch_early_refusals));
+    seq_printf(m, "punch_replans: %llu\n", atomic64_read(&cetrafs_punch_replans));
+    seq_printf(m, "zero_grows: %llu\n", atomic64_read(&cetrafs_zero_grows));
     seq_printf(m, "journal_replay_applied: %llu\n", atomic64_read(&cetrafs_journal_replay_applied));
     seq_printf(m, "journal_replay_skipped: %llu\n", atomic64_read(&cetrafs_journal_replay_skipped));
     /* Nonzero means replay caught an entry whose target another node had

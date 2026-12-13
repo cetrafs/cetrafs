@@ -24,6 +24,9 @@
 #      allocator, peer_zeroed moves by 2;
 #   K. the peer HOLDS the file's lock (an exclusive claim, as a flock or
 #      its mover's pin): refused EOPNOTSUPP as before, the data untouched;
+#   G. ZERO_RANGE growing the file (blocks 60..71 of 64): succeeds, the
+#      size alone moves to 72 (nothing allocated), the new tail reads
+#      zeros, and the size survives a remount;
 #   E. no zeroing possible (zero_inplace_off): the punch is refused
 #      EOPNOTSUPP at once -- under 1 s while an O_DIRECT overwrite holds
 #      the file's lock 3 s (dio_overwrite_gap_ms) -- and
@@ -31,12 +34,13 @@
 #
 # DISCRIMINATION: peer_zero_refuse=1 (as before) -- Z's punch and
 # ZERO_RANGE are refused EOPNOTSUPP and the data stays; punch_precheck_off
-# =1 -- E's refusal waits out the held write.
+# =1 -- E's refusal waits out the held write; zero_grow_refuse=1 -- G is
+# refused EOPNOTSUPP and the size stays 64 blocks.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
-for k in peer_zero_refuse punch_precheck_off zero_inplace_off dio_overwrite_gap_ms lock_ignore_readers; do
+for k in zero_grow_refuse peer_zero_refuse punch_precheck_off zero_inplace_off dio_overwrite_gap_ms lock_ignore_readers; do
     [ -w "/sys/module/cetrafs/parameters/$k" ] || { skip "$k is missing"; ct_exit; }
 done
 LOCK_POKE="$(ct_helper inode_lock_poke)"
@@ -45,6 +49,7 @@ P=/sys/module/cetrafs/parameters
 MNT="$(ct_mnt ppz)"
 ct_track mnt "$MNT"
 ct_param_set peer_zero_refuse 0
+ct_param_set zero_grow_refuse 0
 ct_param_set punch_precheck_off 0
 ct_param_set zero_inplace_off 0
 ct_param_set dio_overwrite_gap_ms 0
@@ -176,6 +181,26 @@ print("%d %d %d" % (r, e, ms))' "$MNT/image")"
     teardown
 }
 
+# <tag> <zero_grow_refuse 0|1> -> RES: ZERO_RANGE (no KEEP_SIZE) of blocks
+# 60..71, growing the 64-block image to 72 with the peer in it; the size
+# read back after a remount
+ground() {
+    local f0 g0 z after
+    setup "$1"
+    echo "$2" >$P/zero_grow_refuse
+    f0="$(counter free_data_blocks)"
+    g0="$(counter zero_grows)"
+    z="$(python3 -I "$FALLOC" "$MNT/image" 0x10 60 12)"  # ZERO_RANGE
+    echo 3 >/proc/sys/vm/drop_caches
+    after="$(python3 -I "$BLOCKS" "$MNT/image")"
+    echo 0 >$P/zero_grow_refuse
+    RES="zero=${z// /,} after=$after alloc=$((f0 - $(counter free_data_blocks))) grows=$(($(counter zero_grows) - g0))"
+    teardown
+    ct_mount "$DEV" "$MNT"
+    RES="$RES size=$(($(stat -c %s "$MNT/image") / 4096)) tail=$(dd if="$MNT/image" bs=4096 skip=64 count=8 status=none | tr -d '\0' | wc -c)"
+    ct_umount "$MNT"
+}
+
 zround z 0
 Z="$RES"
 log "Z (peer in the file): $Z"
@@ -221,4 +246,22 @@ lms="$(get punch "$L" | cut -d, -f3)"
     pass "control: refused under the locks only, the punch waited out the held write (${lms} ms)" ||
     fail "control: the refusal did not wait for the held write -- the suite does not reach the drain: $L"
 ct_fsck "$DEV" >/dev/null && pass "fsck clean" || fail "fsck found faults"
+ground g 0
+G="$RES"
+log "G (a zero-range growing the file, peer in it): $G"
+ct_fsck "$DEV" >/dev/null && pass "G: fsck clean" || fail "G: fsck found faults"
+ground h 1
+H="$RES"
+log "control (refused, as before): $H"
+GWANT="$(python3 -c 'print("d" * 60 + "z" * 4)')"
+[ "$(get zero "$G" | cut -d, -f1)" = 0 ] && [ "$(get size "$G")" = 72 ] && [ "$(get tail "$G")" = 0 ] &&
+    [ "$(get after "$G")" = "$GWANT" ] && [ "$(get grows "$G")" = 1 ] &&
+    pass "G: the zero-range succeeded and grew the file to 72 blocks of zeros past the old end, kept across a remount" ||
+    fail "G: $G"
+[ "$(get alloc "$G")" = 0 ] &&
+    pass "G: nothing was allocated under the peer (the size alone moved)" ||
+    fail "G: $(get alloc "$G") block(s) allocated under the peer"
+[ "$(get zero "$H" | cut -d, -f2)" = 95 ] && [ "$(get size "$H")" = 64 ] &&
+    pass "control: with zero_grow_refuse it is refused EOPNOTSUPP and the size stays, as before" ||
+    fail "control: the old refusal is not what the suite sees: $H"
 ct_exit

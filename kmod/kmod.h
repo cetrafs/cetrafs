@@ -2063,6 +2063,8 @@ extern atomic64_t cetrafs_open_peer_settled;
 extern atomic64_t cetrafs_alloc_trust_cold;
 extern atomic64_t cetrafs_peer_zeroed;
 extern atomic64_t cetrafs_punch_early_refusals;
+extern atomic64_t cetrafs_punch_replans;
+extern atomic64_t cetrafs_zero_grows;
 extern atomic64_t cetrafs_open_peer_waits;
 /* file.c: the close-equivalent durability boundary for a file staying open. */
 int cetrafs_file_make_durable(struct file *file, bool locked);
