@@ -484,6 +484,38 @@ static void mkfs_wipe_backup_gpt(int fd, const char *dev)
             dev);
 }
 
+/*
+ * Another filesystem's or RAID's signature must not outlive the format.
+ * cetrafs writes block 0 and the copy at CETRAFS_SB_REPLICA_NR and leaves
+ * the blocks between them empty -- exactly where most other formats keep
+ * theirs (OCFS2 at 2 blocks in, btrfs at 64 KiB, ISO9660 at 32 KiB, LVM
+ * at 512 bytes) -- and its data regions run to the end of the device,
+ * where MD RAID, ZFS and DDF keep theirs. Left there, blkid names the new
+ * volume after the old one: a cetrafs LUN reported as "ocfs2", or as a
+ * "linux_raid_member" that mdadm and udev may try to assemble. So the gap
+ * is zeroed, and the last MiB of the device when the volume reaches it;
+ * a volume formatted smaller than its device (-s) leaves the space past
+ * its end as it was, as mkfs_wipe_backup_gpt() does. Before any new
+ * structure: whatever mkfs writes there afterwards wins.
+ */
+#define MKFS_WIPE_TAIL_BYTES (1024ULL * 1024ULL)
+static void mkfs_wipe_foreign_signatures(int fd, const char *dev, unsigned long long dev_bytes, u64 fs_size_bytes)
+{
+    const size_t gap = (size_t) (CETRAFS_SB_REPLICA_NR - 1) * CETRAFS_BLOCK_SIZE;
+    u8 *z;
+
+    if (cetrafs_test_env("CETRAFS_TEST_MKFS_KEEP_SIGNATURES")) /* TEST ONLY: the control of mkfs_foreign_signatures.sh */
+        return;
+    z = (u8 *) xcalloc(1, gap);
+    pwrite_all(fd, z, gap, (off_t) CETRAFS_BLOCK_SIZE);
+    if (fs_size_bytes >= dev_bytes && dev_bytes >= (unsigned long long) CETRAFS_SB_AREA_BLOCKS * CETRAFS_BLOCK_SIZE +
+                                                       MKFS_WIPE_TAIL_BYTES)
+        pwrite_all(fd, z, MKFS_WIPE_TAIL_BYTES, (off_t) (dev_bytes - MKFS_WIPE_TAIL_BYTES));
+    free(z);
+    if (fsync(fd) != 0)
+        die_dev("%s: cannot clear old signatures: %s", dev, strerror(errno));
+}
+
 static void mkfs_retire_old_superblock(int fd, const char *dev)
 {
     unsigned char old[CETRAFS_BLOCK_SIZE], zero[CETRAFS_BLOCK_SIZE];
@@ -1188,6 +1220,7 @@ int main(int argc, char **argv)
     if (!dry_run) {
         mkfs_retire_old_superblock(fd, dev);
         mkfs_wipe_backup_gpt(fd, dev);
+        mkfs_wipe_foreign_signatures(fd, dev, dev_bytes, fs_size_bytes);
         /* The old volume's copy of block 0 goes with it, before any new
          * structure is written: a stop between here and the new copy
          * must not leave a valid copy describing the old volume over
