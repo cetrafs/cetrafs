@@ -104,6 +104,9 @@ stage() {
         dd if=/dev/zero of="$MNT/f" bs=4096 count=16 conv=fsync status=none # claims Zone Group 1
         [ "$(zg_owner 1)" = 0 ] || { fail "release: setup: the write did not claim Zone Group 1"; return 1; }
         local f0 f1 _
+        # The close leaves the write's free counts to the next beat; sync
+        # writes them now, so the baseline is the count after the write.
+        sync
         f0="$(zg_free 1)"
         rm -f "$MNT/f"
         sync

@@ -3583,6 +3583,13 @@ static void cetrafs_lock_reconcile_cold(struct inode *inode, cetrafs_inode_t *sc
     }
 }
 
+/* TEST ONLY: the last writer's close flushes the free counts itself, as
+ * before the heartbeat took them over -- the control of
+ * tests/kernel/close_free_counts_on_beat.sh. */
+static bool cetrafs_close_flushes_free_counts;
+cetrafs_test_param(close_flushes_free_counts, cetrafs_close_flushes_free_counts, bool, 0644);
+MODULE_PARM_DESC(close_flushes_free_counts, "TEST ONLY: a close flushes the BG/ZG free counts at once");
+
 /* TEST ONLY, one-shot: pause the next open between its fresh read of the
  * record and the swaps that publish it -- where a peer's unlink can land
  * (tests/kernel/open_vs_evict.sh). Cleared by the pause it causes. */
@@ -5024,16 +5031,16 @@ static void __cetrafs_lock_release(struct inode *inode, const struct cetrafs_clo
         t_inode = ktime_get();
 
         /*
-         * Durably flush any BG/ZG free_data_blocks adjustment this write
-         * session deferred (alloc.c's cetrafs_bg_adjust_free_blocks(),
-         * zonegroup.c's cetrafs_zg_adjust_free_blocks(), accrued in
-         * memory by fs.c's cetrafs_sb_accrue_bg_free()/_zg_free())
-         * -- same reasoning as the data/inode flushes just above: a
-         * peer's statfs reading "cold" right after this close must see
-         * this write's real space consumption, not whatever's left over
-         * until the next unrelated sync happens to run.
+         * The BG/ZG free_data_blocks adjustments this write session
+         * accrued in memory are NOT flushed here any more: the next
+         * heartbeat does it (cetrafs_heartbeat's free-count flush). They
+         * are counts, not allocation state -- caches, recounted from the
+         * bitmaps whenever a Zone Group changes owner -- and this node's
+         * own statfs adds the accrued delta, so only a PEER's statfs
+         * lags, by one beat at most. Flushing here cost a read and two
+         * compare-and-writes on every close after an allocating write.
          */
-        ret = cetrafs_flush_dirty_free_counts(sb);
+        ret = READ_ONCE(cetrafs_close_flushes_free_counts) ? cetrafs_flush_dirty_free_counts(sb) : 0;
         if (ret)
             pr_err("lock release: ino=%llu failed to flush BG/ZG free counts: %d\n", (unsigned long long) inode->i_ino,
                    ret);

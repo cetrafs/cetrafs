@@ -61,7 +61,11 @@ BASE_SEQ="$(bg0_seq)"
 log "settled: free=$BASE_FREE seq=$BASE_SEQ"
 
 # Accrue a delta and keep it pending: the fd stays open, so no durability
-# boundary fires and nothing flushes it.
+# boundary fires, and the heartbeat's own flush of accrued counts is off
+# (hb_free_counts_off) -- with it on, the next beat's flush refuses this
+# delta by its epoch first, and the re-attach discard below is never the
+# path that decides.
+ct_param_set hb_free_counts_off 1
 exec 9<>"$MNT/f"
 fallocate -p -o 0 -l $((256 * 4096)) "$MNT/f"
 [ "$(bg0_free)" = "$BASE_FREE" ] ||

@@ -152,6 +152,12 @@ static bool cetrafs_hb_held_flush_off;
 cetrafs_test_param(hb_held_flush_off, cetrafs_hb_held_flush_off, bool, 0644);
 MODULE_PARM_DESC(hb_held_flush_off, "TEST ONLY: the heartbeat does not write held allocation-bitmap blocks");
 
+/* TEST ONLY: the heartbeat leaves accrued free counts alone, so only a
+ * boundary flushes them (tests/kernel/close_free_counts_on_beat.sh). */
+static bool cetrafs_hb_free_counts_off;
+cetrafs_test_param(hb_free_counts_off, cetrafs_hb_free_counts_off, bool, 0644);
+MODULE_PARM_DESC(hb_free_counts_off, "TEST ONLY: the heartbeat does not flush accrued free counts");
+
 /* TEST ONLY: pause a tick right after it re-arms, where a controls
  * write can move the interval under it. */
 static unsigned int cetrafs_hb_tick_stall_ms;
@@ -543,6 +549,13 @@ static void cetrafs_heartbeat_maint(struct work_struct *work)
      * for has landed (cetrafs_pool_owed_settle(); a trylock, never
      * behind a claim). */
     cetrafs_pool_owed_settle(sb, false);
+    /* Free counts accrued since the last beat: a close no longer flushes
+     * them (lock.c), so this bounds how long a peer's statfs lags this
+     * node's allocations -- one beat. O(groups dirtied since), as at
+     * any boundary (docs/PERFORMANCE.md invariant 4). A failure keeps
+     * them accrued for the next. */
+    if (!READ_ONCE(cetrafs_hb_free_counts_off))
+        (void) cetrafs_flush_dirty_free_counts(sb);
     /* A completed tree batch's journal entries, spent once they are a
      * beat old: their live time is bounded (cetrafs_journal_drain_aged()). */
     cetrafs_journal_drain_aged(sb, (unsigned long) cetrafs_sb_hb_interval_secs(sb) * HZ);
