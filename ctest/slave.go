@@ -1850,6 +1850,11 @@ var settableModParams = map[string]bool{
 	"auto_defrag_interval_secs": true,
 	"alloc_align_blocks":        true,
 	"auto_defrag":               true,
+	// defrag-yield 3: the background brakes (a 2 s pause), and the
+	// control's pause that does not poll.
+	"auto_defrag_max_iops": true,
+	"auto_defrag_busy_pct": true,
+	"defrag_pause_deaf":    true,
 	// sweep-vs-open-replay: keep a node out of a dead peer's replay
 	// until the scenario lets it in, hold the replayer mid-area, stop a
 	// node with its journal entries durable, and (control) the old

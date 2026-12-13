@@ -19,9 +19,11 @@ import (
 // The scenario fragments a file on a (blocks written in reverse order),
 // slows the move with defrag_step_delay_ms so it is caught in flight,
 // then opens the file on b. The open must succeed, the move must step
-// aside, and the data must read back whole. A real writer is the
-// control the other way: while a holds the file open for write, b's
-// open must still be refused, and promptly.
+// aside, and the data must read back whole. The same open again while
+// the move sits in one of its brakes' pauses (2 s each, forced): the
+// pause polls for the peer's ask, and a deaf pause is the control. A
+// real writer is the control the other way: while a holds the file open
+// for write, b's open must still be refused, and promptly.
 func RunDefragYield(clients []*Client, baseDir string) (bool, error) {
 	if len(clients) < 2 {
 		return false, fmt.Errorf("defrag-yield needs at least 2 clients")
@@ -230,6 +232,68 @@ func RunDefragYield(clients []*Client, baseDir string) (bool, error) {
 			return false, fmt.Errorf("%s: close: %w", b.Name, err)
 		}
 	}
+	// 3. The peer asks during one of the brakes' pauses
+	// (cetrafs_defrag_throttle()): a budget of 1 request a second makes
+	// every pause the 2 s cap. The pause polls the record for the
+	// peer's YIELD, so the open is answered at once; the control's deaf
+	// pause sleeps it out first.
+	stepUs := func() int64 {
+		v, _ := infoCounter(a, "defrag_step_us")
+		return v
+	}
+	brakeParams := [][2]string{{"auto_defrag_max_iops", "1"}, {"auto_defrag_busy_pct", "0"}}
+	defer func() {
+		_ = setParam(a, "auto_defrag_max_iops", "0")
+		_ = setParam(a, "auto_defrag_busy_pct", "5")
+		_ = setParam(a, "defrag_pause_deaf", "0")
+	}()
+	for pi, deaf := range []string{"1", "0"} {
+		for _, g := range brakeParams {
+			if err := setParam(a, g[0], g[1]); err != nil {
+				return false, fmt.Errorf("%s: %s: %w", a.Name, g[0], err)
+			}
+		}
+		if err := setParam(a, "defrag_pause_deaf", deaf); err != nil {
+			return false, fmt.Errorf("%s: defrag_pause_deaf: %w", a.Name, err)
+		}
+		path := fmt.Sprintf("%s/pause%d", dir, pi)
+		s0 := stepUs()
+		if err := fragmented(path); err != nil {
+			check(&ok, "setup: "+a.Name+"'s janitor is moving the file", false, err.Error())
+			return ok, nil
+		}
+		inPause := false
+		for t := time.Now(); time.Since(t) < 60*time.Second; time.Sleep(20 * time.Millisecond) {
+			if stepUs() != s0 {
+				inPause = pinned(a) == 1
+				break
+			}
+		}
+		if !inPause {
+			check(&ok, "setup: the move was caught in a pause", false, fmt.Sprintf("defrag_step_us %d -> %d, pinned %d", s0, stepUs(), pinned(a)))
+			return ok, nil
+		}
+		t0 := time.Now()
+		var h OpenHoldResult
+		resp, e := b.Call("open_hold", OpenHoldArgs{Path: path, Mode: "rdonly"})
+		oerr := decodeResult(b.Name, resp, e, &h)
+		waited := time.Since(t0)
+		if oerr == nil {
+			_ = callOK(b, "close", CloseArgs{Handle: h.Handle})
+		}
+		_ = setParam(a, "defrag_pause_deaf", "0")
+		_ = setParam(a, "auto_defrag_max_iops", "1000000")
+		if deaf == "1" {
+			check(&ok, fmt.Sprintf("3 control: a deaf pause keeps the peer waiting (%s)", waited.Round(10*time.Millisecond)),
+				oerr == nil && waited > 1200*time.Millisecond,
+				fmt.Sprintf("err %v after %s -- something other than the pause's poll answered it", oerr, waited))
+		} else {
+			check(&ok, fmt.Sprintf("3: the peer's open during a pause is answered (in %s)", waited.Round(10*time.Millisecond)),
+				oerr == nil && waited < 900*time.Millisecond, fmt.Sprintf("err %v after %s", oerr, waited))
+		}
+		waitPinned(0, 5*time.Minute)
+	}
+
 	img := dir + "/img2"
 
 	// 2. Control: a real writer still refuses the peer, promptly.
