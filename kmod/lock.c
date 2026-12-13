@@ -373,6 +373,8 @@ struct cetrafs_inode_info {
      * and reports it (audit L16). */
     bool wb_publish_failed;
     atomic_t defrag_queued; /* dedup: one pending background request per inode */
+    atomic_t zscan_queued;  /* dedup: one pending zero scan per inode (zscan.c) */
+    unsigned long zscan_next; /* jiffies before which no zero scan is queued again */
     /* jiffies before which an APPEND does not re-queue this file: set
      * when the janitor declined it (cetrafs_lock_defrag_quiet()). */
     unsigned long defrag_quiet_until;
@@ -2102,6 +2104,8 @@ static void cetrafs_inode_identity_init_ci(struct cetrafs_inode_info *ci)
     atomic_set(&ci->verdict_gen, 0);
     ci->defrag_pinned = false;
     atomic_set(&ci->defrag_queued, 0);
+    atomic_set(&ci->zscan_queued, 0);
+    ci->zscan_next = jiffies;
     ci->defrag_quiet_until = jiffies;
     ci->defrag_yielded_until = jiffies;
     ci->defrag_next_pass = jiffies;
@@ -8415,7 +8419,31 @@ bool cetrafs_defrag_nofilelock_refused(void)
  * that arrives while pinned proceeds (the owner is this node), and its
  * close hands the release back here.
  */
+static int __cetrafs_lock_defrag_begin(struct inode *inode, bool zscan);
+
 int cetrafs_lock_defrag_begin(struct inode *inode)
+{
+    return __cetrafs_lock_defrag_begin(inode, false);
+}
+
+/*
+ * The same pin around one give-back step of the zero scan (zscan.c),
+ * released by cetrafs_lock_defrag_end(). The scan judges a range zero
+ * and frees it; a peer that opened, wrote that range and closed in
+ * between -- possible under nofilelock, where no lock is held and a
+ * data-only write stamps nothing the publish compares -- would lose its
+ * write. Pinned, no peer can open across the step: an open honours the
+ * pin and waits for it (cetrafs_lock_wait_yield()), and a peer already
+ * in the file refuses it. Taken under nofilelock too, unlike a defrag
+ * pass: it is held for one step of a few MiB, never for a pass, and
+ * never while a peer is in the file -- the scan does not run then.
+ */
+int cetrafs_lock_zscan_pin(struct inode *inode)
+{
+    return __cetrafs_lock_defrag_begin(inode, true);
+}
+
+static int __cetrafs_lock_defrag_begin(struct inode *inode, bool zscan)
 {
     struct cetrafs_inode_info *ci = CETRAFS_I(inode);
     struct super_block *sb = inode->i_sb;
@@ -8445,7 +8473,7 @@ int cetrafs_lock_defrag_begin(struct inode *inode)
      * path above is kept, reachable only under TEST ONLY
      * defrag_nofilelock; cetrafs_sb_defrag_allowed() stops the janitor
      * and the ioctl before they get here. */
-    if (!lock_on && cetrafs_defrag_nofilelock_refused())
+    if (!lock_on && !zscan && cetrafs_defrag_nofilelock_refused())
         return -EOPNOTSUPP;
 
     ret = cetrafs_sb_get_node_id(sb, &my_node_id);
@@ -8639,6 +8667,26 @@ bool cetrafs_lock_defrag_try_queue(struct inode *inode)
 void cetrafs_lock_defrag_unqueue(struct inode *inode)
 {
     atomic_set(&CETRAFS_I(inode)->defrag_queued, 0);
+}
+
+/* The zero scan's latch (zscan.c): one request per inode, and none
+ * before zscan_next -- set when a pass ends, so a file a peer keeps
+ * coming back to is not scanned at every trigger. */
+bool cetrafs_lock_zscan_try_queue(struct inode *inode)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+
+    if (time_before(jiffies, READ_ONCE(ci->zscan_next)))
+        return false;
+    return atomic_cmpxchg(&ci->zscan_queued, 0, 1) == 0;
+}
+
+void cetrafs_lock_zscan_unqueue(struct inode *inode, unsigned int quiet_secs)
+{
+    struct cetrafs_inode_info *ci = CETRAFS_I(inode);
+
+    WRITE_ONCE(ci->zscan_next, jiffies + (unsigned long) quiet_secs * HZ);
+    atomic_set(&ci->zscan_queued, 0);
 }
 
 /*

@@ -35,6 +35,8 @@
  * test.
  *
  * Usage:
+ *   inode_block_poke <backing-file> flags <ino> [value]     -- print the
+ *     record's flags word, or set it first (restamped).
  *   inode_block_poke <backing-file> dump <ino>              -- print the
  *     record's raw bytes as hex to stdout.
  *   inode_block_poke <backing-file> poke <ino> <byte-value>  -- fill the
@@ -707,6 +709,17 @@ int main(int argc, char **argv)
 
         pread_all(fd, &rec, sizeof(rec), rec_off);
         printf("%o %u\n", (unsigned) cetrafs_le32(rec.mode), (unsigned) cetrafs_le32(rec.nlink));
+    } else if (strcmp(mode, "flags") == 0) {
+        /* Print the record's flags word, or set it (restamped). */
+        cetrafs_inode_t rec;
+
+        pread_all(fd, &rec, sizeof(rec), rec_off);
+        if (argc > 4) {
+            rec.flags = cetrafs_cpu_to_le32((uint32_t) strtoul(argv[4], NULL, 0));
+            cetrafs_inode_stamp_crcs_us(&rec);
+            pwrite_all(fd, &rec, sizeof(rec), rec_off);
+        }
+        printf("0x%x\n", (unsigned) cetrafs_le32(rec.flags));
     } else if (strcmp(mode, "size") == 0) {
         cetrafs_inode_t rec;
 

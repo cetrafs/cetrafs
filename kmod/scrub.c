@@ -1213,6 +1213,9 @@ static void scrub_reclaim_orphan_inodes(struct cetrafs_scrub *s)
 
         if (cetrafs_le32(raw.nlink) != 0) {
             scrub_reconcile_stopped_op(s, ino, &raw, my_node_id);
+            /* A zero scan owed and nobody in the file: queued here
+             * (zscan.c). */
+            cetrafs_zscan_note(sb, ino, &raw, my_node_id);
             continue; /* live file */
         }
         if (cetrafs_le64(raw.read_open_nodes) != 0 || cetrafs_le32(raw.lock_mode) != CETRAFS_LOCK_NONE) {

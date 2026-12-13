@@ -4953,6 +4953,13 @@ bool cetrafs_free_sb_info(struct super_block *sb)
      * for it (audit 2026-11-15 BM-52). */
     WRITE_ONCE(sbi->proc_closing, true);
     cetrafs_proc_mount_exit(sbi->proc_mount);
+    /* The scrub before the janitor's queue: its walk queues zero scans
+     * there (cetrafs_zscan_note()), and a queue_work() racing the
+     * destroy below, or reading the queue after its free, is rule 20.
+     * kill_sb() stops it earlier still; this is the failed mount's
+     * order, made the same. */
+    cetrafs_scrub_stop(sbi->scrub);
+    sbi->scrub = NULL;
     /* Drain background defrag FIRST: its worker uses the journal, CAS
      * claims and this node's registration -- all torn down
      * below. destroy_workqueue() inside flushes queued+running work;
@@ -4962,11 +4969,8 @@ bool cetrafs_free_sb_info(struct super_block *sb)
     cetrafs_defrag_stop(sbi->defrag);
     sbi->defrag = NULL;
 
-    /* Stop the background scrub before the alloc/ownership state it reads
-     * and the device are torn down; its draining flag makes an in-flight
-     * cycle bail at its next inode/block boundary rather than stall. */
-    cetrafs_scrub_stop(sbi->scrub);
-    sbi->scrub = NULL;
+    /* The background scrub stopped above, before the alloc/ownership
+     * state it reads and the device are torn down. */
     /* Nothing consumes the quarantine once the scrub is stopped; its
      * runs' bits stay set on the device (cetrafs_trim_quarantine_add()). */
     cetrafs_trim_quarantine_drop(sb, true);

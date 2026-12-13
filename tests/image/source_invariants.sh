@@ -732,6 +732,7 @@ auto_defrag_quiet_secs:defrag quiet period (performance)
 auto_defrag_min_extents:defrag trigger threshold (performance)
 auto_defrag_min_mib:defrag trigger threshold (performance)
 auto_defrag_max_iops:background defrag rate ceiling (performance)
+zero_scan:the zero scan on or off -- space given back, never data; every free it makes is a punch re-checked under the locks
 auto_defrag_iops_pct:background defrag automatic ceiling (performance)
 auto_defrag_min_iops:background defrag floor (performance)
 auto_defrag_floor_pct:background defrag automatic floor (performance)
@@ -2105,7 +2106,8 @@ node.c:cetrafs_node_entry_blank:returns bool, not an error
 file.c:cetrafs_sparse_unit_alloc:acts (skips the inline zeroing) only on success with a unit from the zeroed stock; an error allocates no unit and the block goes alone
 file.c:cetrafs_inode_xmap_current:returns bool, not an error; false only starts a build, which publishes nothing the generation and move checks refuse
 place.c:cetrafs_alloc_find_free_stretch:acts (places a window there) only on success; an error places nothing and the unit is allocated as before
-place.c:cetrafs_alloc_pick_bg:acts (searches that group first) only on success; an error searches the other owned groups'
+place.c:cetrafs_alloc_pick_bg:acts (searches that group first) only on success; an error searches the other owned groups
+zscan.c:cetrafs_ee_uninit:returns bool, not an error; only chooses what the scan looks at, the punch judges again'
 failopen_sites() {
     for f in "$@"; do
         grep -nE '(cetrafs_[a-z0-9_]+\([^;]*&[^;]*\)[[:space:]]*==[[:space:]]*0[[:space:]]*&&)|(![[:space:]]*cetrafs_[a-z0-9_]+\([^;]*&[^;]*\)[[:space:]]*&&)' "$f" |
@@ -2863,7 +2865,7 @@ cetrafs_discard_handback below:over-budget-kept-for-a-later-pass
 cetrafs_frees_quiet below:frees-in-flight-the-scrub-skips-this-cycle
 cetrafs_lock_clear_dead_claims below:a-live-user-the-scrub-leaves-it
 cetrafs_evict_inode below:a-peer-named-it-evict-frees-nothing
-cetrafs_lock_defrag_begin below:the-file-is-in-use-defrag-declines-and-yields-to-users
+__cetrafs_lock_defrag_begin below:the-file-is-in-use-defrag-declines-and-yields-to-users
 cetrafs_lock_explicit_acquire final:a-peer-is-using-the-file-flock-cannot-promise-exclusivity
 cetrafs_alloc_inode final:eight-numbers-in-a-row-were-being-reclaimed-by-a-scrub-the-create-fails
 cetrafs_fill_super final:a-mount-refused-with-its-reason-repair-running-no-caw-peer-or-a-rewrite
@@ -3038,7 +3040,7 @@ cetrafs_tree_resv_release own:the-unused-tree-block-reserve-of-a-convert-never-p
 cetrafs_pz_batch_end own:units-of-the-zeroed-stock-never-named-by-a-file-freed-while-still-registered
 cetrafs_evict_inode recheck:cetrafs_free_inode_begin
 __cetrafs_truncate_shrink recheck:cetrafs_rebuild_free_old
-cetrafs_fallocate recheck:cetrafs_rebuild_free_old
+__cetrafs_fallocate recheck:cetrafs_rebuild_free_old
 cetrafs_rebuild_free_old recheck:cetrafs_rebuild_peer_present
 cetrafs_xattr_set_locked own:a-new-block-its-failed-publish-never-named
 cetrafs_xattr_swap_block recheck:cetrafs_xattr_publish
@@ -3172,7 +3174,7 @@ file.c:cetrafs_sparse_unit_zero:a sparse unit whose zeroing failed, freed before
 prezero.c:cetrafs_pz_batch_end:units of the zeroed stock, allocated ahead of need and named by no file -- a unit leaves the batch before a file can name it
 alloc.c:cetrafs_bg_release_one:TEST ONLY (release_noop_free): a free of a block already free'
 DOFREE_OK='file.c:__cetrafs_truncate_shrink:after the record CAS that publishes the new tree
-file.c:cetrafs_fallocate:the punch, after the record CAS that publishes the new tree'
+file.c:__cetrafs_fallocate:the punch, after the record CAS that publishes the new tree'
 free_callers() {
     for f in "$@"; do
         awk -v F="$(basename "$f")" '
@@ -3339,7 +3341,7 @@ PSAMPLE="$(ct_tmp pp-sample).c"
 printf 'static int cetrafs_do_allocate(struct inode *inode)\n{\n    cetrafs_write_raw_inode_fd(sb, 1, raw, inode);\n    cetrafs_tree_free_meta(inode, old);\n}\n' >"$PSAMPLE"
 [ -n "$(post_publish_frees "$PSAMPLE")" ] && pass "class 46: control -- a free after a publish is found per call site, whatever the list says" ||
     fail "class 46: control -- a free after a publish is not found"
-for b in __cetrafs_truncate_shrink cetrafs_defrag_inode cetrafs_xattr_swap_block cetrafs_fallocate cetrafs_do_allocate; do
+for b in __cetrafs_truncate_shrink cetrafs_defrag_inode cetrafs_xattr_swap_block __cetrafs_fallocate cetrafs_do_allocate; do
     grep -q "cetrafs_frees_begin" <<<"$(awk "/^[a-z_].*[ *]$b\\(/,/^}/" "$K"/*.c)" ||
         fail "class 46: $b no longer brackets its post-publish frees with cetrafs_frees_begin()"
 done
@@ -3543,7 +3545,9 @@ log "checking every plain tree reader's caller is a writer, not a reporter (clas
 C53_REG='cetrafs_defrag_read_extents moves:defrag-relocates-by-it
 cetrafs_do_allocate writes:fallocate-plans-and-publishes-extents
 cetrafs_evict_inode frees:every-block-it-names
-cetrafs_fallocate writes:punch-and-collapse-rebuild-the-tree
+__cetrafs_fallocate writes:punch-and-collapse-rebuild-the-tree
+cetrafs_zscan_range_zero frees:the-zero-scans-give-back-is-decided-by-it-under-the-punchs-locks
+cetrafs_zscan_snapshot frees:the-zero-scans-candidates-each-judged-again-under-the-punchs-locks
 cetrafs_falloc_map_build writes:the-plan-the-publish-is-built-over
 cetrafs_read_leaf_bh wraps:cetrafs_read_tree_bh
 cetrafs_tree_append_inner writes:the-tree
@@ -3860,7 +3864,7 @@ rm -rf "$TK_P"
 # the scan above. So every parameter outside the lock is a production
 # tunable named here; a new one fails until it is judged and listed.
 TK_PROD="alloc_align_blocks alloc_run_blocks alloc_run_max_blocks auto_defrag auto_defrag_interval_secs auto_defrag_max_avg_kib
-auto_defrag_backoff_pct auto_defrag_busy_pct auto_defrag_floor_pct auto_defrag_iops_pct auto_defrag_max_iops auto_defrag_min_extents auto_defrag_min_iops auto_defrag_min_mib auto_defrag_min_pct
+zero_scan auto_defrag_backoff_pct auto_defrag_busy_pct auto_defrag_floor_pct auto_defrag_iops_pct auto_defrag_max_iops auto_defrag_min_extents auto_defrag_min_iops auto_defrag_min_mib auto_defrag_min_pct
 auto_defrag_quiet_secs bg_sweep_min_secs caw_probe caw_probe_now dio_fill_holes ext_cache handback_discard_mib handback_grace_secs hb_interval_secs lock_yield_wait_ms
 node_uuid own_claim_resweep_secs pf_drain_min_ms pf_full_backoff_ms prezero_idle_secs prezero_units scrub scrub_gap_secs scrub_interval_secs
 space_wait_secs stale_secs trim_quarantine_secs log_events"

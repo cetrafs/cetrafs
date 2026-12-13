@@ -1007,15 +1007,6 @@ atomic64_t cetrafs_defrag_throttle_us = ATOMIC64_INIT(0);
 atomic64_t cetrafs_defrag_busy_us = ATOMIC64_INIT(0);
 atomic64_t cetrafs_defrag_backoffs = ATOMIC64_INIT(0);
 
-/* One step's measurements. */
-struct cetrafs_defrag_meter {
-    u64 t0;      /* the step's start */
-    u64 ios0;    /* the device's completed requests then */
-    u64 io_ns;   /* the copy's reads and writes, waited for */
-    u32 io_reqs; /* ...as requests: each contiguous source run, plus the write */
-    u32 blocks;  /* blocks copied */
-};
-
 /* Requests the device has completed, reads and writes, everyone's on
  * this node. */
 static u64 cetrafs_defrag_dev_ios(struct super_block *sb)
@@ -1023,7 +1014,7 @@ static u64 cetrafs_defrag_dev_ios(struct super_block *sb)
     return part_stat_read(sb->s_bdev, ios[STAT_READ]) + part_stat_read(sb->s_bdev, ios[STAT_WRITE]);
 }
 
-static void cetrafs_defrag_meter_start(struct super_block *sb, struct cetrafs_defrag_meter *m)
+void cetrafs_defrag_meter_start(struct super_block *sb, struct cetrafs_defrag_meter *m)
 {
     *m = (struct cetrafs_defrag_meter) {.t0 = ktime_get_ns(), .ios0 = cetrafs_defrag_dev_ios(sb)};
 }
@@ -1083,8 +1074,10 @@ static bool cetrafs_defrag_unlinked(struct inode *inode, const cetrafs_inode_t *
 /* A stop the next step would act on: an unmount, a fence, a peer's ask
  * (YIELD in the record), this node's own, or the file unlinked. Polled
  * while paused. */
-static bool cetrafs_defrag_pause_broken(struct super_block *sb, struct inode *inode, cetrafs_inode_t *raw)
+static bool cetrafs_defrag_pause_broken(struct super_block *sb, struct inode *inode, cetrafs_inode_t *raw, bool zscan)
 {
+    if (zscan) /* a zero scan holds no pin: its stops are its own */
+        return cetrafs_zscan_stop(sb, inode, raw);
     if (cetrafs_sb_defrag_draining(sb) || cetrafs_sb_is_fenced(sb) || cetrafs_lock_defrag_stop_asked(inode))
         return true;
     /* A peer swaps YIELD into the record and waits lock_yield_wait_ms for
@@ -1109,8 +1102,8 @@ static u64 cetrafs_defrag_pause_for(u64 ios, u64 step_ns, u64 iops, u32 cap_ms)
  * step re-reads it before relying on it. A stop ends the pause; the next
  * step acts on it.
  */
-static void cetrafs_defrag_throttle(struct super_block *sb, struct inode *inode, cetrafs_inode_t *raw,
-                                    const struct cetrafs_defrag_meter *m)
+static void __cetrafs_defrag_throttle(struct super_block *sb, struct inode *inode, cetrafs_inode_t *raw,
+                                      const struct cetrafs_defrag_meter *m, bool zscan)
 {
     struct cetrafs_defrag *d = cetrafs_sb_get_defrag(sb);
     u64 now = ktime_get_ns(), step_ns = max_t(u64, now - m->t0, 1);
@@ -1185,7 +1178,7 @@ static void cetrafs_defrag_throttle(struct super_block *sb, struct inode *inode,
      * disk (2026-12-13). Not everyone's either: counting the load's
      * would starve the floor exactly when the device is busiest.
      */
-    own = 2 * (u64) m->blocks + CETRAFS_DEFRAG_COMMIT_REQS;
+    own = m->ops ? m->ops : 2 * (u64) m->blocks + CETRAFS_DEFRAG_COMMIT_REQS;
     quiet_at = now + cetrafs_defrag_pause_for(own, step_ns, ceiling, CETRAFS_DEFRAG_PAUSE_MAX_MS);
     floor_at = now + cetrafs_defrag_pause_for(own, step_ns, floor, CETRAFS_DEFRAG_FLOOR_MAX_MS);
     if (busy_pct)
@@ -1206,7 +1199,7 @@ static void cetrafs_defrag_throttle(struct super_block *sb, struct inode *inode,
             break;
         if (t < look_at) {
             msleep(max_t(u64, 1, min_t(u64, div_u64(look_at - t, NSEC_PER_MSEC), CETRAFS_DEFRAG_POLL_MS)));
-            if (!deaf && cetrafs_defrag_pause_broken(sb, inode, raw))
+            if (!deaf && cetrafs_defrag_pause_broken(sb, inode, raw, zscan))
                 break;
             polls++;
             continue;
@@ -1241,6 +1234,21 @@ static void cetrafs_defrag_throttle(struct super_block *sb, struct inode *inode,
             atomic64_add(div_u64(t - busy_from, NSEC_PER_USEC), &cetrafs_defrag_busy_us);
         atomic64_add(div_u64((busy_from ? busy_from : t) - now, NSEC_PER_USEC), &cetrafs_defrag_throttle_us);
     }
+}
+
+static void cetrafs_defrag_throttle(struct super_block *sb, struct inode *inode, cetrafs_inode_t *raw,
+                                    const struct cetrafs_defrag_meter *m)
+{
+    __cetrafs_defrag_throttle(sb, inode, raw, m, false);
+}
+
+/* The same two lines for the zero scan (zscan.c): its pass is a
+ * background pass too, and shares the peak this mount learnt. @m->ops is
+ * its own 4 KiB operations. */
+void cetrafs_defrag_brake(struct super_block *sb, struct inode *inode, cetrafs_inode_t *raw,
+                          const struct cetrafs_defrag_meter *m)
+{
+    __cetrafs_defrag_throttle(sb, inode, raw, m, true);
 }
 
 /*
@@ -1968,7 +1976,8 @@ struct cetrafs_defrag_req {
     struct work_struct work;
     struct super_block *sb;
     u64 ino;
-    u64 gen; /* the file the request is about: a number gets reused */
+    u64 gen;    /* the file the request is about: a number gets reused */
+    bool zscan; /* a zero scan (zscan.c), not a move */
 };
 
 static void cetrafs_defrag_worker(struct work_struct *work)
@@ -1985,8 +1994,12 @@ static void cetrafs_defrag_worker(struct work_struct *work)
          * ilookup: no I/O, and only the object the latch is on. */
         inode = ilookup(sb, req->ino);
         if (inode) {
-            if (cetrafs_inode_get_generation(inode) == req->gen)
-                cetrafs_lock_defrag_unqueue(inode);
+            if (cetrafs_inode_get_generation(inode) == req->gen) {
+                if (req->zscan)
+                    cetrafs_lock_zscan_unqueue(inode, 0);
+                else
+                    cetrafs_lock_defrag_unqueue(inode);
+            }
             iput(inode);
         }
         goto out_free;
@@ -2003,6 +2016,11 @@ static void cetrafs_defrag_worker(struct work_struct *work)
                  (unsigned long long) req->ino, (unsigned long long) cetrafs_inode_get_generation(inode),
                  (unsigned long long) req->gen);
         atomic64_inc(&cetrafs_defrag_stale_reqs);
+        iput(inode);
+        goto out_free;
+    }
+    if (req->zscan) {
+        cetrafs_zscan_inode(inode); /* clears its own latch */
         iput(inode);
         goto out_free;
     }
@@ -2208,8 +2226,34 @@ void cetrafs_defrag_consider(struct inode *inode, u32 extents, u64 nblocks)
     req->sb = sb;
     req->ino = inode->i_ino;
     req->gen = cetrafs_inode_get_generation(inode);
+    req->zscan = false;
     INIT_WORK(&req->work, cetrafs_defrag_worker);
     queue_work(d->wq, &req->work);
+}
+
+/* Queue a zero scan of @ino (generation @gen) on the janitor's ordered
+ * queue: one background pass at a time per mount, defrag or scan, and
+ * the same drain at unmount (cetrafs_defrag_stop(), and the draining
+ * flag every pause and step polls). The request holds no reference: the
+ * worker looks the file up by number and generation. False when the
+ * janitor is not running here. */
+bool cetrafs_defrag_queue_zscan(struct super_block *sb, u64 ino, u64 gen)
+{
+    struct cetrafs_defrag *d = cetrafs_sb_get_defrag(sb);
+    struct cetrafs_defrag_req *req;
+
+    if (!d || cetrafs_sb_is_fenced(sb) || cetrafs_sb_defrag_draining(sb))
+        return false;
+    req = kmalloc(sizeof(*req), GFP_NOFS);
+    if (!req)
+        return false;
+    req->sb = sb;
+    req->ino = ino;
+    req->gen = gen;
+    req->zscan = true;
+    INIT_WORK(&req->work, cetrafs_defrag_worker);
+    queue_work(d->wq, &req->work);
+    return true;
 }
 
 int cetrafs_defrag_init(struct super_block *sb, struct cetrafs_defrag **out_d)

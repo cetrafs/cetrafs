@@ -411,6 +411,20 @@ int cetrafs_sb_get_node_uuid(struct super_block *sb, u8 out[CETRAFS_NODE_UUID_LE
 struct cetrafs_journal *cetrafs_sb_get_journal(struct super_block *sb);
 struct xarray *cetrafs_sb_deferred(struct super_block *sb);
 struct cetrafs_defrag *cetrafs_sb_get_defrag(struct super_block *sb);
+/* defrag.c: one background step's measurements, and the brake a
+ * background pass applies after it (the zero scan's too). */
+struct cetrafs_defrag_meter {
+    u64 t0;      /* the step's start */
+    u64 ios0;    /* the device's completed requests then */
+    u64 io_ns;   /* the copy's reads and writes, waited for */
+    u32 io_reqs; /* ...as requests: each contiguous source run, plus the write */
+    u32 blocks;  /* blocks copied */
+    u32 ops;     /* the step's own 4 KiB operations, when not 2 * blocks + a commit */
+};
+void cetrafs_defrag_meter_start(struct super_block *sb, struct cetrafs_defrag_meter *m);
+void cetrafs_defrag_brake(struct super_block *sb, struct inode *inode, cetrafs_inode_t *raw,
+                          const struct cetrafs_defrag_meter *m);
+bool cetrafs_defrag_queue_zscan(struct super_block *sb, u64 ino, u64 gen);
 void cetrafs_sb_cache_zg_ownership(struct super_block *sb, u32 zg_id);
 void cetrafs_sb_uncache_zg_ownership(struct super_block *sb, u32 zg_id);
 bool cetrafs_sb_zg_owned_cached(struct super_block *sb, u32 zg_id);
@@ -2065,6 +2079,17 @@ extern atomic64_t cetrafs_peer_zeroed;
 extern atomic64_t cetrafs_punch_early_refusals;
 extern atomic64_t cetrafs_punch_replans;
 extern atomic64_t cetrafs_zero_grows;
+long cetrafs_zscan_punch(struct inode *inode, loff_t offset, loff_t len); /* file.c */
+
+/* zscan.c */
+extern atomic64_t cetrafs_zscan_marks, cetrafs_zscan_mark_fails, cetrafs_zscan_passes, cetrafs_zscan_done,
+    cetrafs_zscan_stopped, cetrafs_zscan_freed, cetrafs_zscan_kept;
+void cetrafs_zscan_mark(struct inode *inode, const cetrafs_inode_t *raw);
+void cetrafs_zscan_consider(struct inode *inode, const cetrafs_inode_t *raw);
+void cetrafs_zscan_note(struct super_block *sb, u64 ino, const cetrafs_inode_t *raw, u32 me);
+int cetrafs_zscan_range_zero(struct inode *inode, const cetrafs_inode_t *raw, u64 first, u64 end);
+bool cetrafs_zscan_stop(struct super_block *sb, struct inode *inode, cetrafs_inode_t *raw);
+void cetrafs_zscan_inode(struct inode *inode);
 extern atomic64_t cetrafs_open_peer_waits;
 /* file.c: the close-equivalent durability boundary for a file staying open. */
 int cetrafs_file_make_durable(struct file *file, bool locked);
@@ -2313,6 +2338,9 @@ bool cetrafs_defrag_nofilelock_refused(void); /* lock.c, test-only control */
 void cetrafs_lock_defrag_end(struct inode *inode);
 bool cetrafs_lock_defrag_try_queue(struct inode *inode);
 void cetrafs_lock_defrag_unqueue(struct inode *inode);
+bool cetrafs_lock_zscan_try_queue(struct inode *inode);
+int cetrafs_lock_zscan_pin(struct inode *inode);
+void cetrafs_lock_zscan_unqueue(struct inode *inode, unsigned int quiet_secs);
 void cetrafs_lock_defrag_quiet_for(struct inode *inode, unsigned int secs);
 void cetrafs_lock_defrag_pass_done(struct inode *inode, unsigned int secs);
 bool cetrafs_lock_defrag_too_soon(struct inode *inode);

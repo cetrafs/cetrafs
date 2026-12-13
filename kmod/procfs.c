@@ -589,6 +589,13 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "punch_early_refusals: %llu\n", atomic64_read(&cetrafs_punch_early_refusals));
     seq_printf(m, "punch_replans: %llu\n", atomic64_read(&cetrafs_punch_replans));
     seq_printf(m, "zero_grows: %llu\n", atomic64_read(&cetrafs_zero_grows));
+    seq_printf(m, "zscan_marks: %llu\n", atomic64_read(&cetrafs_zscan_marks));
+    seq_printf(m, "zscan_mark_fails: %llu\n", atomic64_read(&cetrafs_zscan_mark_fails));
+    seq_printf(m, "zscan_passes: %llu\n", atomic64_read(&cetrafs_zscan_passes));
+    seq_printf(m, "zscan_done: %llu\n", atomic64_read(&cetrafs_zscan_done));
+    seq_printf(m, "zscan_stopped: %llu\n", atomic64_read(&cetrafs_zscan_stopped));
+    seq_printf(m, "zscan_freed_blocks: %llu\n", atomic64_read(&cetrafs_zscan_freed));
+    seq_printf(m, "zscan_kept_blocks: %llu\n", atomic64_read(&cetrafs_zscan_kept));
     seq_printf(m, "journal_replay_applied: %llu\n", atomic64_read(&cetrafs_journal_replay_applied));
     seq_printf(m, "journal_replay_skipped: %llu\n", atomic64_read(&cetrafs_journal_replay_skipped));
     /* Nonzero means replay caught an entry whose target another node had

@@ -10118,8 +10118,9 @@ MODULE_PARM_DESC(zero_inplace_off, "TEST ONLY: ZERO_RANGE punches and preallocat
  * The refusal answered qemu "not supported", and qemu stops asking: a
  * guest's discards and write-zeroes were then dropped or written as
  * zeros for the rest of that qemu process, including a VM left on the
- * source by a cancelled migration. The price: space a guest gives back
- * during the window stays the file's (docs/internal/TODO.md).
+ * source by a cancelled migration. The space a guest gives back during
+ * the window stays the file's until the zero scan returns it, once the
+ * file has no peer (the punch marks it, kmod/zscan.c).
  */
 atomic64_t cetrafs_peer_zeroed = ATOMIC64_INIT(0);
 
@@ -10491,9 +10492,15 @@ static long cetrafs_zero_range_prealloc(struct file *file, int mode, loff_t offs
     return ret;
 }
 
-static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
+/*
+ * fallocate(2), and the zero scan's give-back (@scan, cetrafs_zscan_punch(),
+ * no @file): a punch of whole blocks that frees only if every block of
+ * the range still reads zero under the punch's own locks, stops at any
+ * peer in the file rather than zeroing past it, and moves no times --
+ * the contents did not change.
+ */
+static long __cetrafs_fallocate(struct inode *inode, struct file *file, int mode, loff_t offset, loff_t len, bool scan)
 {
-    struct inode *inode = file_inode(file);
     struct super_block *sb = inode->i_sb;
     loff_t isize, end;
     u64 start_block, end_block;
@@ -10697,7 +10704,7 @@ static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t
     }
 
     inode_lock(inode);
-    ret = cetrafs_fallocate_modified(file);
+    ret = file ? cetrafs_fallocate_modified(file) : 0;
     if (ret) {
         inode_unlock(inode);
         kfree(recs);
@@ -10757,6 +10764,12 @@ again:
             ret = cetrafs_lock_foreign_user_settled(inode, my_node_id, &blocked, &reader, NULL, NULL);
             if (ret)
                 goto out;
+            /* The zero scan gives back only what nobody else may name:
+             * any peer ends its pass (the mark stays). */
+            if (scan && (blocked || reader)) {
+                ret = -EAGAIN;
+                goto out;
+            }
             /* Only a peer that is IN the file: one holding its lock (an
              * exclusive claim, a flock, its mover's pin) is refused as
              * before -- zeros written under a move are copied away. */
@@ -10766,8 +10779,13 @@ again:
                 /* Zeroed, not freed: the range reads as zeros, the map
                  * the peer may hold stays true (cetrafs_peer_zeroed). */
                 ret = cetrafs_zero_inplace_held(inode, offset, len, &raw, &m);
-                if (!ret)
+                if (!ret) {
                     atomic64_inc(&cetrafs_peer_zeroed);
+                    /* What a free would have given back is the file's
+                     * still: marked for the zero scan, once the file has
+                     * no peer (cetrafs_zscan_mark()). */
+                    cetrafs_zscan_mark(inode, &raw);
+                }
                 goto out;
             }
             if (blocked || reader) {
@@ -10805,6 +10823,13 @@ again:
 
     start_block = CETRAFS_DIV_ROUND_UP((u64) offset, CETRAFS_BLOCK_SIZE);
     end_block = (u64) end / CETRAFS_BLOCK_SIZE; /* only whole blocks strictly inside [offset,end) get freed */
+    /* The give-back checked whole blocks only: an edge it did not read
+     * (the range clamped at an unaligned EOF) is not zeroed for it, and
+     * its times do not move. */
+    if (scan && ((offset | end) & (CETRAFS_BLOCK_SIZE - 1))) {
+        ret = -ENODATA;
+        goto out;
+    }
 
     if (start_block >= end_block) {
         /*
@@ -10868,6 +10893,20 @@ again:
     if (ret)
         goto out;
     old_raw = raw; /* names the OLD tree; freed after publish */
+    if (scan) {
+        /* Rule 15: judged here, under the locks that keep every writer
+         * out until the publish, from the map just read -- not from the
+         * scan's look a moment ago. */
+        ret = cetrafs_zscan_range_zero(inode, &raw, start_block, end_block);
+        if (ret) {
+            if (ret > 0)
+                ret = -ENODATA; /* written meanwhile: kept */
+            goto out;
+        }
+    } else {
+        /* No peer, and a zero scan owed: this node may give it back. */
+        cetrafs_zscan_consider(inode, &raw);
+    }
 
     /* Flatten the whole tree (any depth) into an independent copy. */
     ret = cetrafs_inode_extents_get(inode, &raw, &ex);
@@ -10973,7 +11012,7 @@ again:
     if (ret == -ETXTBSY)
         arrived = true;
     if (!ret) /* the punch's own mtime goes out with its map */
-        ret = cetrafs_rebuild_publish(inode, &raw, &old_raw, &pnow, -1, &landed);
+        ret = cetrafs_rebuild_publish(inode, &raw, &old_raw, scan ? NULL : &pnow, -1, &landed);
     if (ret) {
         cetrafs_frees_end(sb, foreign);
         if (!landed) /* may have landed (BL-79, as truncate): undo nothing */
@@ -10998,7 +11037,7 @@ again:
          * (tests/kernel/rebuild_peer_stamp.sh caught exactly that).
          * Refused, as before.
          */
-        if (arrived && !landed && ++tries < CETRAFS_PUNCH_TRIES && !READ_ONCE(cetrafs_punch_late_refuse)) {
+        if (arrived && !scan && !landed && ++tries < CETRAFS_PUNCH_TRIES && !READ_ONCE(cetrafs_punch_late_refuse)) {
             freed = 0;
             discard = 0;
             meta_blocks = 0;
@@ -11076,8 +11115,10 @@ zero_boundaries:
     }
 
     inode->i_blocks = cetrafs_le64(raw.blocks);
-    cetrafs_set_ctime_disk(inode, pnow);
-    cetrafs_set_mtime_disk(inode, pnow); /* what the publish carried */
+    if (!scan) {
+        cetrafs_set_ctime_disk(inode, pnow);
+        cetrafs_set_mtime_disk(inode, pnow); /* what the publish carried */
+    }
     mark_inode_dirty(inode);
     /* The direct write persists it; the VFS call then clears the dirty
      * state so the inode can still accept cross-node refreshes. Both
@@ -11098,6 +11139,18 @@ out:
     return ret;
 #undef raw
 #undef old_raw
+}
+
+static long cetrafs_fallocate(struct file *file, int mode, loff_t offset, loff_t len)
+{
+    return __cetrafs_fallocate(file_inode(file), file, mode, offset, len, false);
+}
+
+/* The zero scan's give-back of [offset, offset + len), whole blocks:
+ * 0 freed, -ENODATA not zero any more, -EAGAIN a peer in the file. */
+long cetrafs_zscan_punch(struct inode *inode, loff_t offset, loff_t len)
+{
+    return __cetrafs_fallocate(inode, NULL, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, offset, len, true);
 }
 
 struct cetrafs_setattr_ns {

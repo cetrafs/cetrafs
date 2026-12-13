@@ -1884,6 +1884,15 @@ static inline void cetrafs_inode_fd_copy(cetrafs_inode_t *dst, const cetrafs_ino
  * Set in the swap that releases the lock; the next acquirer recounts
  * before building on the counts and clears it (cetrafs_ns_reconcile()). */
 #define CETRAFS_INODE_COUNT_UNVERIFIED 0x00000010
+/* A TRIM of this file was answered by zeroing in place because a peer
+ * had it open: the space it would have freed is owed, and a background
+ * pass gives back every whole sparse unit that reads zero once the file
+ * has no peer (kmod/zscan.c). Only the fact is kept, never the ranges.
+ * SCANNING: a pass is under way, or died; read as owed by everyone.
+ * Both set and cleared by CAS of the namespace sector. A build that
+ * predates them never sets them and ignores them. */
+#define CETRAFS_INODE_ZERO_SCAN     0x00000020
+#define CETRAFS_INODE_ZERO_SCANNING 0x00000040
 
 /* Inode open-lock modes (lock_owner_node/lock_mode above) */
 #define CETRAFS_LOCK_NONE          0 /* unlocked */
