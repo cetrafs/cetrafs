@@ -1387,7 +1387,10 @@ for o in $OPTS; do
     VALF="$(sed -n 's/.*fci->\([a-z_]*\) = .*/\1/p' <<<"$CASE" | grep -v '_set$' | awk 'NR == 1')"
     [ -n "$SETF" ] && [ -n "$VALF" ] || { BAD35="$BAD35 $o(no value or _set in its case)"; continue; }
     grep -q "fci->${SETF}_set" <<<"$UNMET" || BAD35="$BAD35 $o(not compared on a second mount)"
-    grep -E "sbi->[a-z_]+ = .*fci->$VALF\b" "$FS" | has . || BAD35="$BAD35 $o(never applied to the superblock)"
+    # Applied by assignment, or by WRITE_ONCE where a remount changes it
+    # under live readers (the sparse unit).
+    grep -E "sbi->[a-z_]+ = .*fci->$VALF\b|WRITE_ONCE\(sbi->[a-z_]+, .*fci->$VALF\b" "$FS" | has . ||
+        BAD35="$BAD35 $o(never applied to the superblock)"
 done
 [ -z "$BAD35" ] && pass "class 35: every mount option ($(echo $OPTS)) is applied and checked on a second mount" ||
     fail "class 35: accepted and not in force:$BAD35"
@@ -2825,6 +2828,7 @@ cetrafs_tree_resv_fill final:test-injection-convert_append_nospc
 cetrafs_tree_alloc_block final:test-injection-convert_append_nospc
 cetrafs_tree_block_anywhere final:test-injection-tree_alloc_fail_at'
 C43_REG_EBUSY='cetrafs_lock_defrag_stop_relock waits:schedule_timeout_killable
+cetrafs_sb_unit_store below:a-live-peer-the-unit-applies-here-and-is-not-stored
 __cetrafs_zg_try_claim_one final:test-injection-zg_reassert_lost_once
 cetrafs_deferred_unreachable waits:msleep
 cetrafs_deferred_claim waits:msleep
@@ -3118,7 +3122,8 @@ journal.c:cetrafs_journal_dead_refs:alive -> its entries are not collected; its 
 journal.c:cetrafs_journal_live_opener:alive -> a live opener, its entry is kept (keep)
 journal.c:cetrafs_journal_retire_row_ok:alive -> the operator'"'"'s retirement is refused (keep)
 lock.c:cetrafs_lock_arm_stale_steal:alive -> no steal; the flock and resume loops poll the holder (keep)
-lock.c:cetrafs_lock_foreign_user_would_wait:alive -> chooses only where the settle runs; the settle judges again (keep)'
+lock.c:cetrafs_lock_foreign_user_would_wait:alive -> chooses only where the settle runs; the settle judges again (keep)
+fs.c:cetrafs_sb_unit_peer_present:alive -> the sparse unit is not stored on the volume, it applies here only (keep)'
 live_callers() {
     for f in "$@"; do
         awk -v F="$(basename "$f")" '

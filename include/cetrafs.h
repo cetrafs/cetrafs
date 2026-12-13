@@ -428,7 +428,18 @@ typedef struct {
      * alignment. Set by mkfs (-A), fixed for the volume's life: a grow
      * keeps it, and places its new groups by it. */
     __le32 data_align_blocks;
-    __le32 data_align_pad;
+
+    /* The volume's sparse unit, in blocks: what a first write into a hole
+     * allocates and zeroes (16 = 64 KiB, 128 = 512 KiB; 0 = each node
+     * chooses from its device, cetrafs_unit_auto()). Taken from the
+     * zero-filled pad beside data_align_blocks, so every volume already
+     * reads 0 and no CETRAFS_VERSION bump is needed: a build that does
+     * not know the field never read the pad. Set by mkfs -U, or by a
+     * mount or remount with sparse_unit= while no other node is live.
+     * STATUS, not layout (cetrafs_sb_copy_status()): nothing is placed by
+     * it, and changing it moves nothing that exists. Nodes may run
+     * different units; each reads this at mount. */
+    __le32 sparse_unit_blocks;
 
     /* Inode table chain (format 0x000A, audit 2026-11-15 M-36): the
      * table grows the way the Block Group table does, by appended

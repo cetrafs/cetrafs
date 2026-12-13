@@ -778,6 +778,9 @@ u32 cetrafs_unit_auto(struct super_block *sb);                      /* file.c */
 bool cetrafs_sb_rotational(struct super_block *sb);                 /* file.c */
 u32 cetrafs_sb_unit_blocks(struct super_block *sb);                 /* fs.c */
 bool cetrafs_sb_unit_stated(struct super_block *sb);                /* fs.c */
+const char *cetrafs_sb_unit_source(struct super_block *sb);        /* fs.c */
+u32 cetrafs_sb_unit_volume(struct super_block *sb);                 /* fs.c */
+bool cetrafs_unit_valid(u32 blocks);                                /* fs.c */
 extern atomic64_t cetrafs_prezero_taken, cetrafs_prezero_misses, cetrafs_prezero_refilled, cetrafs_prezero_zero_failed,
     cetrafs_prezero_pressure_freed, cetrafs_prezero_expired, cetrafs_prezero_close_freed, cetrafs_prezero_left;
 /* BG free counts (v0x0004): accrued per BG, applied by one epoch-guarded

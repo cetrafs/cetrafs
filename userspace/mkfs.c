@@ -237,7 +237,7 @@ static void usage(const char *argv0)
 {
     fprintf(stderr,
             "Usage: %s <blockdev> [-z ZGs] [-b BG_MiB] [-N inodes] [-J MiB] [-M nodes]\n"
-            "       [-A KiB] [-s size] [-n] [-f]\n"
+            "       [-A KiB] [-U 64|512|auto] [-s size] [-n] [-f]\n"
             "  -z: number of Zone Groups (1..%u), default the larger of 16 and -M\n"
             "      -- one per node that may ever write (clamped down to\n"
             "      however many Block Groups the device can actually back if\n"
@@ -256,6 +256,10 @@ static void usage(const char *argv0)
             "      data region start on a multiple of it -- the array's allocation\n"
             "      unit (UNMAP granularity) or stripe. A power of two, 4..65536,\n"
             "      dividing the Block Group size; 4 is no alignment\n"
+            "  -U: the sparse unit a first write into a hole allocates, in KiB:\n"
+            "      64 for spinning disks, 512 for flash; auto (the default) lets\n"
+            "      each node choose from its device. A mount with sparse_unit=\n"
+            "      changes it later\n"
             "  -s: format only this much of the device, leaving the rest unused\n"
             "      until the volume is grown (default: the whole device). Accepts\n"
             "      a K/M/G/T suffix; a bare number is MiB, like -b and -J\n"
@@ -662,9 +666,10 @@ int main(int argc, char **argv)
     bool bg_size_explicit = false;
     bool j_explicit = false;
     u64 fs_bytes = 0; /* -s: format only this much of the device (0 => all) */
+    u32 unit_blocks = 0; /* -U: the volume's sparse unit (0 => auto) */
 
     int opt;
-    while ((opt = getopt(argc - 1, argv + 1, "z:b:N:J:M:A:s:nf")) != -1) {
+    while ((opt = getopt(argc - 1, argv + 1, "z:b:N:J:M:A:U:s:nf")) != -1) {
         switch (opt) {
         case 'z': {
             /* long long, as parse_int_arg returns: a 32-bit long cut
@@ -769,6 +774,16 @@ int main(int argc, char **argv)
             align_blocks = (u64) kib * 1024 / CETRAFS_BLOCK_SIZE;
             break;
         }
+        case 'U':
+            if (!strcmp(optarg, "64"))
+                unit_blocks = 16;
+            else if (!strcmp(optarg, "512"))
+                unit_blocks = 128;
+            else if (!strcmp(optarg, "auto"))
+                unit_blocks = 0;
+            else
+                die_arg("-U must be 64, 512 or auto");
+            break;
         case 's':
             fs_bytes = parse_size_bytes(optarg);
             if (fs_bytes % CETRAFS_BLOCK_SIZE)
@@ -1157,6 +1172,7 @@ int main(int argc, char **argv)
 
     sb.bg_regions_start = cetrafs_cpu_to_le64(bg_regions_lba);
     sb.data_align_blocks = cetrafs_cpu_to_le32((u32) align_blocks);
+    sb.sparse_unit_blocks = cetrafs_cpu_to_le32(unit_blocks);
 
     /* The Block Group table starts as ONE contiguous run -- the
      * implicit first segment of the chain (cetrafs_seg_hdr_t).

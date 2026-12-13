@@ -2288,6 +2288,7 @@ static inline int cetrafs_sb_copy_predates(const cetrafs_superblock_t *copy, con
     b.fsck_needed_since = a.fsck_needed_since;
     b.fsck_needed_node = a.fsck_needed_node;
     b.fsck_needed_pad = a.fsck_needed_pad;
+    b.sparse_unit_blocks = a.sparse_unit_blocks; /* status: a mount may set it */
     b.cas_stamp = a.cas_stamp;
     return !memcmp(&a, &b, sizeof(a));
 }

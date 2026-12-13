@@ -525,9 +525,8 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
      * and were placed anyway. */
     seq_printf(m, "alloc_align_blocks: %u\n", cetrafs_sb_alloc_align(sb));
     seq_printf(m, "sparse_unit_blocks: %u\n", cetrafs_sb_unit_blocks(sb));
-    seq_printf(m, "sparse_unit_source: %s\n", cetrafs_sb_unit_stated(sb)     ? "option"
-                                               : cetrafs_sb_rotational(sb) ? "rotational"
-                                                                           : "nonrotational");
+    seq_printf(m, "sparse_unit_source: %s\n", cetrafs_sb_unit_source(sb));
+    seq_printf(m, "sparse_unit_volume_blocks: %u\n", cetrafs_sb_unit_volume(sb));
     seq_printf(m, "alloc_aligned: %llu\n", atomic64_read(&cetrafs_alloc_aligned));
     seq_printf(m, "alloc_align_fallbacks: %llu\n", atomic64_read(&cetrafs_alloc_align_fallbacks));
     seq_printf(m, "alloc_resv_last_resort: %llu\n", atomic64_read(&cetrafs_alloc_resv_last_resort));

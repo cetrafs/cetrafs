@@ -12,6 +12,9 @@
 #
 # The harness pins convert_unit_blocks (the TEST ONLY override) for every
 # other suite; here it is 0, so the mount's unit is the one in force.
+# A mount alone that states sparse_unit= also stores it on the volume
+# (tests/kernel/sparse_unit_volume.sh); 3 and 4 clear it first, so auto
+# is what they see.
 #   1. sparse_unit=64: info says 16 blocks from the option, /proc/mounts
 #      says sparse_unit=64, and a first write into a hole allocates 16
 #      blocks;
@@ -99,6 +102,8 @@ log "sparse_unit=512: $R"
     pass "2: sparse_unit=512 -- 128 blocks, a first write takes 128" ||
     fail "2: $R"
 
+SBP="$(ct_helper sb_poke)"
+"$SBP" "$DEV" sparse_unit_blocks 0 >/dev/null # 1 and 2 stored theirs
 setrot 1
 mnt_round "" c
 log "auto, rotational: $R"

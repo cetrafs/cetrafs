@@ -949,11 +949,17 @@ struct cetrafs_sb_info {
     /* Data placement alignment in blocks, from the device at mount
      * (cetrafs_alloc_align_probe()); 0 before it is set reads as 1. */
     u32 alloc_align;
-    /* The sparse/convert unit in blocks (sparse_unit=, or from the device:
-     * cetrafs_unit_auto()); 0 before it is set reads as 512 KiB.
-     * unit_stated: the option named it. */
+    /* The sparse/convert unit in blocks (sparse_unit=, else the volume's,
+     * else from the device: cetrafs_unit_auto()); 0 before it is set
+     * reads as 512 KiB. unit_stated: the option named it; unit_src: where
+     * it came from (CETRAFS_UNIT_SRC_*); unit_volume: the volume's
+     * stored value as this node last read or wrote it (0 = auto). A
+     * remount changes them (cetrafs_sb_unit_settle()), so readers take
+     * them with READ_ONCE. */
     u32 unit_blocks;
     bool unit_stated;
+    u8 unit_src;
+    u32 unit_volume;
 
 
 
@@ -2219,6 +2225,10 @@ struct cetrafs_fc_info {
     bool filled; /* fill_super ran: a new mount, not a second one of a mounted device */
 };
 
+/* Where a mount's sparse unit came from (cetrafs_sb_unit_source()). */
+enum { CETRAFS_UNIT_SRC_DEVICE, CETRAFS_UNIT_SRC_OPTION, CETRAFS_UNIT_SRC_VOLUME };
+static void cetrafs_sb_unit_settle(struct super_block *sb, const struct cetrafs_fc_info *fci, bool remount);
+
 /* TEST ONLY: fail the per-peer liveness allocation (audit L30). */
 static bool cetrafs_fill_fail_peers_alloc;
 cetrafs_test_param(fill_fail_peers_alloc, cetrafs_fill_fail_peers_alloc, bool, 0644);
@@ -2612,6 +2622,9 @@ void cetrafs_sb_copy_status(cetrafs_superblock_t *dst, const cetrafs_superblock_
     dst->fsck_needed_since = src->fsck_needed_since;
     dst->fsck_needed_node = src->fsck_needed_node;
     dst->fsck_needed_pad = src->fsck_needed_pad;
+    /* The volume's sparse unit: a mount may set it while a peer holds
+     * the superblock it read before (it never places anything). */
+    dst->sparse_unit_blocks = src->sparse_unit_blocks;
     /* Not status, but not layout either: every swap of block 0 moves
      * it (G-6), so a compare of layouts looks past it too. */
     dst->cas_stamp = src->cas_stamp;
@@ -3624,8 +3637,6 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
             sbi->corruption_stop = fci ? fci->corruption_stop : false;
             sbi->posix_lock_local = fci && fci->posix_lock_local;
             sbi->fsync_times = fci && fci->fsync_times;
-            sbi->unit_stated = fci && fci->sparse_unit_set && fci->sparse_unit;
-            sbi->unit_blocks = sbi->unit_stated ? fci->sparse_unit : 0;
             sbi->discard_enabled = !(fci && fci->nodiscard);
 
             /* The operator's REQUESTED mode. May be overridden below by the
@@ -3642,6 +3653,18 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
          * clears it. The mount goes ahead -- damage refuses writes where
          * it is found, it does not take the volume down. */
         cetrafs_sb_note_status(sbi, ondisk);
+        /* The volume's sparse unit, settled at the end of the mount. */
+        {
+            u32 vol = le32_to_cpu(ondisk->sparse_unit_blocks);
+
+            if (vol && !cetrafs_unit_valid(vol)) {
+                pr_warn("%s: the volume's sparse unit reads %u blocks, which this build does not know -- taken as "
+                        "auto\n",
+                        sb->s_id, vol);
+                vol = 0;
+            }
+            sbi->unit_volume = vol;
+        }
         {
             cetrafs_superblock_t copy;
             int crc = cetrafs_sb_copy_read(sb, &copy);
@@ -4627,11 +4650,8 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
             return -EIO;
         }
     }
-    /* The sparse unit: the option's, else the device's (cetrafs_unit_auto()). */
-    if (!sbi->unit_stated)
-        sbi->unit_blocks = cetrafs_unit_auto(sb);
-    pr_info("%s: sparse unit %u KiB (%s)\n", sb->s_id, sbi->unit_blocks * 4,
-            sbi->unit_stated ? "sparse_unit=" : cetrafs_sb_rotational(sb) ? "a rotational device" : "a non-rotational device");
+    /* The sparse unit: the option's, else the volume's, else the device's. */
+    cetrafs_sb_unit_settle(sb, fc ? fc->fs_private : NULL, false);
     brelse(bh);
     pr_info("mounted OK: Z=%u, B=%u, bg_size=%llu blocks, data@%llu, node_id=%u\n", sbi->zg_count, sbi->layout->bg_count,
             (unsigned long long) sbi->bg_size_blocks, (unsigned long long) sbi->bg_regions_start, sbi->node_id);
@@ -8747,15 +8767,191 @@ struct cetrafs_pool_claim *cetrafs_sb_pool_claim(struct super_block *sb)
 u32 cetrafs_sb_unit_blocks(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
+    u32 u = sbi ? READ_ONCE(sbi->unit_blocks) : 0;
 
-    return sbi && sbi->unit_blocks ? sbi->unit_blocks : 128;
+    return u ? u : 128;
 }
 
 bool cetrafs_sb_unit_stated(struct super_block *sb)
 {
     struct cetrafs_sb_info *sbi = sb->s_fs_info;
 
-    return sbi && sbi->unit_stated;
+    return sbi && READ_ONCE(sbi->unit_stated);
+}
+
+/* Where the unit in force came from: option, volume, rotational or
+ * nonrotational (procfs). */
+const char *cetrafs_sb_unit_source(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    switch (sbi ? READ_ONCE(sbi->unit_src) : CETRAFS_UNIT_SRC_DEVICE) {
+    case CETRAFS_UNIT_SRC_OPTION:
+        return "option";
+    case CETRAFS_UNIT_SRC_VOLUME:
+        return "volume";
+    default:
+        return cetrafs_sb_rotational(sb) ? "rotational" : "nonrotational";
+    }
+}
+
+/* The volume's stored unit as this node last read or wrote it (0: auto). */
+u32 cetrafs_sb_unit_volume(struct super_block *sb)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+
+    return sbi ? READ_ONCE(sbi->unit_volume) : 0;
+}
+
+bool cetrafs_unit_valid(u32 blocks)
+{
+    return blocks == 16 || blocks == 128;
+}
+
+struct cetrafs_unit_ctx {
+    u32 want;
+};
+
+static int cetrafs_unit_mutate(void *image, unsigned int len, void *priv)
+{
+    struct cetrafs_unit_ctx *c = priv;
+    cetrafs_superblock_t *s = image;
+
+    if (len < sizeof(*s))
+        return -EINVAL;
+    if (le32_to_cpu(s->magic) != CETRAFS_MAGIC || cetrafs_check_sb_crc(s, sizeof(*s), s->checksum))
+        return -EUCLEAN; /* torn, or not ours to edit */
+    if (le32_to_cpu(s->sparse_unit_blocks) == c->want)
+        return 1; /* already so */
+    s->sparse_unit_blocks = cpu_to_le32(c->want);
+    cetrafs_sb_restamp(s);
+    return 0;
+}
+
+/* TEST ONLY: store sparse_unit= on the volume even with a live peer, as a
+ * per-volume setting with no such check would (tests/kernel/sparse_unit_volume.sh's
+ * control). */
+static bool cetrafs_unit_store_with_peers;
+cetrafs_test_param(unit_store_with_peers, cetrafs_unit_store_with_peers, bool, 0644);
+MODULE_PARM_DESC(unit_store_with_peers, "TEST ONLY: sparse_unit= is stored on the volume while other nodes are live");
+
+/*
+ * Is any other node possibly mounted? Every registered row but ours that
+ * is not known to be stale counts: a dead peer still inside its window
+ * says yes, and the answer is then only "not stored". The mount gate's
+ * proof that peers are dead (cetrafs_node_live_peer_exists()) waits out a
+ * whole stale window, minutes, for a question whose safe answer needs
+ * no wait.
+ */
+static int cetrafs_sb_unit_peer_present(struct super_block *sb, bool *out)
+{
+    const cetrafs_superblock_t *raw = cetrafs_sb_raw(sb);
+    u32 me, idx, count;
+    int rc;
+
+    *out = false;
+    if (!raw)
+        return -EINVAL;
+    rc = cetrafs_sb_get_node_id(sb, &me);
+    if (rc)
+        return rc;
+    count = le32_to_cpu(raw->node_table_count);
+    for (idx = 0; idx < count; idx++) {
+        bool stale = true;
+
+        if (idx == me)
+            continue;
+        rc = cetrafs_node_is_stale(sb, idx, &stale);
+        if (rc)
+            return rc;
+        if (!stale) {
+            *out = true;
+            return 0;
+        }
+    }
+    return 0;
+}
+
+/*
+ * Store @want as the volume's unit -- only from a read-write mount and
+ * only while no other node is live, so no node is running with a unit it
+ * did not choose and cannot see change. 0 stored; otherwise *why says
+ * why not. A peer that mounts between the look and the write keeps the
+ * value it read at its mount: units may differ between nodes by design.
+ */
+static int cetrafs_sb_unit_store(struct super_block *sb, u32 want, const char **why)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+    struct cetrafs_unit_ctx ctx = {.want = want};
+    bool peer = false;
+    int rc;
+
+    if (sb_rdonly(sb) || cetrafs_sb_is_fenced(sb)) {
+        *why = "a read-only or stopped mount";
+        return -EROFS;
+    }
+    rc = cetrafs_sb_unit_peer_present(sb, &peer);
+    if (rc) {
+        *why = "the node registry could not be read";
+        return rc;
+    }
+    if (peer && !READ_ONCE(cetrafs_unit_store_with_peers)) {
+        *why = "another node has the volume mounted";
+        return -EBUSY;
+    }
+    rc = cetrafs_cas_record(sb, CETRAFS_SB_BLOCK_NR, cetrafs_unit_mutate, &ctx);
+    if (rc < 0) {
+        *why = "the superblock could not be written";
+        return rc;
+    }
+    WRITE_ONCE(sbi->unit_volume, want);
+    return 0;
+}
+
+/*
+ * The unit in force, at mount (@remount false) or on a remount: a stated
+ * sparse_unit= applies to this node, and becomes the volume's when it
+ * can be stored (cetrafs_sb_unit_store()); without one a mount takes the
+ * volume's, else the device's, and a remount keeps what it has. Each
+ * user of the unit reads it once per operation, and the stock of zeroed
+ * units drops those of another size (cetrafs_pz_drop_other_units()), so
+ * a change under a live mount takes effect at the next first write.
+ */
+static void cetrafs_sb_unit_settle(struct super_block *sb, const struct cetrafs_fc_info *fci, bool remount)
+{
+    struct cetrafs_sb_info *sbi = sb->s_fs_info;
+    u32 vol = READ_ONCE(sbi->unit_volume), unit;
+    u8 src;
+
+    if (fci && fci->sparse_unit_set) {
+        u32 want = fci->sparse_unit; /* 0: auto */
+        const char *why = NULL;
+
+        if (want != vol) {
+            if (!cetrafs_sb_unit_store(sb, want, &why))
+                pr_info("%s: sparse unit %s stored on the volume\n", sb->s_id,
+                        want == 16 ? "64 KiB" : want == 128 ? "512 KiB" : "auto");
+            else
+                pr_warn("%s: sparse_unit= applies to this node only, not stored on the volume: %s\n", sb->s_id,
+                        why);
+        }
+        unit = want ? want : cetrafs_unit_auto(sb);
+        src = want ? CETRAFS_UNIT_SRC_OPTION : CETRAFS_UNIT_SRC_DEVICE;
+        WRITE_ONCE(sbi->unit_stated, fci->sparse_unit != 0);
+    } else if (!remount) {
+        unit = vol ? vol : cetrafs_unit_auto(sb);
+        src = vol ? CETRAFS_UNIT_SRC_VOLUME : CETRAFS_UNIT_SRC_DEVICE;
+        WRITE_ONCE(sbi->unit_stated, false);
+    } else {
+        return;
+    }
+    WRITE_ONCE(sbi->unit_src, src);
+    WRITE_ONCE(sbi->unit_blocks, unit);
+    pr_info("%s: sparse unit %u KiB (%s)\n", sb->s_id, unit * 4,
+            src == CETRAFS_UNIT_SRC_OPTION   ? "sparse_unit="
+            : src == CETRAFS_UNIT_SRC_VOLUME ? "the volume's"
+            : cetrafs_sb_rotational(sb)      ? "a rotational device"
+                                             : "a non-rotational device");
 }
 
 u32 cetrafs_sb_alloc_align(struct super_block *sb)
@@ -10360,6 +10556,12 @@ static int cetrafs_reconfigure(struct fs_context *fc)
     struct super_block *sb = fc->root->d_sb;
     const struct cetrafs_fc_info *fci = fc->fs_private;
     const char *what;
+
+    /* The sparse unit is the one option a remount changes: it applies to
+     * the next first write, and is stored on the volume when no other
+     * node is live (cetrafs_sb_unit_settle()). */
+    if (fci && sb->s_fs_info && fci->sparse_unit_set)
+        cetrafs_sb_unit_settle(sb, fci, true);
 
     /* Mount-time only, so a remount cannot apply them -- but it must not
      * accept one in silence either (audit L29). Warned, not refused: a

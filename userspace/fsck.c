@@ -1349,6 +1349,7 @@ static void fsck_sb_strip_status(cetrafs_superblock_t *s)
     s->fsck_needed_since = cetrafs_cpu_to_le64(0);
     s->fsck_needed_node = cetrafs_cpu_to_le32(0);
     s->fsck_needed_pad = cetrafs_cpu_to_le32(0);
+    s->sparse_unit_blocks = cetrafs_cpu_to_le32(0); /* status: a mount may set it */
     s->cas_stamp = cetrafs_cpu_to_le64(0); /* CAS bookkeeping (G-6), not layout */
     s->checksum = cetrafs_cpu_to_le64(0);
 }
@@ -4300,6 +4301,17 @@ int main(int argc, char **argv)
             fprintf(stderr, "ERR: data_align_blocks %u for bg_size_blocks %" PRIu64 " -- it will not mount\n",
                     cetrafs_le32(sb.data_align_blocks), bgsz);
             return 1;
+        }
+        /* The volume's sparse unit: 0 (auto), 16 or 128. Anything else is
+         * a newer build's value or damage; the mount takes it as auto,
+         * and so this is a warning, not an error. */
+        {
+            uint32_t u = cetrafs_le32(sb.sparse_unit_blocks);
+
+            if (u && u != 16 && u != 128)
+                fprintf(stderr, "WARN: the volume's sparse unit reads %u blocks, which this build does not know -- "
+                                "mounts take it as auto\n",
+                        u);
         }
         if (!cetrafs_le64(sb.inode_bmap_blocks) || !cetrafs_le64(sb.inode_table_blocks)) {
             fprintf(stderr, "ERR: inode bitmap or inode table has no blocks (inode_bmap_blocks %" PRIu64
