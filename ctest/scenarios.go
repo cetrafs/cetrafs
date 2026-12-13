@@ -3290,6 +3290,7 @@ func RunFullSuite(clients []*Client, lockPath, baseDir string, accountingSizeByt
 		{"direct-write", func() (bool, error) { return RunDirectWrite(clients, baseDir) }},
 		{"zero-range", func() (bool, error) { return RunZeroRange(clients, baseDir) }},
 		{"zero-scan", func() (bool, error) { return RunZeroScan(clients, baseDir) }},
+		{"mixed-unit", func() (bool, error) { return RunMixedUnit(clients, baseDir) }},
 		{"fstrim-pool", func() (bool, error) { return RunFstrimPool(clients, baseDir) }},
 		{"defrag-yield", func() (bool, error) { return RunDefragYield(clients, baseDir) }},
 		{"handback-unknown", func() (bool, error) { return RunHandbackUnknown(clients, baseDir) }},

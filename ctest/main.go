@@ -383,7 +383,7 @@ func runMaster(cfg masterConfig) (bool, error) {
 		"concurrent-rename", "read-presence", "inode-reuse", "link-stale-reuse", "inode-unique", "dirent-cache", "extent-leaf-staleness",
 		"record-write-race", "dirent-torn", "caw", "pending-free", "scrub-transit", "hypervisor-storm", "ns-fuzz",
 		"create-visibility",
-		"fence-reclaim", "replay-race", "direct-write", "direct-overwrite", "zero-range", "zero-scan", "fstrim-pool", "defrag-yield", "handback-unknown", "churn-trim", "rename-loop", "damage-incarnation", "cas-image-check", "grow-twice", "grow-unrescanned", "sweep-vs-open-replay", "replay-after-truncate", "zg-claim-vs-replay", "reader-reattach", "twin-watch", "frees-in-flight", "repair-claim-race", "reader-reclaim", "foreign-free-batch", "late-flush", "late-publish",
+		"fence-reclaim", "replay-race", "direct-write", "direct-overwrite", "zero-range", "zero-scan", "mixed-unit", "fstrim-pool", "defrag-yield", "handback-unknown", "churn-trim", "rename-loop", "damage-incarnation", "cas-image-check", "grow-twice", "grow-unrescanned", "sweep-vs-open-replay", "replay-after-truncate", "zg-claim-vs-replay", "reader-reattach", "twin-watch", "frees-in-flight", "repair-claim-race", "reader-reclaim", "foreign-free-batch", "late-flush", "late-publish",
 		"space-accounting",
 		"sparse-bigfile",
 		"grow-live",
@@ -477,6 +477,8 @@ func dispatchScenario(cfg masterConfig, clients []*Client) (bool, error) {
 		return RunZeroRange(clients, cfg.testDir)
 	case "zero-scan":
 		return RunZeroScan(clients, cfg.testDir)
+	case "mixed-unit":
+		return RunMixedUnit(clients, cfg.testDir)
 	case "fstrim-pool":
 		return RunFstrimPool(clients, cfg.testDir)
 	case "defrag-yield":

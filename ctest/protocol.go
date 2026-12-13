@@ -125,6 +125,11 @@ type MountArgs struct {
 	// Ignored when the slave adopts an already-live mount, so a scenario
 	// wanting a specific option must unmount first.
 	NoFileLock bool `json:"nofilelock,omitempty"`
+	// SparseUnit, when set, mounts with `-o sparse_unit=<it>` ("64",
+	// "512" or "auto"). With another node live it applies to this node
+	// only and is not stored on the volume (kmod/fs.c
+	// cetrafs_sb_unit_settle()). Ignored on adoption, as NoFileLock.
+	SparseUnit string `json:"sparse_unit,omitempty"`
 }
 
 type UnmountArgs struct{}

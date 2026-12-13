@@ -1018,8 +1018,20 @@ func (s *Slave) doMount(a MountArgs) error {
 	}
 
 	margs := []string{"-t", "cetrafs"}
+	var opts []string
 	if a.NoFileLock {
-		margs = append(margs, "-o", "nofilelock")
+		opts = append(opts, "nofilelock")
+	}
+	if a.SparseUnit != "" {
+		switch a.SparseUnit {
+		case "64", "512", "auto":
+		default:
+			return fmt.Errorf("sparse_unit %q: want 64, 512 or auto", a.SparseUnit)
+		}
+		opts = append(opts, "sparse_unit="+a.SparseUnit)
+	}
+	if len(opts) > 0 {
+		margs = append(margs, "-o", strings.Join(opts, ","))
 	}
 	margs = append(margs, s.dev(), s.mountPoint)
 	cmd := exec.Command("mount", margs...)
