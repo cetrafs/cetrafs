@@ -1,0 +1,21 @@
+; install: every VM writes the first VB_INSTALL_SIZE of its image from start
+; to end, 1 MiB at a time, as an OS install or an image import does, and
+; flushes at the end. It runs to the end (no time limit): every later phase
+; works on this written region, and it must be the same size on every
+; filesystem.
+
+[global]
+directory=${VB_DIR}
+ioengine=libaio
+direct=1
+fallocate=none
+rw=write
+bs=1m
+iodepth=4
+size=${VB_INSTALL_SIZE}
+end_fsync=1
+group_reporting
+
+[vm]
+numjobs=${VB_VMS}
+filename_format=vb-vm.$jobnum

@@ -1,0 +1,18 @@
+; create: every node makes VB_VMS new disk images of VB_IMAGE_SIZE, sparse,
+; as "qemu-img create -f raw" does (the size is set, nothing is written).
+; Nothing is measured inside fio: the driver times the whole run.
+;
+; In fio client/server mode every node prefixes the file names with its own
+; host name, so each node gets its own images in the shared directory, as
+; VMs of several hosts do in one datastore.
+
+[global]
+directory=${VB_DIR}
+rw=write
+fallocate=truncate
+create_only=1
+size=${VB_IMAGE_SIZE}
+
+[vm]
+numjobs=${VB_VMS}
+filename_format=vb-vm.$jobnum

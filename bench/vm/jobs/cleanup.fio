@@ -1,0 +1,16 @@
+; Delete the images on every node: reads one block of each and unlinks it
+; (fio's way of removing files on all nodes without ssh). size must be the
+; images' own size, or fio would first extend them.
+
+[global]
+directory=${VB_DIR}
+ioengine=psync
+rw=read
+bs=4k
+io_size=4k
+size=${VB_IMAGE_SIZE}
+unlink=1
+
+[vm]
+numjobs=${VB_VMS}
+filename_format=vb-vm.$jobnum

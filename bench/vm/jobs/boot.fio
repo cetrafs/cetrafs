@@ -1,0 +1,18 @@
+; boot: a boot storm. Every VM of every node reads the installed part of its
+; image from start to end, 1 MiB at a time, all at once.
+
+[global]
+directory=${VB_DIR}
+ioengine=libaio
+direct=1
+rw=read
+bs=1m
+iodepth=4
+size=${VB_INSTALL_SIZE}
+time_based=1
+runtime=${VB_RUNTIME}
+group_reporting
+
+[vm]
+numjobs=${VB_VMS}
+filename_format=vb-vm.$jobnum

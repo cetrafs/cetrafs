@@ -1,0 +1,25 @@
+; steady: the everyday VM. Random 4 KiB I/O, 70% reads, in the installed
+; part of the image (already written: these are overwrites), 8 requests in
+; flight, a guest flush every 64 writes. Measures the cost of serving
+; written data and of the flushes when nothing needs allocating.
+
+[global]
+directory=${VB_DIR}
+ioengine=libaio
+direct=1
+fallocate=none
+rw=randrw
+rwmixread=70
+bs=4k
+iodepth=8
+fsync=64
+size=${VB_INSTALL_SIZE}
+randrepeat=0
+time_based=1
+ramp_time=5
+runtime=${VB_RUNTIME}
+group_reporting
+
+[vm]
+numjobs=${VB_VMS}
+filename_format=vb-vm.$jobnum

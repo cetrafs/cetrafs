@@ -1,0 +1,20 @@
+; randread: a read-heavy VM (a database, a file server). Random 4 KiB reads
+; in the installed part of the image, 8 requests in flight.
+
+[global]
+directory=${VB_DIR}
+ioengine=libaio
+direct=1
+rw=randread
+bs=4k
+iodepth=8
+size=${VB_INSTALL_SIZE}
+randrepeat=0
+time_based=1
+ramp_time=5
+runtime=${VB_RUNTIME}
+group_reporting
+
+[vm]
+numjobs=${VB_VMS}
+filename_format=vb-vm.$jobnum

@@ -1,0 +1,23 @@
+; fill: every VM writes random 64 KiB blocks anywhere in its whole image,
+; most of them into space never written before, and flushes every 32
+; writes, as a guest filling its thin disk does (the flush is the guest's:
+; with cache=none qemu turns it into fsync). Measures allocation under
+; concurrency from every node, with the flushes that publish it.
+
+[global]
+directory=${VB_DIR}
+ioengine=libaio
+direct=1
+fallocate=none
+rw=randwrite
+bs=64k
+iodepth=4
+fsync=32
+randrepeat=0
+time_based=1
+runtime=${VB_RUNTIME}
+group_reporting
+
+[vm]
+numjobs=${VB_VMS}
+filename_format=vb-vm.$jobnum
