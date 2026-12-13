@@ -3673,6 +3673,7 @@ int cetrafs_fill_super(struct super_block *sb, struct fs_context *fc)
         mutex_init(&sbi->witness_mutex);
         mutex_init(&sbi->statfs_fill_mutex);
         mutex_init(&sbi->pool_claim.lock);
+        mutex_init(&sbi->pool_claim.place_lock);
         INIT_LIST_HEAD(&sbi->resv_list);
         INIT_LIST_HEAD(&sbi->trim_quarantine);
         mutex_init(&sbi->pool_owed.lock);

@@ -574,6 +574,7 @@ static void cetrafs_evict_inode(struct inode *inode)
      * memory, and ->free_inode runs in softirq. */
     cetrafs_inode_smap_drop(inode);
     cetrafs_inode_xmap_drop(inode); /* the read path's, likewise */
+    cetrafs_inode_place_hints_drop(inode); /* offset placement's (place.c) */
 
     /* Last stop for a speculative allocation run. ->release() normally
      * returns it, but an inode can reach eviction without one (an

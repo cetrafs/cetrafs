@@ -476,7 +476,8 @@ rm -rf "$UBP"
 # peer's queued free applied here left the old tree's edit listed, and a
 # late boundary wrote it over the block's next owner
 # (tests/kernel/pf_apply_drops_deferred.sh). The run allocator's unwind
-# clears only bits it set in the same call, which no tree names.
+# clears only bits it set in the same call, which no tree names; so does
+# the placed-run claim's (cetrafs_alloc_data_run_at(), place.c).
 bit_freers() { # <files...>: file|fn clearing a data bit with no held-back drop or check
     local f
     for f in "$@"; do
@@ -494,7 +495,7 @@ printf 'static int planted_apply(struct super_block *sb, u64 bmap, u64 n, u64 bi
 [ "$(bit_freers "$BFP/planted.c")" = "planted.c|planted_apply" ] && pass "held-back drop: control -- a planted free with no drop is found" ||
     fail "held-back drop: control -- the planted free was not found"
 rm -rf "$BFP"
-BFW='alloc.c|cetrafs_alloc_data_run_resv'
+BFW='alloc.c|cetrafs_alloc_data_run_resv alloc.c|cetrafs_alloc_data_run_at'
 BF="$(bit_freers "$K"/*.c | tr '\n' ' ' | sed 's/ $//')"
 [ "$BF" = "$BFW" ] && pass "held-back drop: every free of data bits drops or refuses a held-back copy of its range" ||
     fail "held-back drop: '$BF' (expected '$BFW') -- a free must call cetrafs_deferred_forget_range()"
@@ -2093,7 +2094,9 @@ inode.c:cetrafs_node_get_entry:acts (judges the create gone) only on success; an
 ioutil.c:cetrafs_journal_node_is_dirty:true branch excuses a tear; an error counts it as damage, the strict answer
 node.c:cetrafs_node_entry_blank:returns bool, not an error
 file.c:cetrafs_sparse_unit_alloc:acts (skips the inline zeroing) only on success with a unit from the zeroed stock; an error allocates no unit and the block goes alone
-file.c:cetrafs_inode_xmap_current:returns bool, not an error; false only starts a build, which publishes nothing the generation and move checks refuse'
+file.c:cetrafs_inode_xmap_current:returns bool, not an error; false only starts a build, which publishes nothing the generation and move checks refuse
+place.c:cetrafs_alloc_find_free_stretch:acts (places a window there) only on success; an error places nothing and the unit is allocated as before
+place.c:cetrafs_alloc_pick_bg:acts (searches that group first) only on success; an error searches the other owned groups'
 failopen_sites() {
     for f in "$@"; do
         grep -nE '(cetrafs_[a-z0-9_]+\([^;]*&[^;]*\)[[:space:]]*==[[:space:]]*0[[:space:]]*&&)|(![[:space:]]*cetrafs_[a-z0-9_]+\([^;]*&[^;]*\)[[:space:]]*&&)' "$f" |
@@ -2776,6 +2779,11 @@ cetrafs_alloc_pick_run_resv final:defrag-only-cannot-defrag-now-is-not-user-visi
 cetrafs_pz_alloc_batch final:no-owned-group-keeps-the-margin-the-stock-stays-short-and-first-writes-zero-inline-never-user-visible
 cetrafs_sparse_unit_other_bg final:no-owned-group-has-a-unit-long-run-the-block-goes-alone-through-the-pick-which-claims-and-waits
 cetrafs_sparse_unit_pool final:the-pool-has-no-group-the-block-goes-alone-through-the-pick-which-claims-and-waits
+cetrafs_alloc_data_run_at final:the-placed-run-is-taken-or-in-no-group-of-ours-the-unit-is-allocated-as-before-never-user-visible
+cetrafs_alloc_find_free_stretch below:one-group-has-no-free-stretch
+cetrafs_place_find_stretch final:no-owned-group-has-a-free-stretch-the-unit-is-allocated-as-before-never-user-visible
+cetrafs_place_hint final:the-window-was-searched-a-moment-ago-and-has-no-stretch-the-unit-is-allocated-as-before-never-user-visible
+cetrafs_place_scan_owned below:no-owned-group-has-a-free-stretch-the-caller-claims-one
 cetrafs_alloc_claim_for_run final:no-group-to-claim-the-caller-halves-or-falls-back-never-user-visible-alone
 cetrafs_defrag_dst_grow final:no-run-even-after-a-claim-the-defrag-is-refused-before-anything-moved-as-pick_run_resv
 cetrafs_alloc_claim_zg_for_run final:no-unowned-zone-group-to-claim-the-caller-falls-back-as-without-the-claim-never-user-visible-alone

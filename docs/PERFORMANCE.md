@@ -1378,6 +1378,49 @@ a held lock, fio on io_uring with verify, a cold map of 2,048 extents
 declined; controls: without the flag every request goes to a worker,
 and with `nowait_map_unchecked` the cold read is served).
 
+## 41. Where a random fill pays its seeks: placement, the cursor, defrag
+
+A thin VM image is filled in whatever order the guest writes it. The
+allocator's cursor puts each first write at the next free place, so the
+image lies on the device in WRITE order and reading it in file order
+seeks for every unit. Offset placement (`kmod/place.c`, `sparse_place`,
+TEST ONLY, off) puts each unit at its file offset inside a 64 MiB
+stretch per window instead. It does what it says -- 128 extents for an
+8 GiB fill, against 16,000-130,000 -- and on spinning disks it does not
+remove the seeks, it moves them: the device now receives the fill's
+writes in random order. Measured on an iSCSI volume backed by spinning
+disks (1 GbE), 4 images x 2 GiB, random 64 KiB writes, write-through:
+
+| 64 KiB unit | fill | 1 image read | 4 at once |
+|---|---|---|---|
+| cursor | 106-110 s | 33 MiB/s | 32 MiB/s |
+| placement | 437 s | 34 MiB/s | 108 MiB/s |
+| cursor, then defrag of each image | 106 s + ~300 s per image | 94 MiB/s | 110 MiB/s |
+
+- **Why placement's fill is 4x slower:** the device trace shows it. With
+  the cursor, 76% of the device's writes began where the previous one
+  ended and merged to 108 KiB; placed, 0%, at 53 KiB. On the same volume
+  and an already-written file, 64 KiB writes ran at 1538 IOPS in order
+  and 485 at random. The stock of zeroed units explains only ~9% (the
+  cursor with the stock off: 1089 IOPS against 1192).
+- **Why placement's single-image read did not improve there:** this
+  volume keeps blocks in the order they arrive. A file written
+  sequentially reads at 101 MiB/s; the placed image, in file order on
+  the volume but written at random, reads at 34. Defrag rewrites an
+  image in one sequential pass, so it reads at 94.
+- **On FC** (same session, interleaved) placement costs the fill 5-12%,
+  all of it the zeroing that a placed unit cannot take from the stock
+  (the stock turned off costs the same), and reads are no slower: equal
+  at 4 requests in flight, 6-9% faster at 16-32. A single-run read A/B
+  at depth 4 showed -20% to -37%; three repeats put it inside the noise.
+
+Defrag needs room to move into. It used to search only the groups the
+node held, which a random fill leaves full of the very fragments to
+move: it failed ENOSPC with the volume 83% free. It now claims a group
+(`docs/internal/BUG-CLASSES.md` class 62). Its I/O is real -- ~7 MiB/s
+of random reads on these disks -- which is why throttling it is the
+open question, not whether to run it.
+
 ## Measured baseline
 
 On the reference hardware -- an enterprise FC array over 32GFC multipath (two

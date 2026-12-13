@@ -7715,6 +7715,12 @@ static int cetrafs_sparse_unit_alloc(struct inode *inode, const cetrafs_inode_t 
      * unit into three extents where a block alone made one (F-18). */
     if (!bdev_write_zeroes_sectors(sb->s_bdev) && !READ_ONCE(cetrafs_sparse_unit_zeroes_check_off))
         return -EAGAIN;
+    /* Where the file's offset says (place.c), when offset placement is
+     * on: zeroed by the caller, as a unit from the allocator is. */
+    if (!cetrafs_place_unit(inode, *ws, unit, ulba)) {
+        *out_unit = unit;
+        return 0;
+    }
     /* Zeroed ahead, when the stock has one: no device round trip here. */
     if (cetrafs_prezero_take(sb, unit, ulba, hold)) {
         *prezeroed = true;
@@ -7761,7 +7767,7 @@ static int __cetrafs_get_block(struct inode *inode,
     struct super_block *sb = inode->i_sb;
     cetrafs_inode_t raw;
     u64 lba;
-    u32 bg_id;
+    u32 bg_id = U32_MAX; /* a placed block picks no group: the slow-alloc debug line */
     u32 run = 1; /* contiguous blocks mappable from iblock (see below) */
     bool found, merged, uninit = false;
     bool dio_prealloc = false;
@@ -8298,7 +8304,15 @@ relookup:
          * contiguity hint, so taking it can never create an extent the
          * allocator would not have created anyway.
          */
-        if (!cetrafs_inode_take_reserved(inode, preferred_lba, iblock, &lba)) {
+        /* Where the file's offset says (place.c), when offset placement
+         * is on; otherwise, or when that place is taken, as before. */
+        bool placed = !cetrafs_place_block(inode, iblock,
+                                           S_ISREG(inode->i_mode) &&
+                                               (mode == CETRAFS_GB_DIO || mode == CETRAFS_GB_BUF) &&
+                                               (iblock + 1) * CETRAFS_BLOCK_SIZE <= (u64) i_size_read(inode),
+                                           &lba);
+
+        if (!placed && !cetrafs_inode_take_reserved(inode, preferred_lba, iblock, &lba)) {
             unsigned int attempt;
             bool last_resort = false;
 

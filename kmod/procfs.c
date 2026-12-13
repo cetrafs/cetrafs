@@ -527,6 +527,11 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "alloc_aligned: %llu\n", atomic64_read(&cetrafs_alloc_aligned));
     seq_printf(m, "alloc_align_fallbacks: %llu\n", atomic64_read(&cetrafs_alloc_align_fallbacks));
     seq_printf(m, "alloc_resv_last_resort: %llu\n", atomic64_read(&cetrafs_alloc_resv_last_resort));
+    seq_printf(m, "place_hits: %llu\n", atomic64_read(&cetrafs_place_hits));
+    seq_printf(m, "place_new: %llu\n", atomic64_read(&cetrafs_place_new));
+    seq_printf(m, "place_taken: %llu\n", atomic64_read(&cetrafs_place_taken));
+    seq_printf(m, "place_nostretch: %llu\n", atomic64_read(&cetrafs_place_nostretch));
+    seq_printf(m, "place_claims: %llu\n", atomic64_read(&cetrafs_place_claims));
     seq_printf(m, "prezero_taken: %llu\n", atomic64_read(&cetrafs_prezero_taken));
     seq_printf(m, "prezero_misses: %llu\n", atomic64_read(&cetrafs_prezero_misses));
     seq_printf(m, "prezero_refilled: %llu\n", atomic64_read(&cetrafs_prezero_refilled));

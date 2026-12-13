@@ -3314,6 +3314,159 @@ out_unlock:
 }
 
 /*
+ * Allocate exactly [lba, lba + count) if every block of it is free, in a
+ * Block Group this node owns; -ENOSPC if any is taken or the run leaves
+ * the group's data region (a miss, not an error: the caller allocates
+ * elsewhere). Offset placement's claim (place.c): the address is a hint
+ * derived from the file's layout, so a taken block is normal here, where
+ * cetrafs_alloc_data_run_resv() treats one as memory and disk disagreeing.
+ * Bookkeeping as there: the free count, the bitmap's dirty mark, the
+ * shadow.
+ */
+int cetrafs_alloc_data_run_at(struct super_block *sb, u64 lba, u64 count)
+{
+    struct cetrafs_bmap_hold h = {0};
+    struct cetrafs_bg_geom bg;
+    u64 bmap_lba, bmap_blocks, first, b, off;
+    u32 bg_id;
+    int ret;
+
+    if (!count)
+        return -EINVAL;
+    if (cetrafs_sb_is_fenced(sb))
+        return -EIO;
+    ret = cetrafs_bg_id_of_lba(sb, lba, &bg_id);
+    if (ret)
+        return -ENOSPC; /* not in any group's data: the hint is stale */
+    ret = cetrafs_read_bg_geom(sb, bg_id, &bg);
+    if (ret)
+        return ret;
+    /* A peer's group (the window began on another node): a miss, quietly
+     * -- cetrafs_alloc_check_owned() would log a refusal for a hint. The
+     * re-check under alloc_mutex below is the one that counts. */
+    if (!cetrafs_sb_zg_owned_cached(sb, bg.owner_zg))
+        return -ENOSPC;
+    if (lba < bg.start_block + bg.off_data_region ||
+        lba - (bg.start_block + bg.off_data_region) + count > bg.data_block_count)
+        return -ENOSPC;
+    first = lba - (bg.start_block + bg.off_data_region);
+    bmap_lba = bg.start_block + bg.off_data_bmap;
+    bmap_blocks = bg.off_data_region - bg.off_data_bmap;
+
+    cetrafs_sb_alloc_lock(sb);
+    if (cetrafs_alloc_bg_gone(sb, bg_id)) {
+        ret = -EAGAIN;
+        goto out_unlock;
+    }
+    for (b = 0; b < count; b++) {
+        ret = cetrafs_bmap_hold_at(sb, &h, bmap_lba, bmap_blocks, first + b, &off, NULL);
+        if (!ret && !cetrafs_bmap_hold_flip(&h, off, true))
+            ret = -ENOSPC; /* taken: give back what this claim set */
+        if (ret) {
+            int err = ret;
+
+            while (b--) {
+                int rc = cetrafs_bmap_hold_at(sb, &h, bmap_lba, bmap_blocks, first + b, &off, NULL);
+
+                if (!rc && !cetrafs_bmap_hold_flip(&h, off, false))
+                    rc = -EINVAL;
+                if (rc)
+                    pr_err_ratelimited("placed run alloc: could not give back bit %llu of BG %u (%d) -- left "
+                                       "allocated for the scrub\n",
+                                       (unsigned long long) (first + b), bg_id, rc);
+                /* At a bitmap block boundary, holding nothing (class 13). */
+                if (!((first + b) % CETRAFS_BMAP_BLOCK_BITS)) {
+                    cetrafs_bmap_hold_end(sb, &h);
+                    cond_resched();
+                }
+            }
+            cetrafs_bmap_hold_end(sb, &h);
+            ret = err == -EUCLEAN ? -ENOSPC : err; /* a damaged sector: a miss, the allocator skips it */
+            goto out_unlock;
+        }
+        /* At a bitmap block boundary, holding nothing (class 13). */
+        if (!((first + b + 1) % CETRAFS_BMAP_BLOCK_BITS)) {
+            cetrafs_bmap_hold_end(sb, &h);
+            cond_resched();
+        }
+    }
+    cetrafs_bmap_hold_end(sb, &h);
+    cetrafs_bg_adjust_free_blocks(sb, bg_id, -(s64) count);
+    cetrafs_sb_note_bmap_alloc(sb, bg_id);
+    cetrafs_shadow_set(sb, lba, count, "alloc_data_run_at(place)");
+    ctrace("BLKRUNAT lba=%llu count=%llu bg=%u from=%pS\n", (unsigned long long) lba, (unsigned long long) count,
+           bg_id, __builtin_return_address(0));
+    ret = 0;
+out_unlock:
+    cetrafs_sb_alloc_unlock(sb);
+    return ret;
+}
+
+/*
+ * The first block of a run of 'count' free blocks, aligned to 'count'
+ * on the device, in Block Group 'bg_id' (which this node owns); -ENOSPC
+ * if there is none. Nothing is allocated: offset placement (place.c)
+ * takes a part of it with cetrafs_alloc_data_run_at(), which re-checks.
+ * 'count' is a power of two.
+ */
+/* TEST ONLY: a stretch may be a group's lowest slot too, as first
+ * written (the control of tests/kernel/sparse_place.sh). */
+static bool cetrafs_place_low_slot;
+cetrafs_test_param(place_low_slot, cetrafs_place_low_slot, bool, 0644);
+MODULE_PARM_DESC(place_low_slot, "TEST ONLY: offset placement may use a group's lowest slot, the cursor's room");
+
+int cetrafs_alloc_find_free_stretch(struct super_block *sb, u32 bg_id, u64 count, u64 *out_lba)
+{
+    struct cetrafs_bg_geom bg;
+    u64 base, phase, slot, top, low, start = 0, len = 0, mask = count - 1;
+    int ret = -ENOSPC;
+
+    if (!count || (count & mask))
+        return -EINVAL;
+    ret = cetrafs_read_bg_geom(sb, bg_id, &bg);
+    if (ret)
+        return ret;
+    ret = cetrafs_alloc_check_owned(sb, bg_id, &bg);
+    if (ret)
+        return ret;
+    base = bg.start_block + bg.off_data_region;
+    phase = (0 - base) & mask;
+    if (phase + count > bg.data_block_count)
+        return -EFBIG; /* no stretch this long fits the group at all: claiming more like it is no use */
+    /*
+     * From the group's TOP down, and never its lowest slot (unless that
+     * is the only one): the cursor allocates from the bottom up -- the
+     * placed file's own extent blocks among what it allocates -- and
+     * with stretches down to the bottom its next block landed inside a
+     * window placed there, taking the place of one of its units: a
+     * 1 GiB fill covering whole groups with stretches had 6 units taken
+     * and 72 breaks for 64 windows; with the lowest slot left to the
+     * cursor, none and 63 (tests/kernel/sparse_place.sh).
+     * Each slot is tested ALONE (the walk ends at its end): one pass over
+     * the bitmap in all, not one per slot to the bitmap's end.
+     */
+    top = phase + ((bg.data_block_count - phase - count) & ~mask);
+    low = phase + (READ_ONCE(cetrafs_place_low_slot) || top == phase ? 0 : count);
+    slot = top;
+    for (;;) {
+        cetrafs_sb_alloc_lock(sb);
+        ret = cetrafs_alloc_bg_gone(sb, bg_id)
+                  ? -EAGAIN
+                  : cetrafs_bitmap_find_run(sb, bg.start_block + bg.off_data_bmap,
+                                            bg.off_data_region - bg.off_data_bmap, slot + count, slot, count, mask,
+                                            phase, &start, &len);
+        cetrafs_sb_alloc_unlock(sb);
+        if (ret != -ENOSPC || slot == low)
+            break;
+        slot -= count;
+        cond_resched();
+    }
+    if (!ret)
+        *out_lba = base + start;
+    return ret;
+}
+
+/*
  * Resolve which BG owns a given absolute data-block LBA, by scanning the
  * BG table and checking each BG's own start_block/data_block_count
  * (the real ground truth mkfs writes per BG, not a global bg_size_blocks

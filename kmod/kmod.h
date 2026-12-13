@@ -754,6 +754,16 @@ void cetrafs_inline_discard_counts(struct super_block *sb, u64 *queued, u64 *dro
                                    u64 *blocks);
 struct cetrafs_inline_discard *cetrafs_sb_inline_discard(struct super_block *sb); /* fs.c */
 
+/* place.c: offset placement of a sparse file's first writes */
+int cetrafs_place_unit(struct inode *inode, u64 ws, u32 unit, u64 *ulba);
+int cetrafs_place_block(struct inode *inode, u64 iblock, bool eligible, u64 *lba);
+extern atomic64_t cetrafs_place_hits, cetrafs_place_new, cetrafs_place_taken, cetrafs_place_nostretch, cetrafs_place_claims;
+/* lock.c: its per-inode hints */
+bool cetrafs_inode_place_hint_get(struct inode *inode, u64 w, u64 *base);
+void cetrafs_inode_place_hint_set(struct inode *inode, u64 w, u64 base);
+void cetrafs_inode_place_hint_clear(struct inode *inode, u64 w);
+void cetrafs_inode_place_hints_drop(struct inode *inode);
+
 /* prezero.c: the per-mount stock of sparse units zeroed ahead of need */
 struct cetrafs_prezero;
 struct cetrafs_prezero *cetrafs_prezero_create(struct super_block *sb);
@@ -1921,6 +1931,7 @@ struct cetrafs_pool_claim {
     u32 last_bg;               /* the group the last claim took; under lock */
     unsigned long empty_until; /* jiffies: the pool had no group, do not look again before */
     unsigned long zg_empty_until; /* jiffies: no Zone Group to claim, do not look again before */
+    struct mutex place_lock;   /* place.c: a new window's search and first allocation, one at a time */
 };
 struct cetrafs_pool_claim *cetrafs_sb_pool_claim(struct super_block *sb);
 int cetrafs_alloc_pool_claims(struct super_block *sb);
@@ -1930,6 +1941,8 @@ int cetrafs_alloc_claim_for_run(struct super_block *sb, int seen);
 extern atomic64_t cetrafs_alloc_run_claims;
 int cetrafs_alloc_data_run_resv(struct super_block *sb, u32 bg_id, u64 count, u64 *out_lba,
                                 struct cetrafs_resv_span *span);
+int cetrafs_alloc_data_run_at(struct super_block *sb, u64 lba, u64 count);
+int cetrafs_alloc_find_free_stretch(struct super_block *sb, u32 bg_id, u64 count, u64 *out_lba);
 int cetrafs_free_data_extent_unless_reserved(struct super_block *sb, u64 lba, u32 count, u64 resv_seq,
                                              const u64 *alloc_seq, u64 *out_freed);
 /* The reservation-release count a scrub verdict over a Block Group's

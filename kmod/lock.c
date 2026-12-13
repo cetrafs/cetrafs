@@ -291,6 +291,12 @@ struct cetrafs_inode_info {
      * a drop never lands after it (class 41). */
     u32 ext_gen;
 
+    /* Offset placement (place.c): for each window of the file, the
+     * device address its first block goes to -- a HINT, never a
+     * mapping. Values only (xa_mk_value); place.c's marker bit is
+     * "searched, no free stretch". Its own lock (the xarray's); emptied
+     * at evict. */
+    struct xarray place_hints;
     /* The WHOLE extent map of a spilled tree, sorted, for the read path
      * (cetrafs_inode_xmap_store()): a VM image's random reads land
      * anywhere in ~16k extents, so the ring above missed 87% of them
@@ -1173,6 +1179,36 @@ refuse:
     spin_unlock(&ci->resv_lock);
     atomic64_inc(&cetrafs_xmap_carry_refused);
     atomic64_inc(&cetrafs_xmap_carry_why[why]);
+}
+
+/* Offset placement's hints (place.c). get: true with *base when window
+ * 'w' has one (or place.c's "no stretch" marker). */
+bool cetrafs_inode_place_hint_get(struct inode *inode, u64 w, u64 *base)
+{
+    void *v = xa_load(&CETRAFS_I(inode)->place_hints, (unsigned long) w);
+
+    if (!v)
+        return false;
+    *base = xa_to_value(v);
+    return true;
+}
+
+void cetrafs_inode_place_hint_set(struct inode *inode, u64 w, u64 base)
+{
+    /* A hint: one that cannot be stored (no memory) is simply absent. */
+    (void) xa_store(&CETRAFS_I(inode)->place_hints, (unsigned long) w, xa_mk_value((unsigned long) base), GFP_NOFS);
+}
+
+/* A hint found wrong (its group is no longer ours): searched again. */
+void cetrafs_inode_place_hint_clear(struct inode *inode, u64 w)
+{
+    xa_erase(&CETRAFS_I(inode)->place_hints, (unsigned long) w);
+}
+
+/* At evict: the hints describe this file only. */
+void cetrafs_inode_place_hints_drop(struct inode *inode)
+{
+    xa_destroy(&CETRAFS_I(inode)->place_hints);
 }
 
 /* At close and evict, with the sorted map of fiemap/SEEK. */
@@ -2117,6 +2153,7 @@ static void cetrafs_inode_init_once(void *foo)
     atomic_set(&ci->shared_dio_writers, 0);
     ci->smap = NULL; /* evict drops it, so a recycled object has none */
     ci->xmap = NULL; /* likewise */
+    xa_init(&ci->place_hints); /* evict empties it, so a recycled object has none */
     ci->xmap_valid = false;
     ci->xmap_building = 0;
     ci->xmap_next_build = jiffies;
