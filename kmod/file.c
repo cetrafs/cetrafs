@@ -7590,12 +7590,21 @@ static bool cetrafs_sparse_unit_claim_off;
 cetrafs_test_param(sparse_unit_claim_off, cetrafs_sparse_unit_claim_off, bool, 0644);
 MODULE_PARM_DESC(sparse_unit_claim_off, "TEST ONLY: a unit no held group has room for is never given a pool group");
 
+static int cetrafs_sparse_unit_other_bg(struct super_block *sb, u32 skip, u32 unit, u64 *ulba);
+
 /*
  * No held group has a run a unit long: a group from the pool
  * (cetrafs_alloc_claim_pool_bg()), which then is where units go next
  * (cetrafs_sparse_unit_bg, tried first by the next one's other_bg). A
  * claim another thread made meanwhile answers -EAGAIN and that group,
  * tried once.
+ *
+ * A pool with no Block Group -- always, on a volume of one Block Group
+ * per Zone Group, mkfs's usual shape -- claims one more Zone Group
+ * (cetrafs_alloc_claim_zg_for_run()) and looks at the held groups again.
+ * Without it every first write went down the converting single-block
+ * path until the held group was full by count, which a fragmented one
+ * is not (tests/kernel/sparse_unit_claim_zg.sh: 20 of 20).
  */
 static int cetrafs_sparse_unit_pool(struct super_block *sb, int seen, u32 unit, u64 *ulba)
 {
@@ -7604,6 +7613,11 @@ static int cetrafs_sparse_unit_pool(struct super_block *sb, int seen, u32 unit, 
 
     if (ret == -EAGAIN) /* another thread's claim since: its group */
         return cetrafs_sb_bg_is_ours(sb, bg) ? cetrafs_alloc_data_run(sb, bg, unit, ulba) : -ENOSPC;
+    if (ret == -ENOSPC) {
+        ret = cetrafs_alloc_claim_zg_for_run(sb, seen);
+        if (!ret || ret == -EAGAIN) /* ours, or another thread's since 'seen' */
+            return cetrafs_sparse_unit_other_bg(sb, U32_MAX, unit, ulba);
+    }
     if (ret)
         return ret == -EINTR ? ret : -ENOSPC;
     ret = cetrafs_alloc_data_run(sb, bg, unit, ulba);

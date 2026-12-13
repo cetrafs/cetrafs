@@ -3899,23 +3899,15 @@ static int __cetrafs_zg_drain_pending_frees(struct super_block *sb, bool may_wai
 }
 
 /*
- * Allocate 'count' contiguous blocks from ANY BG this node owns -- the
- * ZG-aware wrapper over alloc.c's cetrafs_alloc_data_run(), used by
- * file.c's defrag ioctl to find the relocation target.
- * Tries owned BGs in order and takes the first that has a long-enough
- * run; deliberately does NOT claim additional ZGs on demand for this --
- * defrag is an optimization pass, not a capacity need, and grabbing
- * more of the volume to shuffle blocks around would fight the
- * minimum-claim policy for no user-visible gain (-ENOSPC just means
- * "cannot defrag right now").
+ * 'count' contiguous blocks from ANY Block Group this node owns, a given
+ * 'span' published atomically with the bits (cetrafs_alloc_data_run_resv()):
+ * the defrag's destination. It claims nothing: out of the held groups, the
+ * caller claims one (cetrafs_defrag_dst_grow(), cetrafs_alloc_claim_for_run()).
+ * Defrag used never to claim -- "an optimization pass, not a capacity
+ * need" -- and so failed ENOSPC after every random fill, which leaves the
+ * held groups full of the very fragments to move (docs/internal/
+ * BUG-CLASSES.md class 62).
  */
-int cetrafs_alloc_pick_run(struct super_block *sb, u64 count, u64 *out_lba)
-{
-    return cetrafs_alloc_pick_run_resv(sb, count, out_lba, NULL);
-}
-
-/* As above; a given 'span' is published atomically with the bits -- see
- * cetrafs_alloc_data_run_resv(). */
 /*
  * An owned Block Group whose descriptor is damaged (-EUCLEAN: it failed
  * its checksum through every retry, and the mount counted it) is passed
@@ -4141,6 +4133,91 @@ int cetrafs_alloc_claim_pool_bg(struct super_block *sb, int seen, u32 *out_bg_id
     }
     mutex_unlock(&pc->lock);
     return ret;
+}
+
+/*
+ * One more Zone Group for an allocation that needs a RUN no held group
+ * has (cetrafs_alloc_claim_for_run(), cetrafs_sparse_unit_pool()).
+ * cetrafs_alloc_claim_pool_bg() takes an unowned Block Group into a Zone
+ * Group already held, which a volume of one Block Group per Zone Group
+ * -- the usual shape -- never has; and pick_bg grows the node only once
+ * every held group is full by COUNT, which a fragmented one is not. The
+ * same claim pick_bg makes then (cetrafs_zg_claim_one_more()), folded
+ * like the pool claim: 'seen' as there, and a claim landed since answers
+ * -EAGAIN -- the caller looks at what it holds again, so threads failing
+ * together take one group. An unowned group only (no steal), and
+ * may_wait false: a group whose owner's journal still needs replaying is
+ * passed over, not waited for. What it can still wait on is a claim of
+ * ours already recounting its group (cetrafs_zg_claim_one_more(),
+ * bounded by that one recount), and the claim mutex -- under pc->lock,
+ * as the pool claim holds it across its CAS. 0: a group more is ours (or
+ * another thread's claim finished while this one waited for it); the
+ * caller rescans. "None" is remembered for a second (zg_empty_until).
+ */
+int cetrafs_alloc_claim_zg_for_run(struct super_block *sb, int seen)
+{
+    struct cetrafs_pool_claim *pc = cetrafs_sb_pool_claim(sb);
+    bool did_claim = false;
+    s64 defer = -1;
+    u32 my_node_id;
+    int ret;
+
+    if (READ_ONCE(cetrafs_alloc_claim_zg_off))
+        return -ENOSPC;
+    /* None a moment ago: not a Zone Group table scan per first write on a
+     * volume with nothing left to claim. */
+    if (time_before(jiffies, READ_ONCE(pc->zg_empty_until)))
+        return -ENOSPC;
+    ret = cetrafs_sb_get_node_id(sb, &my_node_id);
+    if (ret)
+        return ret;
+    mutex_lock(&pc->lock);
+    if (pc->count != seen) {
+        mutex_unlock(&pc->lock);
+        return -EAGAIN;
+    }
+    ret = cetrafs_zg_claim_one_more(sb, cetrafs_sb_raw(sb), my_node_id, /*may_steal=*/false, /*may_wait=*/false,
+                                    &did_claim, &defer);
+    if (!ret && did_claim) {
+        WRITE_ONCE(pc->count, pc->count + 1); /* last_bg stays: no Block Group of its own to name */
+        atomic64_inc(&cetrafs_alloc_run_claims);
+    } else if (!ret) {
+        WRITE_ONCE(pc->zg_empty_until, jiffies + HZ);
+    }
+    mutex_unlock(&pc->lock);
+    if (ret)
+        return ret;
+    if (!did_claim)
+        return -ENOSPC;
+    cetrafs_event("alloc: no run long enough in owned zone group(s), claimed one more\n");
+    /* As pick_bg: frees queued against the group's previous owner may be
+     * exactly the run this caller wants. */
+    return cetrafs_zg_drain_for_space(sb) == -EINTR ? -EINTR : 0;
+}
+
+/*
+ * A group more for an allocation that needs a RUN no held group has --
+ * a defrag destination (defrag.c), a placed window's stretch (place.c):
+ * an unowned Block Group into a Zone Group held
+ * (cetrafs_alloc_claim_pool_bg()), else one more Zone Group
+ * (cetrafs_alloc_claim_zg_for_run()). 'seen': cetrafs_alloc_pool_claims()
+ * read BEFORE the caller's failed scan. 0: something more is ours (a
+ * claim of this call's, or another thread's since 'seen') -- the caller
+ * scans again; -ENOSPC: nothing to claim; -EINTR.
+ */
+int cetrafs_alloc_claim_for_run(struct super_block *sb, int seen)
+{
+    u32 b;
+    int ret = cetrafs_alloc_claim_pool_bg(sb, seen, &b);
+
+    if (!ret || ret == -EAGAIN)
+        return 0;
+    if (ret == -EINTR)
+        return ret;
+    ret = cetrafs_alloc_claim_zg_for_run(sb, seen);
+    if (!ret || ret == -EAGAIN)
+        return 0;
+    return ret == -EINTR ? ret : -ENOSPC;
 }
 
 /* TEST ONLY: the allocator fills a group's crumbs before looking

@@ -540,6 +540,7 @@ static int cetrafs_proc_info_show(struct seq_file *m, void *v)
     seq_printf(m, "hole_cache_hits: %llu\n", atomic64_read(&cetrafs_hole_cache_hits));
     seq_printf(m, "tree_patches: %llu\n", atomic64_read(&cetrafs_tree_patches));
     seq_printf(m, "defrag_segments: %llu\n", atomic64_read(&cetrafs_defrag_segments));
+    seq_printf(m, "defrag_claims: %llu\n", atomic64_read(&cetrafs_defrag_claims));
     seq_printf(m, "tree_patch_writes: %llu\n", atomic64_read(&cetrafs_tree_patch_writes));
     seq_printf(m, "convert_units_busy: %llu\n", atomic64_read(&cetrafs_convert_unit_busy));
     seq_printf(m, "tree_any_leaf_inserts: %llu\n", atomic64_read(&cetrafs_tree_any_leaf_inserts));

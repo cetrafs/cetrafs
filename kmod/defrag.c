@@ -466,6 +466,12 @@ cetrafs_test_param(defrag_one_run, cetrafs_defrag_one_run, bool, 0644);
 MODULE_PARM_DESC(defrag_one_run, "TEST ONLY: defrag needs one free run the size of the file, as before");
 
 atomic64_t cetrafs_defrag_segments = ATOMIC64_INIT(0);
+/* TEST ONLY: a destination is looked for in the groups held only, as
+ * before (the control of tests/kernel/defrag_claims_room.sh). */
+static bool cetrafs_defrag_claim_off;
+cetrafs_test_param(defrag_claim_off, cetrafs_defrag_claim_off, bool, 0644);
+MODULE_PARM_DESC(defrag_claim_off, "TEST ONLY: defrag never claims a group for its destination");
+atomic64_t cetrafs_defrag_claims = ATOMIC64_INIT(0); /* groups claimed for a destination */
 
 /* The segment holding rank r (r below the last segment's end). */
 static const struct cetrafs_defrag_seg *cetrafs_defrag_seg_of(const struct cetrafs_defrag_dst *d, u64 r)
@@ -588,21 +594,45 @@ static int cetrafs_defrag_dst_placed(const struct cetrafs_ext_list *el, u64 nblo
     return 0;
 }
 
-/* The next segment, from rank 'first', 'left' ranks still to place. The
- * span is published with the bits (cetrafs_alloc_pick_run_resv()). */
+/*
+ * The next segment, from rank 'first', 'left' ranks still to place. The
+ * span is published with the bits (cetrafs_alloc_pick_run_resv()).
+ *
+ * Out of the groups held, a group more is claimed for it, once per
+ * segment, before the request is halved (cetrafs_alloc_claim_for_run()).
+ * Without it the destination came from the held groups only -- which a
+ * random fill had just covered with the very fragments to be moved: a
+ * 2 GiB image half moved, then "No space left on device" on a volume
+ * 83% free, and every other image refused at once (measured on a 50 GiB
+ * volume after an 8 GiB fill).
+ */
 static int cetrafs_defrag_dst_grow(struct super_block *sb, struct cetrafs_defrag_dst *d, u64 first, u64 left,
                                    struct cetrafs_resv_span *span)
 {
     u64 want = left, base;
+    bool claimed = false;
     int ret;
 
     ret = cetrafs_defrag_dst_room(d);
     if (ret)
         return ret;
     for (;;) {
+        int seen = cetrafs_alloc_pool_claims(sb);
+
         ret = cetrafs_alloc_pick_run_resv(sb, want, &base, span);
         if (!ret)
             break;
+        if (ret == -ENOSPC && !claimed && !READ_ONCE(cetrafs_defrag_claim_off)) {
+            claimed = true;
+            ret = cetrafs_alloc_claim_for_run(sb, seen);
+            if (ret == -EINTR)
+                return ret;
+            if (!ret) {
+                atomic64_inc(&cetrafs_defrag_claims);
+                continue; /* the same request, in what is ours now */
+            }
+            ret = -ENOSPC;
+        }
         if (ret != -ENOSPC || want <= min_t(u64, CETRAFS_DEFRAG_SEG_MIN, left) || READ_ONCE(cetrafs_defrag_one_run))
             return ret;
         want = max_t(u64, want / 2, min_t(u64, CETRAFS_DEFRAG_SEG_MIN, left));

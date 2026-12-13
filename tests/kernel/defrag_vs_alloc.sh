@@ -5,7 +5,7 @@
 #
 # Every existing defrag test moves ONE file in isolation. The hazard this
 # one targets is the defragmenter's destination allocator
-# (cetrafs_alloc_pick_run) competing with ordinary allocation under space
+# (cetrafs_alloc_pick_run_resv) competing with ordinary allocation under space
 # pressure: if defrag ever lands a file's relocated run on blocks another
 # file still holds -- or frees a block still referenced, which the next
 # allocation then re-hands-out -- two inodes end up sharing a block.

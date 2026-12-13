@@ -194,7 +194,7 @@ if [ "$A4" = "1" ]; then
 else
     fail "the janitor never ran with defrag_auto_enabled on: still $A4 extents"
     # DIAGNOSTIC: the janitor declines with -ENOSPC from
-    # cetrafs_alloc_pick_run(), which walks only the Block Groups this
+    # cetrafs_alloc_pick_run_resv(), which walks only the Block Groups this
     # node OWNS. Show what it had to work with.
     log "diagnostic: allocator view at the moment the janitor gave up"
     # Every one of these is || true: pipefail turns a grep that matches

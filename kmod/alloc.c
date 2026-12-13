@@ -5809,7 +5809,7 @@ static int cetrafs_bg_release_one(struct super_block *sb, u32 zg_id, u32 b, stru
      * Group -- and on a volume with only one, it owns NOTHING. That
      * window spans a free-count flush, a descriptor invalidate and
      * a full bitmap scan, and anything allocating inside it fails:
-     * cetrafs_alloc_pick_run() walks the owned set and returns
+     * cetrafs_alloc_pick_run_resv() walks the owned set and returns
      * -ENOSPC with the volume 99.9% free, so the online defragmenter
      * declined ("no contiguous run large enough in the zone groups
      * this node owns") on an almost empty filesystem. Every heartbeat

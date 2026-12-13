@@ -1388,6 +1388,7 @@ int cetrafs_tree_patch(struct inode *inode, cetrafs_inode_t *raw, u64 start, u64
                        u32 add_n, u32 want_n, u64 want_data, u64 *out_meta);
 extern atomic64_t cetrafs_tree_patches;
 extern atomic64_t cetrafs_defrag_segments;
+extern atomic64_t cetrafs_defrag_claims;
 extern atomic64_t cetrafs_tree_patch_writes;
 u32 cetrafs_tree_extent_count(struct inode *inode, const cetrafs_inode_t *raw);
 u32 cetrafs_tree_extent_count_for(struct inode *inode, const cetrafs_inode_t *raw, bool reader);
@@ -1912,7 +1913,6 @@ int cetrafs_pf_drain_holding_now(void);
  * a block with a free already queued against it as a leak. */
 int cetrafs_zg_pending_free_for_each(struct super_block *sb, u32 zg_id, void (*cb)(void *, u64, u32), void *ctx);
 int cetrafs_alloc_pick_bg(struct super_block *sb, u32 *out_bg_id);
-int cetrafs_alloc_pick_run(struct super_block *sb, u64 count, u64 *out_lba);
 int cetrafs_alloc_pick_run_resv(struct super_block *sb, u64 count, u64 *out_lba, struct cetrafs_resv_span *span);
 /* One mount's claims of a pool group for a run (cetrafs_alloc_claim_pool_bg()). */
 struct cetrafs_pool_claim {
@@ -1920,10 +1920,13 @@ struct cetrafs_pool_claim {
     int count;                 /* claims made; written under lock, read lockless */
     u32 last_bg;               /* the group the last claim took; under lock */
     unsigned long empty_until; /* jiffies: the pool had no group, do not look again before */
+    unsigned long zg_empty_until; /* jiffies: no Zone Group to claim, do not look again before */
 };
 struct cetrafs_pool_claim *cetrafs_sb_pool_claim(struct super_block *sb);
 int cetrafs_alloc_pool_claims(struct super_block *sb);
 int cetrafs_alloc_claim_pool_bg(struct super_block *sb, int seen, u32 *out_bg_id);
+int cetrafs_alloc_claim_zg_for_run(struct super_block *sb, int seen);
+int cetrafs_alloc_claim_for_run(struct super_block *sb, int seen);
 extern atomic64_t cetrafs_alloc_run_claims;
 int cetrafs_alloc_data_run_resv(struct super_block *sb, u32 bg_id, u64 count, u64 *out_lba,
                                 struct cetrafs_resv_span *span);

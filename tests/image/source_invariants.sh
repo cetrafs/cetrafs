@@ -261,6 +261,38 @@ RC="$(root_cmps "$K"/*.c | tr '\n' ' ' | sed 's/ $//')"
     pass "class 61: an unknown publish is judged by cetrafs_publish_verdict() alone" ||
     fail "class 61: extent roots compared outside cetrafs_tree_root_eq(): '$RC' -- judge an unknown publish with cetrafs_publish_verdict()"
 
+# Class 62: an allocator that needs a RUN and searches only the groups
+# this node holds must fall through to a Zone Group claim. The two
+# held-only primitives are called only from functions that do (or that
+# claim first): a new caller is the question "what does it do when the
+# pool has no Block Group?" -- on a volume of one group per Zone Group
+# the pool never has one.
+run_claimers() { # <files...>: file|fn calling a held-groups-only run primitive
+    local f
+    for f in "$@"; do
+        awk -v F="$(basename "$f")" '
+            /^[a-z].*\(/ && !/;$/ { match($0, /[a-z_0-9]+\(/); fname = substr($0, RSTART, RLENGTH - 1) }
+            /^[[:space:]]*\*/ || /^[[:space:]]*\/\*/ || /^[a-z]/ { next }
+            /[^a-z_0-9]cetrafs_alloc_(claim_pool_bg|pick_run_resv)\(/ { print F "|" fname }' "$f"
+    done | sort -u
+}
+C62_OK='defrag.c|cetrafs_defrag_dst_grow:on ENOSPC claims through cetrafs_alloc_claim_for_run(), then halves
+file.c|cetrafs_sparse_unit_pool:an empty pool falls through to cetrafs_alloc_claim_zg_for_run()
+zonegroup.c|cetrafs_alloc_claim_for_run:the pool, then cetrafs_alloc_claim_zg_for_run()'
+C62P="$(mktemp -d)"
+printf 'static int planted_run(struct super_block *sb, u64 n, u64 *lba)\n{\n    return cetrafs_alloc_pick_run_resv(sb, n, lba, NULL);\n}\n' >"$C62P/planted.c"
+[ "$(run_claimers "$C62P/planted.c")" = "planted.c|planted_run" ] &&
+    pass "class 62: control -- a planted held-groups-only run search is found" ||
+    fail "class 62: control -- the planted search gave '$(run_claimers "$C62P/planted.c")'"
+rm -rf "$C62P"
+C62_FOUND="$(run_claimers "$K"/*.c)"
+C62_NEW="$(comm -23 <(echo "$C62_FOUND") <(cut -d: -f1 <<<"$C62_OK" | sort -u) | tr '\n' ' ')"
+C62_GONE="$(comm -13 <(echo "$C62_FOUND") <(cut -d: -f1 <<<"$C62_OK" | sort -u) | tr '\n' ' ')"
+[ -n "$C62_FOUND" ] || fail "class 62: setup -- no caller of a held-groups-only run primitive found (the scan no longer matches)"
+[ -z "${C62_NEW// /}" ] && [ -z "${C62_GONE// /}" ] &&
+    pass "class 62: every held-groups-only run search falls through to a Zone Group claim ($(echo $C62_FOUND | wc -w))" ||
+    fail "class 62: unlisted caller: $C62_NEW; listed but gone: $C62_GONE -- what does it do when the pool has no Block Group?"
+
 # Block 0 is read out of its buffer only through cetrafs_bh_copy_stable():
 # a local swap of block 0 (the damage mark, a grow) patches the cached
 # buffer in place under its lock, and an unlocked copy can see it
@@ -2744,6 +2776,9 @@ cetrafs_alloc_pick_run_resv final:defrag-only-cannot-defrag-now-is-not-user-visi
 cetrafs_pz_alloc_batch final:no-owned-group-keeps-the-margin-the-stock-stays-short-and-first-writes-zero-inline-never-user-visible
 cetrafs_sparse_unit_other_bg final:no-owned-group-has-a-unit-long-run-the-block-goes-alone-through-the-pick-which-claims-and-waits
 cetrafs_sparse_unit_pool final:the-pool-has-no-group-the-block-goes-alone-through-the-pick-which-claims-and-waits
+cetrafs_alloc_claim_for_run final:no-group-to-claim-the-caller-halves-or-falls-back-never-user-visible-alone
+cetrafs_defrag_dst_grow final:no-run-even-after-a-claim-the-defrag-is-refused-before-anything-moved-as-pick_run_resv
+cetrafs_alloc_claim_zg_for_run final:no-unowned-zone-group-to-claim-the-caller-falls-back-as-without-the-claim-never-user-visible-alone
 cetrafs_alloc_claim_pool_bg final:the-pool-had-no-group-under-a-second-ago-or-no-zone-group-is-ours-the-caller-falls-back
 cetrafs_pz_cut below:one-group-has-no-run
 cetrafs_bg_claim_free below:nothing-to-claim-the-pick-goes-on-to-wait-for-a-release
