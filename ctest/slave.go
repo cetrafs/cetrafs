@@ -1854,6 +1854,12 @@ var settableModParams = map[string]bool{
 	// control's pause that does not poll.
 	"auto_defrag_max_iops": true,
 	"auto_defrag_busy_pct": true,
+	// zero-scan 4: a give-back step held open long enough for a peer's
+	// open, write and close to land inside it, and (control) the step
+	// without its pin.
+	"rebuild_stall_pre_ms": true,
+	"zscan_no_pin":         true,
+	"zscan_stall_ms":       true,
 	"defrag_pause_deaf":    true,
 	// sweep-vs-open-replay: keep a node out of a dead peer's replay
 	// until the scenario lets it in, hold the replayer mid-area, stop a
