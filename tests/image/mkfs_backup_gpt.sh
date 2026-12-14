@@ -14,7 +14,10 @@
 #   3. the volume is clean (fsck).
 #
 # DISCRIMINATION: CETRAFS_TEST_MKFS_KEEP_GPT=1 (the backup left, as
-# before): sgdisk regenerates the table from the backup.
+# before): sgdisk regenerates the table from the backup. The control also
+# sets CETRAFS_TEST_MKFS_KEEP_SIGNATURES=1: the foreign-signature pass
+# (mkfs_foreign_signatures.sh) clears the device's tail as well, and would
+# otherwise remove the backup the control needs left.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -34,7 +37,7 @@ round() {
     [ "$(dd if="$dev" bs=512 skip=$((sz / 512 - 1)) count=1 iflag=direct status=none | head -c 8)" = "EFI PART" ] ||
         { fail "setup: no backup GPT header at the last sector"; ct_exit; }
     if [ "$2" = 1 ]; then
-        CETRAFS_TEST_MKFS_KEEP_GPT=1 "$MKFS" "$dev" -z 1 -b 512 -J 0 -N 1024 -f >/dev/null 2>&1
+        CETRAFS_TEST_MKFS_KEEP_GPT=1 CETRAFS_TEST_MKFS_KEEP_SIGNATURES=1 "$MKFS" "$dev" -z 1 -b 512 -J 0 -N 1024 -f >/dev/null 2>&1
     else
         "$MKFS" "$dev" -z 1 -b 512 -J 0 -N 1024 -f >/dev/null 2>&1
     fi
