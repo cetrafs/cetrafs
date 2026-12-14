@@ -1,5 +1,5 @@
-man/mkfs.cetra.8
-man/fsck.cetra.8
-man/growfs.cetra.8
-man/defrag.cetra.8
-man/caw-probe.cetra.8
+userspace/mkfs.cetra.8
+userspace/fsck.cetra.8
+userspace/growfs.cetra.8
+userspace/defrag.cetra.8
+userspace/caw-probe.cetra.8

@@ -8,7 +8,7 @@ volume — the way VMFS backs vSphere.
 
 It is an out-of-tree kernel module (`kmod/`) plus the userspace tools
 `mkfs.cetra`, `fsck.cetra`, `growfs.cetra`, `defrag.cetra` and
-`caw-probe.cetra` (`userspace/`), each with a man page (`man/`). Nodes coordinate through the storage itself — one atomic SCSI COMPARE AND WRITE
+`caw-probe.cetra` (`userspace/`), each with a man page. Nodes coordinate through the storage itself — one atomic SCSI COMPARE AND WRITE
 per contested claim, the same idea as VMFS's ATS — not over a network.
 
 > **Found it useful?** A **star** on

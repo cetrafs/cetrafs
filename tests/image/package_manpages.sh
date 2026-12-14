@@ -9,7 +9,7 @@
 #   1. every tool userspace/ builds or carries (the Makefile's binaries,
 #      the *.cetra scripts) is installed into cetrafs-tools by
 #      debian/rules;
-#   2. every installed tool has man/<tool>.8, listed in
+#   2. every installed tool has userspace/<tool>.8, listed in
 #      debian/cetrafs-tools.manpages (dh_installman), and every listed
 #      page exists;
 #   3. every page renders without a groff warning;
@@ -48,7 +48,7 @@ n="$(printf '%s\n' "$TOOLS" | grep -c .)"
 # 1: installed by this rules file?
 installed() { grep -qE "^[[:space:]]+install -m 0755 userspace/$1 +debian/cetrafs-tools/usr/sbin/" "$2"; }
 # 2: a page, listed?
-listed() { [ -f "$ROOT/man/$1.8" ] && grep -qx "man/$1.8" "$2"; }
+listed() { [ -f "$U/$1.8" ] && grep -qx "userspace/$1.8" "$2"; }
 # 3: renders clean?
 lints() { [ -z "$(LC_ALL=C.UTF-8 groff -man -ww -z "$1" 2>&1)" ]; }
 # 4: the options a tool takes, one per line as the page writes them (\-z, \-\-live).
@@ -82,14 +82,14 @@ missing_opts() { # tool page -> the options with no entry under OPTIONS
 for t in $TOOLS; do
     installed "$t" "$RULES" && pass "1: $t is installed into cetrafs-tools" ||
         fail "1: $t is not installed by debian/rules"
-    listed "$t" "$LIST" && pass "2: $t has man/$t.8, listed for dh_installman" ||
+    listed "$t" "$LIST" && pass "2: $t has userspace/$t.8, listed for dh_installman" ||
         fail "2: $t has no page, or $LIST does not list it"
-    [ -f "$ROOT/man/$t.8" ] || continue
+    [ -f "$U/$t.8" ] || continue
     if command -v groff >/dev/null 2>&1; then
-        lints "$ROOT/man/$t.8" && pass "3: $t.8 renders without warnings" ||
-            fail "3: $t.8: $(LC_ALL=C.UTF-8 groff -man -ww -z "$ROOT/man/$t.8" 2>&1 | head -3)"
+        lints "$U/$t.8" && pass "3: $t.8 renders without warnings" ||
+            fail "3: $t.8: $(LC_ALL=C.UTF-8 groff -man -ww -z "$U/$t.8" 2>&1 | head -3)"
     fi
-    m="$(missing_opts "$t" "$ROOT/man/$t.8")"
+    m="$(missing_opts "$t" "$U/$t.8")"
     k="$(opts_of "$t" | grep -c . || true)"
     [ -z "$m" ] && pass "4: $t.8 describes all $k options $t takes under OPTIONS" || fail "4: $t.8 has no OPTIONS entry for: $m"
 done
@@ -107,12 +107,12 @@ installed caw-probe.cetra "$T/rules" && fail "control 1: a rules file without ca
 grep -v 'caw-probe' "$LIST" >"$T/list"
 listed caw-probe.cetra "$T/list" && fail "control 2: a list without caw-probe.cetra.8 passed" ||
     pass "control 2: a page missing from the list is refused"
-sed '/^\.BR \\-U /,/^changes it later\.$/d' "$ROOT/man/mkfs.cetra.8" >"$T/mkfs.cetra.8"
+sed '/^\.BR \\-U /,/^changes it later\.$/d' "$U/mkfs.cetra.8" >"$T/mkfs.cetra.8"
 m="$(missing_opts mkfs.cetra "$T/mkfs.cetra.8")"
 [ "$m" = '\-U ' ] && pass "control 4: a page without -U is refused for exactly -U" ||
     fail "control 4: a page without -U gave missing '$m'"
 if command -v groff >/dev/null 2>&1; then
-    { cat "$ROOT/man/defrag.cetra.8"; echo ".NOSUCHMACRO"; } >"$T/defrag.cetra.8"
+    { cat "$U/defrag.cetra.8"; echo ".NOSUCHMACRO"; } >"$T/defrag.cetra.8"
     lints "$T/defrag.cetra.8" && fail "control 3: a page with an undefined macro rendered clean" ||
         pass "control 3: a page with an undefined macro is refused"
 else
