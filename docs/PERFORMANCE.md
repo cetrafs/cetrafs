@@ -1453,7 +1453,7 @@ there is nothing beside it to zero. On FC, auto keeps 512 KiB: 8,296 and
 randread, install and boot did not move. Regression suite:
 `tests/kernel/sparse_unit_auto.sh` (the option, auto on a rotational and
 a non-rotational loop device, the widening of a preallocated write). The
-harness pins the unit for every other suite (`CT_UNIT`, default 512 KiB).
+harness pins the unit for every other suite (`CT_UNIT`, default 1 block: no unit).
 
 ## 43. Background defrag keeps between a floor and a ceiling
 

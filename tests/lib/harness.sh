@@ -1112,12 +1112,17 @@ require_module() {
     [ -w /sys/module/cetrafs/parameters/alloc_align_blocks ] &&
         echo "${CT_ALIGN:-0}" >/sys/module/cetrafs/parameters/alloc_align_blocks
     # The sparse unit is the mount's, from the device's rotational flag
-    # (sparse_unit=auto), and a loop device's flag depends on the box: pinned to 512 KiB for every suite unless CT_UNIT=<blocks>
-    # says otherwise (CT_UNIT=16 runs everything with 64 KiB units, as a
-    # spinning disk gets). 0 hands it back to the mount, as in production;
-    # tests/kernel/sparse_unit_auto.sh does that itself.
+    # (sparse_unit=auto), and a loop device's flag depends on the box: the
+    # override is put back to 1 for every suite -- one block, no unit, the
+    # value the module is loaded with (CT_INSMOD_TEST_ARGS, and why) --
+    # unless CT_UNIT=<blocks> says otherwise (CT_UNIT=16 or 128 runs
+    # everything with 64 KiB or 512 KiB units). It was briefly 128 here,
+    # which silently widened every suite's first writes and broke the
+    # setups that count conversions or fill a group block by block. 0
+    # hands it back to the mount, as in production; the sparse-unit
+    # suites set what they test themselves.
     [ -w /sys/module/cetrafs/parameters/convert_unit_blocks ] &&
-        echo "${CT_UNIT:-128}" >/sys/module/cetrafs/parameters/convert_unit_blocks
+        echo "${CT_UNIT:-1}" >/sys/module/cetrafs/parameters/convert_unit_blocks
     # The background defrag's brakes wait out other I/O and keep to an
     # IOPS budget: the suites that turn the janitor on wait for a pass
     # while their own I/O runs, and time it against their budget. Off for
