@@ -199,7 +199,7 @@ ct_cleanup() {
             for try in $(seq 1 15); do
                 case "$k" in
                 mnt)
-                    mountpoint -q "$path" 2>/dev/null || break
+                    ct_is_mounted "$path" || break
                     umount "$path" 2>/dev/null && break
                     ;;
                 cmd)
@@ -225,7 +225,7 @@ ct_cleanup() {
                 [ "$try" -le 5 ] && sleep 0.2 || sleep 1
             done
             case "$k" in
-            mnt) mountpoint -q "$path" 2>/dev/null &&
+            mnt) ct_is_mounted "$path" &&
                 fail "cleanup: $path is still mounted after three umount attempts" ;;
             loop) losetup -a 2>/dev/null | grep -q "^$path:" &&
                 fail "cleanup: loop device $path could not be detached" ;;
@@ -246,7 +246,7 @@ ct_cleanup() {
             # and never across into another filesystem.
             dir) case "$path" in
                  /tmp/cetrafs-*)
-                     mountpoint -q "$path" 2>/dev/null || rm -rf --one-file-system -- "$path" 2>/dev/null ;;
+                     ct_is_mounted "$path" || rm -rf --one-file-system -- "$path" 2>/dev/null ;;
                  *) rmdir "$path" 2>/dev/null ;;
                  esac ;;
             file) rm -f "$path" 2>/dev/null ;;
@@ -783,6 +783,13 @@ ct_mount() {
     require_cetrafs_mount "$2"
 }
 ct_umount() { umount "$1"; }
+
+# Is <path> a mount point, from the mount table alone? `mountpoint -q`
+# stats the directory, and a self-fenced or stopped mount fails every
+# stat with EIO -- so it answered "not mounted", cleanup never unmounted
+# it, and the loop device under it could not be detached (a KASAN gate,
+# three suites whose node missed its compressed lease).
+ct_is_mounted() { awk -v p="$1" '$2 == p { f = 1 } END { exit !f }' /proc/self/mounts; }
 
 # The run's mount mode. CT_MOUNT_OPTS=nofilelock (the matrix's, or a whole
 # gate run under it) turns the cluster file lock off on every ct_mount --
