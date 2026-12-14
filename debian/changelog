@@ -32,9 +32,18 @@ cetrafs (0.11.1) unstable; urgency=medium
     atomic COMPARE AND WRITE needed to share it between hosts, without
     mounting it. Every tool now has a man page.
 
+  * Volumes can have a label: mkfs.cetra -L sets it, the new
+    label.cetra shows or changes it with the volume unmounted. Volumes
+    now appear in /dev/disk/by-uuid and /dev/disk/by-label on every
+    host and in lsblk -f, so they can be mounted by UUID or label.
+
+  * mkfs.cetra --discard gives a thin-provisioned LUN or an SSD its
+    space back before formatting. Off by default.
+
   * Quieter logs: routine space-management messages only appear with
-    log_events=1. A mount now says whether the device's write cache is
-    volatile.
+    log_events=1, and a false "drift" warning on busy volumes is gone.
+    No more workqueue warning on 7.2 and newer kernels. A mount now
+    says whether the device's write cache is volatile.
 
   No format change: 0.10 volumes mount as they are.
 
