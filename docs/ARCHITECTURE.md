@@ -486,7 +486,7 @@ format; `growfs.cetra` is under "Growing a volume" above, `defrag.cetra`
 moves one file's blocks into a contiguous run on a mounted volume, and
 `caw-probe.cetra` reports whether a device offers atomic COMPARE AND WRITE.
 
-### `mkfs.cetra <blockdev> [-z ZGs] [-b BG_MiB] [-N inodes] [-J MiB] [-M nodes] [-A KiB] [-U 64|512|auto] [-s size] [-n] [-f]`
+### `mkfs.cetra <blockdev> [-z ZGs] [-b BG_MiB] [-N inodes] [-J MiB] [-M nodes] [-A KiB] [-U 64|512|auto] [-s size] [--discard] [-n] [-f]`
 
 - `-z`: zone groups, 1..255, default 16 (clamped down to the real BG count)
 - `-b`: BG size in MiB, min 512, default 1024 (auto-shrunk to 512 when omitted on a small device — see below)
@@ -504,6 +504,7 @@ moves one file's blocks into a contiguous run on a mounted volume, and
 - `-A`: data alignment in KiB, a power of two from 4 to 65536 dividing the BG size, default 1024: the first Block Group starts on it (so every one does) and each data region on the next multiple past its header and bitmap. Set it to the array's UNMAP granularity or stripe; 4 is no alignment. Costs up to one alignment unit per group (1 MiB of 1 GiB by default)
 - `-U`: the volume's sparse unit, what a first write into a hole allocates and zeroes: 64 (KiB, for spinning disks), 512 (flash), or auto (the default: each node chooses from whether its device says it is rotational). Stored in the superblock's `sparse_unit_blocks`; a mount's `sparse_unit=` overrides or changes it later
 - `-s`: format only this much of the device (K/M/G/T suffix, a bare number is MiB), leaving the rest for a later grow
+- `--discard`: off by default. Before writing anything, discard the formatted range (BLKDISCARD, in 1 GiB steps with progress) so thin-provisioned storage and SSDs get back what the old contents held. It runs after the check that no node has the volume mounted and after block 0 is cleared, and leaves block 0 out, so a stop can never bring back an old superblock; every structure is written explicitly afterwards, so nothing depends on what a discarded block reads back as. A device without discard is formatted without it
 - `-n`: dry-run (compute & print layout only)
 - `-f`: force (overwrite even if the device looks non-empty)
 

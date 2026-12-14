@@ -21,6 +21,7 @@ mkfs.cetra \- create a cetrafs volume
 .BR 64 | 512 | auto ]
 .RB [ \-s
 .IR size ]
+.RB [ \-\-discard ]
 .RB [ \-n ]
 .RB [ \-f ]
 .SH DESCRIPTION
@@ -114,6 +115,17 @@ Accepts a
 or
 .B T
 suffix; a bare number is MiB. Default: the whole device.
+.TP
+.B \-\-discard
+Before formatting, tell the device that the whole volume is unused
+(BLKDISCARD), so thin-provisioned storage and SSDs get back the space the
+previous contents held. Off by default: on slow storage it can take
+minutes, and it leaves the old data unrecoverable. Only the formatted
+range is discarded (see
+.BR \-s );
+a device that does not support discard is formatted without it. The
+volume never depends on what a discarded block reads back as: everything
+it needs is written afterwards.
 .TP
 .B \-n
 Dry run: compute and print the layout, write nothing.

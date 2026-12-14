@@ -14,6 +14,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <fcntl.h>
+#include <getopt.h>
 #include <inttypes.h>
 #include <linux/fs.h> /* BLKGETSIZE64 */
 #include <stdarg.h>
@@ -237,7 +238,7 @@ static void usage(const char *argv0)
 {
     fprintf(stderr,
             "Usage: %s <blockdev> [-z ZGs] [-b BG_MiB] [-N inodes] [-J MiB] [-M nodes]\n"
-            "       [-A KiB] [-U 64|512|auto] [-s size] [-n] [-f]\n"
+            "       [-A KiB] [-U 64|512|auto] [-s size] [--discard] [-n] [-f]\n"
             "  -z: number of Zone Groups (1..%u), default the larger of 16 and -M\n"
             "      -- one per node that may ever write (clamped down to\n"
             "      however many Block Groups the device can actually back if\n"
@@ -263,6 +264,10 @@ static void usage(const char *argv0)
             "  -s: format only this much of the device, leaving the rest unused\n"
             "      until the volume is grown (default: the whole device). Accepts\n"
             "      a K/M/G/T suffix; a bare number is MiB, like -b and -J\n"
+            "  --discard: tell the device the whole volume is unused before\n"
+            "      formatting it, so thin-provisioned storage and SSDs get the\n"
+            "      space back. Off by default: on slow storage it can take a\n"
+            "      long time, and it makes the old data unrecoverable\n"
             "  -n: dry-run (compute & print, no writes)\n"
             "  -f: force (overwrite even if device looks non-empty)\n",
             argv0, CETRAFS_MAX_ZONE_GROUPS);
@@ -520,6 +525,59 @@ static void mkfs_wipe_foreign_signatures(int fd, const char *dev, unsigned long 
         die_dev("%s: cannot clear old signatures: %s", dev, strerror(errno));
 }
 
+/*
+ * --discard: tell the device that everything in the volume is unused, so
+ * thin-provisioned storage and SSDs get the space back -- what a reformat
+ * otherwise leaves allocated on the array.
+ *
+ * Called after mkfs_retire_old_superblock(), i.e. after the verdict that
+ * no node has this volume mounted, and before ANY structure is written:
+ * every block mkfs needs to hold something is written explicitly after
+ * this, so nothing here depends on what a discarded block reads back as
+ * (zeros, the old data, or anything else a device without a "discard
+ * zeroes" guarantee may return). That makes it no different from the
+ * device's previous contents, which mkfs never trusted either.
+ *
+ * Block 0 is left out: mkfs_retire_old_superblock() just zeroed it, so a
+ * stop anywhere before the new superblock is stamped leaves nothing
+ * mountable. A discarded block 0 could read back the OLD superblock on
+ * such a device, over half-written new tables. Only the formatted range
+ * is discarded; a volume formatted smaller than its device (-s) leaves
+ * the space past its end as it was, as the signature wipe does.
+ *
+ * In 1 GiB steps, with a progress line on a terminal: on slow storage the
+ * whole range can take minutes (a NAS taking 2 MiB per command did
+ * 50 GiB in about 7 minutes), and silence for that long reads as a hang.
+ */
+static void mkfs_discard(int fd, const char *dev, u64 fs_size_bytes)
+{
+    const u64 step = 1ULL << 30;
+    const u64 start = CETRAFS_BLOCK_SIZE;
+    bool tty = isatty(STDERR_FILENO);
+
+    if (fs_size_bytes <= start)
+        return;
+    fprintf(stderr, "%s: discarding %llu MiB (--discard)\n", dev,
+            (unsigned long long) ((fs_size_bytes - start) >> 20));
+    for (u64 off = start; off < fs_size_bytes; off += step) {
+        uint64_t range[2] = {off, fs_size_bytes - off < step ? fs_size_bytes - off : step};
+
+        if (ioctl(fd, BLKDISCARD, range) != 0) {
+            if (off == start && (errno == EOPNOTSUPP || errno == ENOTTY)) {
+                fprintf(stderr, "%s: the device does not support discard -- formatting without it\n", dev);
+                return;
+            }
+            die_dev("%s: discard failed %llu MiB in: %s -- the old volume is already retired;\n"
+                    "       run mkfs again without --discard to format it",
+                    dev, (unsigned long long) (off >> 20), strerror(errno));
+        }
+        if (tty)
+            fprintf(stderr, "\r  %3.0f%%", 100.0 * (double) (off + range[1] - start) / (double) (fs_size_bytes - start));
+    }
+    if (tty)
+        fputc('\n', stderr);
+}
+
 static void mkfs_retire_old_superblock(int fd, const char *dev)
 {
     unsigned char old[CETRAFS_BLOCK_SIZE], zero[CETRAFS_BLOCK_SIZE];
@@ -667,9 +725,14 @@ int main(int argc, char **argv)
     bool j_explicit = false;
     u64 fs_bytes = 0; /* -s: format only this much of the device (0 => all) */
     u32 unit_blocks = 0; /* -U: the volume's sparse unit (0 => auto) */
+    bool discard = false; /* --discard: off unless asked for */
+    static const struct option longopts[] = {
+        {"discard", no_argument, NULL, 'D'},
+        {NULL, 0, NULL, 0},
+    };
 
     int opt;
-    while ((opt = getopt(argc - 1, argv + 1, "z:b:N:J:M:A:U:s:nf")) != -1) {
+    while ((opt = getopt_long(argc - 1, argv + 1, "z:b:N:J:M:A:U:s:nf", longopts, NULL)) != -1) {
         switch (opt) {
         case 'z': {
             /* long long, as parse_int_arg returns: a 32-bit long cut
@@ -791,6 +854,9 @@ int main(int argc, char **argv)
             break;
         case 'n':
             dry_run = true;
+            break;
+        case 'D': /* --discard only: no short form */
+            discard = true;
             break;
         case 'f':
             force = true;
@@ -1235,6 +1301,8 @@ int main(int argc, char **argv)
      * the old filesystem stops being mountable here, and not before. */
     if (!dry_run) {
         mkfs_retire_old_superblock(fd, dev);
+        if (discard)
+            mkfs_discard(fd, dev, fs_size_bytes);
         mkfs_wipe_backup_gpt(fd, dev);
         mkfs_wipe_foreign_signatures(fd, dev, dev_bytes, fs_size_bytes);
         /* The old volume's copy of block 0 goes with it, before any new
@@ -1249,6 +1317,9 @@ int main(int argc, char **argv)
             if (fsync(fd) != 0)
                 die("fsync failed after clearing the old superblock copy: %s", strerror(errno));
         }
+    } else if (discard) {
+        fprintf(stderr, "%s: would discard %llu MiB (--discard; not in a dry run)\n", dev,
+                (unsigned long long) ((fs_size_bytes - CETRAFS_BLOCK_SIZE) >> 20));
     }
 
     /* --------------------------- */
