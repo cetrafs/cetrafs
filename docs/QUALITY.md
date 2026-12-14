@@ -199,26 +199,25 @@ counts the operations rather than timing them.
 
 ## The last validation run
 
-The 0.10.4 release tree, 2026-11-26/27, on Proxmox VE 7.3.6:
+The 0.11.1 release tree, 2026-12-14, on Proxmox VE 7.3.6 (three amd64
+nodes), with the KASAN run on 7.2.11 (arm64):
 
 | stage | result |
 |---|---|
-| full gate, 936 suites | **7,346 assertions passed**; one negative-control round missed its timing on a loaded machine and passed three of three when run again |
-| two-node release suite, three nodes on an FC multipath LUN | passed, 505 cross-node assertions |
-| crash rig, every phase and its negative control | passed |
+| full gate, 1,026 suites, twice: at the device's data alignment and with it forced | **8,158 assertions** per gate. One failed once in the two: a suite's sampler read the lock free during a legitimate release-and-restart and took it for the fault it watches for. The suite was corrected and its control proved again |
+| full gate on a KASAN kernel | 0 KASAN reports. Three suites shorten the node's lease to about 2 s, and under the sanitizer a heavy fill outran it; each passes alone, at that lease and at a wider one |
+| two-node release suite, three nodes on an FC multipath LUN | 53 scenarios, 505 cross-node assertions. Three scenarios failed on their own expectations -- one new this release, two that this release's changes had outdated -- and passed on the rig once corrected |
+| crash rig, both halves | passed |
 | fuzz: `fsck` blind / field-aware | 3,000 / 3,000 iterations, 0 findings |
-| fuzz: mount blind / field-aware | 300 / 300 hostile images, 0 findings, no kernel warning |
+| fuzz: mount blind / field-aware | 300 / 300 hostile images, 0 findings |
 | soak, a full `fsck` after every round | 200 rounds clean |
-| configuration matrix: `nofilelock`, other geometries, a small journal | passed |
-| KASAN build (7.2.11) | the namespace-lock, lock, create and multipath families, 92 suites: 0 reports |
-| COMPARE AND WRITE through multipath, per kernel | path found on 7.0, 7.1, 7.2 and 7.3; on the FC array on 7.0 and 7.3 |
+| sparse file at the 1 EiB limit | passed |
 
-The first run on 7.3 found one defect: on that kernel the search for the
-SCSI path under a multipath device failed, so a multipath volume would
-have mounted for one node only. It was fixed (0.10.4) and every stage was
-run again on the fixed tree. The full gate under KASAN and the
-endianness check were not repeated for this release; the on-disk format
-did not change.
+Every failure in the run was in a test, not in the filesystem, and each
+corrected test passed when run again. Not repeated for this
+release: the device suites that exercise COMPARE AND WRITE through
+multipath on their own, and the endianness check; the on-disk format did
+not change.
 
 ---
 
