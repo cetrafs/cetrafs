@@ -62,6 +62,12 @@ fi
 # A second operation on the same file, holding the lock for 4 s.
 # The release failure stays armed while it acquires, so the retry cannot
 # settle the entry first; then it is lifted and the next tick may commit.
+# That operation TAKES OVER a lock still reading ours, and a takeover
+# under the VFS's locks releases, recounts outside them and restarts the
+# call -- a legitimate release the sampler below would read as the
+# retry's. A setattr has no counts to recount: off, so the hold is one
+# unbroken span (and the restart is checked absent below).
+ct_param_set nslock_reconcile_off 1
 ct_param_set nslock_hold_ms 4000
 (chmod 640 "$MNT/d/f") &
 OP=$!
@@ -78,7 +84,13 @@ while kill -0 "$OP" 2>/dev/null; do
 done
 wait "$OP" || true
 ct_param_set nslock_hold_ms 0
+ct_param_set nslock_reconcile_off 0
 
+LOG="$(dmesg_since "$MARK")"
+if grep -q "restarting the call" <<<"$LOG"; then
+    fail "setup: the operation released and restarted inside the hold -- the samples do not cover one holder"
+    ct_exit
+fi
 [ "$samples" -ge 10 ] && pass "sampled the record $samples times while the operation held the lock" ||
     fail "setup: only $samples samples during the hold"
 if [ "$freed" = 0 ]; then
