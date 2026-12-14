@@ -1864,8 +1864,9 @@ var settableModParams = map[string]bool{
 	"auto_defrag":               true,
 	// defrag-yield 3: the background brakes (a 2 s pause), and the
 	// control's pause that does not poll.
-	"auto_defrag_max_iops": true,
-	"auto_defrag_busy_pct": true,
+	"auto_defrag_max_iops":    true,
+	"auto_defrag_busy_pct":    true,
+	"auto_defrag_backoff_pct": true,
 	// zero-scan 4: a give-back step held open long enough for a peer's
 	// open, write and close to land inside it, and (control) the step
 	// without its pin.

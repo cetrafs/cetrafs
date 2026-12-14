@@ -236,15 +236,20 @@ func RunDefragYield(clients []*Client, baseDir string) (bool, error) {
 	// (cetrafs_defrag_throttle()): a budget of 1 request a second makes
 	// every pause the 2 s cap. The pause polls the record for the
 	// peer's YIELD, so the open is answered at once; the control's deaf
-	// pause sleeps it out first.
+	// pause sleeps it out first. Both load tests are off: either one
+	// stretches a pause to the floor's time, up to 30 s, and a deaf pause
+	// that long outlasts the peer's 10 s wait -- the backoff did, on a
+	// release run whose array was slower for a moment than the pass had
+	// learnt it.
 	stepUs := func() int64 {
 		v, _ := infoCounter(a, "defrag_step_us")
 		return v
 	}
-	brakeParams := [][2]string{{"auto_defrag_max_iops", "1"}, {"auto_defrag_busy_pct", "0"}}
+	brakeParams := [][2]string{{"auto_defrag_max_iops", "1"}, {"auto_defrag_busy_pct", "0"}, {"auto_defrag_backoff_pct", "0"}}
 	defer func() {
 		_ = setParam(a, "auto_defrag_max_iops", "0")
 		_ = setParam(a, "auto_defrag_busy_pct", "5")
+		_ = setParam(a, "auto_defrag_backoff_pct", "200")
 		_ = setParam(a, "defrag_pause_deaf", "0")
 	}()
 	for pi, deaf := range []string{"1", "0"} {
