@@ -253,7 +253,7 @@ static void cetrafs_heartbeat_tick(struct work_struct *work)
      * to schedule, however idle the others are -- a non-preemptible
      * stretch there held every beat off (grow_live_owned_race.sh).
      */
-    queue_delayed_work(system_unbound_wq, &hb->work, msecs_to_jiffies(armed * 1000));
+    queue_delayed_work(cetrafs_unbound_wq, &hb->work, msecs_to_jiffies(armed * 1000));
     if (READ_ONCE(cetrafs_hb_tick_stall_ms)) {
         unsigned int ms = cetrafs_test_take(cetrafs_hb_tick_stall_ms); /* test-only, one tick */
 
@@ -347,7 +347,7 @@ static void cetrafs_heartbeat_tick(struct work_struct *work)
 
         cetrafs_sb_lease_renewed(sb, lease_t0, lease);
         if (imin < armed)
-            mod_delayed_work(system_unbound_wq, &hb->work, msecs_to_jiffies(imin * 1000));
+            mod_delayed_work(cetrafs_unbound_wq, &hb->work, msecs_to_jiffies(imin * 1000));
     }
     if (ret == -EPERM) {
         /* The renew itself found our lease revoked. This is the
@@ -369,7 +369,7 @@ static void cetrafs_heartbeat_tick(struct work_struct *work)
      * cetrafs_heartbeat_maint(). A read-only mount queues it too, for
      * the one retry it owes: see there. */
     if (!READ_ONCE(hb->stopping))
-        queue_delayed_work(system_unbound_wq, &hb->maint, 0);
+        queue_delayed_work(cetrafs_unbound_wq, &hb->maint, 0);
 
 reschedule:
     return;
@@ -626,7 +626,7 @@ int cetrafs_heartbeat_start(struct super_block *sb, struct cetrafs_heartbeat **o
     hb->sb = sb;
     INIT_DELAYED_WORK(&hb->work, cetrafs_heartbeat_tick);
     INIT_DELAYED_WORK(&hb->maint, cetrafs_heartbeat_maint);
-    queue_delayed_work(system_unbound_wq, &hb->work, msecs_to_jiffies(cetrafs_sb_hb_interval_secs(sb) * 1000));
+    queue_delayed_work(cetrafs_unbound_wq, &hb->work, msecs_to_jiffies(cetrafs_sb_hb_interval_secs(sb) * 1000));
 
     *out_hb = hb;
     return 0;
@@ -650,7 +650,7 @@ void cetrafs_heartbeat_maint_now(struct cetrafs_heartbeat *hb)
 {
     if (!hb || READ_ONCE(hb->stopping))
         return;
-    mod_delayed_work(system_unbound_wq, &hb->maint, 0);
+    mod_delayed_work(cetrafs_unbound_wq, &hb->maint, 0);
     flush_delayed_work(&hb->maint);
 }
 

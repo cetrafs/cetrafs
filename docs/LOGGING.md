@@ -48,9 +48,11 @@ cetrafs: unmounted
 
 - **Routine space management** is NOT logged by default: a Block Group
   claimed into a Zone Group or handed back empty, a Zone Group claimed
-  on demand or released as surplus. A busy volume does these every few
-  seconds, and at info level they filled a production dmesg (~180 lines
-  in half an hour on one node). They are `pr_debug` unless the module
+  on demand or released as surplus, two nodes racing for the same free
+  space (one of them loses and takes another group), and a group whose
+  free count was found ahead of its bitmap and recounted. A busy volume
+  does these every few seconds, and at info level they filled a
+  production dmesg (~180 lines in half an hour on one node). They are `pr_debug` unless the module
   parameter `log_events` is on, which prints them at info again:
 
 ```sh

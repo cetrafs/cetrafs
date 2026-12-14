@@ -2929,8 +2929,10 @@ int cetrafs_alloc_block_anywhere(struct super_block *sb, u32 *out_bg, u64 *out_l
         if (cetrafs_bg_recount_after_enospc(sb, bg, &delta) != 0)
             return ret;
         atomic64_inc(&cetrafs_bg_recounts);
-        pr_warn_ratelimited("alloc: BG %u reported free space but its bitmap is full -- recounted (delta %lld)\n", bg,
-                            (long long) delta);
+        /* An event: a count that was really wrong has already been
+         * reported by the recount itself (cetrafs_bg_count_truth()). */
+        cetrafs_event("alloc: BG %u reported free space but its bitmap is full -- recounted (delta %lld)\n", bg,
+                      (long long) delta);
     }
     return ret == -EAGAIN ? -ENOSPC : ret;
 }
@@ -5304,9 +5306,12 @@ MODULE_PARM_DESC(recount_inflight_drop, "TEST ONLY: an ENOSPC recount drops the 
  * Group aggregate -- stays with each caller.
  *
  * The count: Block Group bg_id's free blocks as its bitmap says, and
- * the drift of its descriptor's count from that. Loud on a drift: that
- * is a real inconsistency being repaired, not routine bookkeeping, and
- * its size is the only evidence left of what the crash cost.
+ * the difference of its DESCRIPTOR's count from that. That difference is
+ * not yet a drift: this node's allocations and frees since the last
+ * flush are accrued in memory, not in the descriptor, so a group filled
+ * between two flushes differs by exactly what it accrued. The callers
+ * say the drift (cetrafs_bg_drift_say()) once they have taken the
+ * accrual.
  */
 static int cetrafs_bg_count_truth(struct super_block *sb, u32 bg_id, long *truth, s64 *delta, u64 *seq)
 {
@@ -5321,12 +5326,33 @@ static int cetrafs_bg_count_truth(struct super_block *sb, u32 bg_id, long *truth
     if (*truth < 0)
         return (int) *truth;
     *delta = (s64) *truth - (s64) bg.free_data_blocks;
-    if (*delta)
-        pr_warn("BG %u: cached free_data_blocks=%llu but its bitmap says %ld -- correcting (drift %lld)\n", bg_id,
-                bg.free_data_blocks, *truth, *delta);
     if (seq)
         *seq = bg.reconcile_seq;
     return 0;
+}
+
+/*
+ * Loud on a real drift: the count as this node held it -- the descriptor
+ * plus what it had accrued -- disagreed with the bitmap. That is an
+ * inconsistency being repaired, not routine bookkeeping, and its size is
+ * the only evidence left of what the crash cost. 'off' is the truth less
+ * that count. Comparing the descriptor alone called a group filled
+ * between two flushes "drift" by everything it had accrued -- 24,262
+ * blocks on a busy node, with nothing wrong.
+ */
+/* TEST ONLY: report the drift against the descriptor alone, as before --
+ * the negative control of tests/kernel/drift_not_accrual.sh. */
+static bool cetrafs_drift_vs_descriptor;
+cetrafs_test_param(drift_vs_descriptor, cetrafs_drift_vs_descriptor, bool, 0644);
+MODULE_PARM_DESC(drift_vs_descriptor, "TEST ONLY: a recount reports its drift against the descriptor alone");
+
+static void cetrafs_bg_drift_say(u32 bg_id, long truth, s64 off, s64 desc_off)
+{
+    if (READ_ONCE(cetrafs_drift_vs_descriptor))
+        off = desc_off;
+    if (off)
+        pr_warn("BG %u: cached free_data_blocks=%lld but its bitmap says %ld -- correcting (drift %lld)\n", bg_id,
+                (long long) truth - off, truth, (long long) off);
 }
 
 /*
@@ -5439,6 +5465,7 @@ int cetrafs_bg_recount_after_enospc(struct super_block *sb, u32 bg_id, s64 *out_
      * what the count stood at, its taken accrual included, and less any
      * accrual dropped by the move. */
     agg = delta - taken - dropped;
+    cetrafs_bg_drift_say(bg_id, truth, agg, delta);
 
 put_flush:
     cetrafs_sb_bg_flush_unlock(sb, bg_id);
@@ -5533,7 +5560,11 @@ static int __cetrafs_reconcile_locked(struct super_block *sb, u32 bg_id, s64 *ou
     /* Deltas accrued from here on belong to this fresh epoch. What the
      * aggregate summed for this group was the count plus the accrual
      * dropped: taken by the flight, or (no flight) by this epoch move. */
-    cetrafs_sb_set_bg_epoch(sb, bg_id, seq);
+    {
+        s64 dropped = cetrafs_sb_set_bg_epoch(sb, bg_id, seq);
+
+        cetrafs_bg_drift_say(bg_id, truth, delta - taken - dropped, delta);
+    }
     if (flight)
         cetrafs_sb_bg_flight_settle_end(sb, bg_id, 0);
     if (delta > 0)
@@ -6453,7 +6484,7 @@ void cetrafs_pool_owed_settle(struct super_block *sb, bool final)
         int r = cetrafs_zg_adjust_pool_blocks(sb, o->bg_id, -(s64) o->blocks);
 
         if (r == 0)
-            pr_info("BG %u: the claim's owed pool debit of %llu landed\n", o->bg_id, (unsigned long long) o->blocks);
+            cetrafs_event("BG %u: the claim's owed pool debit of %llu landed\n", o->bg_id, (unsigned long long) o->blocks);
         else if (final && r == -EINVAL)
             pr_info("BG %u: the claim's owed pool debit of %llu is dropped -- the shard was short of it (fsck -r)\n",
                     o->bg_id, (unsigned long long) o->blocks);
@@ -6580,7 +6611,7 @@ static int __cetrafs_bg_claim_one(struct super_block *sb, u32 zg_id, u32 b, bool
             return -EAGAIN; /* TEST ONLY: the stranding order, see the parameter */
         }
         if (ret == -EINVAL) {
-            pr_info_ratelimited("BG %u: its pool shard refused the claim's debit -- owed if the claim wins\n", b);
+            cetrafs_event("BG %u: its pool shard refused the claim's debit -- owed if the claim wins\n", b);
             if (!READ_ONCE(cetrafs_bg_claim_debit_refused_ok))
                 owed = geom.free_data_blocks;
         } else if (ret) {

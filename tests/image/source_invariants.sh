@@ -840,7 +840,9 @@ KILL_SB="$(body "$K/fs.c" cetrafs_kill_sb)"
 [ -n "$FREE_SB" ] && [ -n "$KILL_SB" ] ||
     fail "async drains: cannot find cetrafs_free_sb_info/cetrafs_kill_sb bodies -- the check below would pass vacuously"
 
-# (a) Shared system workqueues: never drained for us. Each item queued on
+# (a) Shared system workqueues: never drained for us. cetrafs_unbound_wq
+# (kmod.h) is one of them under another name: system_dfl_wq, or
+# system_unbound_wq before 7.0. Each item queued on
 # one is listed with the cancel that stops it and the teardown call that
 # reaches that cancel from cetrafs_free_sb_info().
 #   file | queued item | cancel call (in that file) | called from free_sb_info
@@ -869,7 +871,7 @@ for f in "$K"/*.c; do
         caller="$(cut -d'|' -f4 <<<"$row")"
         grep -qF "$cancel" "$f" || UNDRAINED="$UNDRAINED $fn:$item(no-$cancel)"
         grep -qF "$caller" <<<"$FREE_SB" || UNDRAINED="$UNDRAINED $fn:$item(free_sb_info-never-calls-$caller)"
-    done < <(grep -v '^\s*\*' "$f" | grep -oE '(schedule_(delayed_)?work\(|queue_(delayed_)?work\(system_[a-z_]*wq, )&[a-z_>.-]+' |
+    done < <(grep -v '^\s*\*' "$f" | grep -oE '(schedule_(delayed_)?work\(|queue_(delayed_)?work\((system_[a-z_]*wq|cetrafs_unbound_wq), )&[a-z_>.-]+' |
         sed -E 's/.*&//')
 done
 while IFS= read -r row; do
@@ -888,7 +890,7 @@ for f in "$K"/*.c; do
     while IFS= read -r wq; do
         [ -n "$wq" ] || continue
         grep -qF "destroy_workqueue($wq)" "$K"/*.c || NODESTROY="$NODESTROY $(basename "$f"):$wq"
-    done < <(grep -v '^\s*\*' "$f" | grep -oE 'queue_(delayed_)?work\([a-z_>.-]+,' | grep -v 'system_' |
+    done < <(grep -v '^\s*\*' "$f" | grep -oE 'queue_(delayed_)?work\([a-z_>.-]+,' | grep -vE 'system_|cetrafs_unbound_wq' |
         sed -E 's/queue_(delayed_)?work\(//; s/,$//' | sort -u)
 done
 [ -z "$NODESTROY" ] && pass "async drains: every private workqueue that is queued on is destroyed" ||

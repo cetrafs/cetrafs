@@ -8412,9 +8412,10 @@ relookup:
 
                     if (cetrafs_bg_recount_after_enospc(sb, bg_id, &delta) != 0)
                         return ret; /* cannot even recount: report the original */
-                    pr_warn_ratelimited(
-                        "alloc: BG %u reported free space but its bitmap is full -- recounted (delta %lld)\n", bg_id,
-                        (long long) delta);
+                    /* An event: a count that was really wrong has been
+                     * reported by the recount itself. */
+                    cetrafs_event("alloc: BG %u reported free space but its bitmap is full -- recounted (delta %lld)\n",
+                                  bg_id, (long long) delta);
                     /* Back off before re-picking: a recount is real I/O
                      * and a retry here is rare (only a BG whose cached
                      * count lied), so the cost is nil and it keeps this

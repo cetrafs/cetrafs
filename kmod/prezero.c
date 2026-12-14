@@ -402,7 +402,7 @@ static void cetrafs_pz_work(struct work_struct *w)
     /* Look again when the stock would expire; a take brings it forward. */
     spin_lock(&p->lock);
     if (!p->closed && p->held)
-        queue_delayed_work(system_unbound_wq, &p->dwork, (unsigned long) idle * HZ + HZ);
+        queue_delayed_work(cetrafs_unbound_wq, &p->dwork, (unsigned long) idle * HZ + HZ);
     spin_unlock(&p->lock);
 }
 
@@ -410,7 +410,7 @@ static void cetrafs_pz_work(struct work_struct *w)
 static void cetrafs_pz_kick_locked(struct cetrafs_prezero *p)
 {
     if (!p->closed)
-        mod_delayed_work(system_unbound_wq, &p->dwork, 0);
+        mod_delayed_work(cetrafs_unbound_wq, &p->dwork, 0);
 }
 
 /*

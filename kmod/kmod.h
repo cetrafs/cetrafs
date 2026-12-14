@@ -4,6 +4,17 @@
 
 #include <linux/mm.h>
 #include <linux/workqueue.h>
+#include <linux/version.h>
+
+/* The unbound system workqueue the heartbeat, discard and prezero work
+ * runs on. 7.2 marked system_unbound_wq deprecated -- the first work
+ * queued on it logs a warning -- for system_dfl_wq, the same kind of
+ * queue, which exists from 7.0 (the same line WQ_PERCPU is drawn at). */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(7, 0, 0)
+#define cetrafs_unbound_wq system_dfl_wq
+#else
+#define cetrafs_unbound_wq system_unbound_wq
+#endif
 #include <linux/refcount.h>
 
 #include "cetrafs.h"

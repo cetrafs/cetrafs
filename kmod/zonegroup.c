@@ -683,8 +683,8 @@ static int cetrafs_zg_pool_mutate(void *image, unsigned int len, void *priv)
         /* A count, never negative: refuse rather than write a wrapped
          * u64. A racing claim lands here by design; every caller says
          * what a refusal means for it. */
-        pr_info_ratelimited("ZG pool delta %lld would take the shard below zero (%lld) -- refused\n",
-                            (long long) ctx->delta, (long long) cur);
+        cetrafs_event("ZG pool delta %lld would take the shard below zero (%lld) -- refused\n", (long long) ctx->delta,
+                      (long long) cur);
         return -EINVAL;
     }
     zg->pool_free_blocks = cpu_to_le64((u64) want);

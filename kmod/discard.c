@@ -1155,7 +1155,7 @@ void cetrafs_inline_discard_note(struct super_block *sb, u32 bg, u64 lba, u32 co
     atomic64_inc(&d->queued);
     /* Under the lock, so close() cannot fall between the test of
      * 'closed' and this (rule 20). A no-op while already pending. */
-    queue_delayed_work(system_unbound_wq, &d->dwork, msecs_to_jiffies(delay));
+    queue_delayed_work(cetrafs_unbound_wq, &d->dwork, msecs_to_jiffies(delay));
     spin_unlock(&d->lock);
 }
 
