@@ -32,6 +32,7 @@
 #include "cetrafs.h"
 #include "crc32c.h"
 #include "devutil.h"
+#include "fslabel.h"
 
 
 /* ---------- compile-time guards ---------- */
@@ -238,7 +239,7 @@ static void usage(const char *argv0)
 {
     fprintf(stderr,
             "Usage: %s <blockdev> [-z ZGs] [-b BG_MiB] [-N inodes] [-J MiB] [-M nodes]\n"
-            "       [-A KiB] [-U 64|512|auto] [-s size] [--discard] [-n] [-f]\n"
+            "       [-A KiB] [-U 64|512|auto] [-s size] [-L label] [--discard] [-n] [-f]\n"
             "  -z: number of Zone Groups (1..%u), default the larger of 16 and -M\n"
             "      -- one per node that may ever write (clamped down to\n"
             "      however many Block Groups the device can actually back if\n"
@@ -264,6 +265,9 @@ static void usage(const char *argv0)
             "  -s: format only this much of the device, leaving the rest unused\n"
             "      until the volume is grown (default: the whole device). Accepts\n"
             "      a K/M/G/T suffix; a bare number is MiB, like -b and -J\n"
+            "  -L: the volume's label, up to 32 bytes of UTF-8: udev links the\n"
+            "      volume as /dev/disk/by-label/<label> on every node. label.cetra\n"
+            "      changes it later\n"
             "  --discard: tell the device the whole volume is unused before\n"
             "      formatting it, so thin-provisioned storage and SSDs get the\n"
             "      space back. Off by default: on slow storage it can take a\n"
@@ -726,13 +730,14 @@ int main(int argc, char **argv)
     u64 fs_bytes = 0; /* -s: format only this much of the device (0 => all) */
     u32 unit_blocks = 0; /* -U: the volume's sparse unit (0 => auto) */
     bool discard = false; /* --discard: off unless asked for */
+    const char *fs_label = ""; /* -L */
     static const struct option longopts[] = {
         {"discard", no_argument, NULL, 'D'},
         {NULL, 0, NULL, 0},
     };
 
     int opt;
-    while ((opt = getopt_long(argc - 1, argv + 1, "z:b:N:J:M:A:U:s:nf", longopts, NULL)) != -1) {
+    while ((opt = getopt_long(argc - 1, argv + 1, "z:b:N:J:M:A:U:s:L:nf", longopts, NULL)) != -1) {
         switch (opt) {
         case 'z': {
             /* long long, as parse_int_arg returns: a 32-bit long cut
@@ -852,6 +857,14 @@ int main(int argc, char **argv)
             if (fs_bytes % CETRAFS_BLOCK_SIZE)
                 die_arg("-s must be a multiple of 4KiB");
             break;
+        case 'L': {
+            const char *why = cetrafs_fs_label_invalid(optarg, strlen(optarg));
+
+            if (why)
+                die_arg("-L: the label %s", why);
+            fs_label = optarg;
+            break;
+        }
         case 'n':
             dry_run = true;
             break;
@@ -1273,6 +1286,7 @@ int main(int argc, char **argv)
         sb.uuid[6] = (u8) ((sb.uuid[6] & 0x0f) | 0x40);
         sb.uuid[8] = (u8) ((sb.uuid[8] & 0x3f) | 0x80);
     }
+    cetrafs_fs_label_set(&sb, fs_label);
 
     /* SB checksum (CRC32C over full struct with checksum zeroed) */
     sb.checksum = cetrafs_cpu_to_le64(0);
@@ -1672,6 +1686,12 @@ int main(int argc, char **argv)
             (uint64_t) j_total_blk, (uint64_t) j_per_node_blk, (uint64_t) bg_table_lba, (uint64_t) bg_table_blk,
             (uint64_t) bg_regions_lba, (uint64_t) (B / zg_count), (uint64_t) ((B + zg_count - 1) / zg_count),
             sb_crc);
+    {
+        char us[37];
+
+        cetrafs_uuid_str(sb.uuid, us);
+        fprintf(stdout, "  UUID: %s\n  label: %s\n", us, fs_label[0] ? fs_label : "(none)");
+    }
 
     return 0;
 }

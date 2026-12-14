@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-cetrafs-Proprietary
+#
+# Name cetrafs volumes in /dev/disk/by-uuid and /dev/disk/by-label.
+#
+# libblkid has no cetrafs probe, so 60-persistent-storage(-dm).rules
+# leave a cetrafs volume unnamed. This runs cetrafs_id on whatever they
+# did not recognise and links what it reports, the way they would.
+#
+# Ordered after 60-multipath.rules: a multipath member path already
+# carries ID_FS_TYPE=mpath_member and is skipped, so the links point at
+# the multipath device and never at one of its paths. A device-mapper
+# device that is suspended, or whose event says not to scan, is not
+# read (a read would wait for the resume); 60-persistent-storage-dm.rules
+# then relinks it from the properties udev kept from the last scan,
+# ours included.
+
+ACTION=="remove", GOTO="cetrafs_end"
+SUBSYSTEM!="block", GOTO="cetrafs_end"
+KERNEL=="sr*|fd*|ram*|zram*", GOTO="cetrafs_end"
+ENV{ID_FS_TYPE}=="?*", GOTO="cetrafs_end"
+ENV{UDEV_DISABLE_PERSISTENT_STORAGE_BLKID_FLAG}=="1", GOTO="cetrafs_end"
+ENV{DM_MULTIPATH_DEVICE_PATH}=="1", GOTO="cetrafs_end"
+ENV{SYSTEMD_READY}=="0", GOTO="cetrafs_end"
+ENV{DM_UDEV_DISABLE_OTHER_RULES_FLAG}=="1", GOTO="cetrafs_end"
+ENV{DM_UDEV_DISABLE_DISK_RULES_FLAG}=="1", GOTO="cetrafs_end"
+ENV{.DM_SUSPENDED}=="1", GOTO="cetrafs_end"
+ENV{.DM_NOSCAN}=="1", GOTO="cetrafs_end"
+
+IMPORT{program}="cetrafs_id $devnode"
+ENV{ID_FS_TYPE}!="cetrafs", GOTO="cetrafs_end"
+
+ENV{DM_UDEV_LOW_PRIORITY_FLAG}=="1", OPTIONS="link_priority=-100"
+ENV{ID_FS_UUID_ENC}=="?*", SYMLINK+="disk/by-uuid/$env{ID_FS_UUID_ENC}"
+ENV{ID_FS_LABEL_ENC}=="?*", SYMLINK+="disk/by-label/$env{ID_FS_LABEL_ENC}"
+
+LABEL="cetrafs_end"

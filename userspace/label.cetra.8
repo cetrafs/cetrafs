@@ -1,0 +1,62 @@
+.\" SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-cetrafs-Proprietary
+.TH LABEL.CETRA 8 "December 2026" "cetrafs" "System Administration"
+.SH NAME
+label.cetra \- show or change the label of a cetrafs volume
+.SH SYNOPSIS
+.B label.cetra
+.I device
+.RI [ label ]
+.SH DESCRIPTION
+With only a
+.IR device ,
+.B label.cetra
+prints the volume's label, or an empty line if it has none.
+.PP
+With a
+.IR label ,
+it sets it: up to 32 bytes of UTF-8, no control characters. An empty
+label (\fB""\fR) clears it. The label is kept in the superblock and in
+its copy, and both are written.
+.PP
+The volume must be unmounted on every node. Like
+.B "fsck.cetra \-r"
+and an offline
+.BR growfs.cetra ,
+the tool takes the volume's repair claim, so no node can mount it while
+the label changes, and refuses if any node is still heartbeating.
+.PP
+The cetrafs udev rule links a labelled volume as
+.BI /dev/disk/by-label/ label
+and every volume as
+.BI /dev/disk/by-uuid/ uuid\fR,
+on every node that sees the device. A label changed while a node was
+running reaches that node's links at the next udev event for the device;
+.B "udevadm trigger \-\-action=change"
+.I device
+gives it one.
+.SH EXIT STATUS
+.TP
+.B 0
+The label was printed or changed.
+.TP
+.B 1
+The device holds no cetrafs volume that verifies, or the change failed.
+.TP
+.B 2
+Bad arguments, or a label that is too long or not valid UTF-8.
+.TP
+.B 3
+The device could not be used: it cannot be opened, or the volume is
+mounted, or another repair or grow holds it.
+.SH EXAMPLES
+.EX
+label.cetra /dev/mapper/36000d31000abcdef0000000000000001
+label.cetra /dev/mapper/36000d31000abcdef0000000000000001 datastore-01
+mount \-t cetrafs \-o nofilelock /dev/disk/by-label/datastore-01 /mnt/datastore
+.EE
+.SH SEE ALSO
+.BR mkfs.cetra (8),
+.BR fsck.cetra (8),
+.BR growfs.cetra (8)
+.PP
+https://cetrafs.com/docs/

@@ -195,6 +195,7 @@
  *    cetrafs_bg_image_crc()).
  */
 #define CETRAFS_HOT_SECTOR           512U
+#define CETRAFS_FS_LABEL_LEN         32U /* cetrafs_superblock_t.label, in bytes */
 
 #define CETRAFS_FILENAME_MAX         255
 
@@ -475,8 +476,30 @@ typedef struct {
      * compare, as the fsck mark is. */
     __le64 cas_stamp;
 
-    u8  reserved[80];
+    /* The volume's label (mkfs.cetra -L, label.cetra): the name udev
+     * links as /dev/disk/by-label/<label> (cetrafs_id). Up to
+     * CETRAFS_FS_LABEL_LEN bytes of UTF-8 with no control characters,
+     * zero-padded; a full-length label has no terminating NUL. All zero
+     * is "no label".
+     *
+     * Taken from the zero-filled reserved area below, like the grow
+     * fields: a volume formatted before it existed reads as unlabelled,
+     * sizeof(superblock) and the CRC shape do not move, and nothing read
+     * `reserved` -- so CETRAFS_VERSION is not bumped. Part of the layout
+     * as fsck and the mount compare it with block 0's copy: whoever
+     * changes it writes both (label.cetra). It moves only with the
+     * volume unmounted everywhere, under the repair claim; a grow,
+     * which publishes only over the superblock it read, would refuse a
+     * label changed under it rather than revert it. */
+    u8  label[CETRAFS_FS_LABEL_LEN];
+
+    u8  reserved[48];
 } CETRA_PACKED cetrafs_superblock_t;
+
+/* Where the label sits, for readers that do not include this header
+ * (a libblkid probe): fixed for this format version. */
+typedef char cetrafs_sb_label_offset[(offsetof(cetrafs_superblock_t, label) == 344) ? 1 : -1];
+typedef char cetrafs_sb_size_unchanged[(sizeof(cetrafs_superblock_t) == 424) ? 1 : -1];
 
 /* The root directory is inode 1: mkfs puts it there, and the kernel
  * and fsck rely on it in more than one place. root_ino must say 1 --

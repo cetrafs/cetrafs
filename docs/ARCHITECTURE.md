@@ -194,7 +194,9 @@ volume through the copy when block 0 is damaged, and `-r` restores block
 | fsck_needed_since, fsck_needed_node | `__le64`, `__le32` | the lasting "needs fsck" mark (0x000A): when, and by which registry row, damaged metadata was first found at runtime; 0 = none. Set once by compare-and-write from the finding node's heartbeat, cleared by `fsck -r` after a clean pass. Status, not layout: the checks that block 0 still describes the mounted volume (grow, mount, refresh) compare around it, and a grow keeps it |
 | data_align_blocks | `__le32` | data alignment in blocks (0x000A, `mkfs -A`, default 256 = 1 MiB): every Block Group starts on a multiple of it and its data region on the next multiple past its header and bitmap, so data and an emptied group's UNMAP line up with the array's allocation unit or stripe. A power of two up to 64 MiB that divides `bg_size_blocks` (`cetrafs_data_align_ok()`, checked by the mount, `fsck` and `growfs`); 1 is none. Fixed for the volume's life; a grow places its new groups by it |
 | sparse_unit_blocks | `__le32` | the volume's sparse unit: what a first write into a hole allocates and zeroes (16 = 64 KiB, 128 = 512 KiB, 0 = auto from each node's device). The former `data_align_pad`, zero on every existing volume, so no format change. Set by `mkfs -U`, or by a mount/remount with `sparse_unit=` while no other node is live; status, not layout (`cetrafs_sb_copy_status()`). Each node reads it at mount |
-| reserved[120] | `u8[]` | padding to keep the struct growable |
+| cas_stamp | `__le64` | the compare-and-write stamp of sector 0 (`CETRAFS_FEAT_INCOMPAT_CAS_STAMP`); CAS bookkeeping, not layout |
+| label[32] | `u8[]` | the volume label (`mkfs -L`, `label.cetra`): up to 32 bytes of UTF-8, zero-padded, no NUL when full; all zero = none. At offset 344. Taken from the zero-filled reserved area, so no format change: a volume formatted before it reads as unlabelled. Part of the layout (block 0 and its copy carry the same one); changed only offline, under the repair claim. udev links it as `/dev/disk/by-label/<label>` through `cetrafs_id` |
+| reserved[48] | `u8[]` | zero; room for fields that need no format change |
 
 ### Zone Group Descriptor — `cetrafs_zone_group_t` (1 block per ZG)
 
@@ -484,9 +486,21 @@ installed by `cetrafs-tools`), which is the reference for its options and
 exit statuses. The two below are described here for what they do to the
 format; `growfs.cetra` is under "Growing a volume" above, `defrag.cetra`
 moves one file's blocks into a contiguous run on a mounted volume, and
-`caw-probe.cetra` reports whether a device offers atomic COMPARE AND WRITE.
+`caw-probe.cetra` reports whether a device offers atomic COMPARE AND WRITE,
+and `label.cetra` shows or (offline) changes the volume label.
 
-### `mkfs.cetra <blockdev> [-z ZGs] [-b BG_MiB] [-N inodes] [-J MiB] [-M nodes] [-A KiB] [-U 64|512|auto] [-s size] [--discard] [-n] [-f]`
+libblkid has no cetrafs probe, so udev's own rules leave a cetrafs volume
+unnamed. `cetrafs-tools` ships `61-cetrafs.rules` and its helper
+`/usr/lib/udev/cetrafs_id`, which reads block 0 (magic, size and CRC32C
+must all verify) and reports `ID_FS_TYPE=cetrafs`, the UUID and the label
+the way libblkid would: `/dev/disk/by-uuid/<uuid>` and
+`/dev/disk/by-label/<label>` then exist on every node, `lsblk -f` shows the
+volume, and `mount UUID=`/`LABEL=` work. The rule runs after the multipath
+rules, so a multipath member path (`mpath_member`) is never linked, only
+the multipath device; a suspended device-mapper device is not read.
+`blkid` and `wipefs` themselves still do not know cetrafs.
+
+### `mkfs.cetra <blockdev> [-z ZGs] [-b BG_MiB] [-N inodes] [-J MiB] [-M nodes] [-A KiB] [-U 64|512|auto] [-s size] [-L label] [--discard] [-n] [-f]`
 
 - `-z`: zone groups, 1..255, default 16 (clamped down to the real BG count)
 - `-b`: BG size in MiB, min 512, default 1024 (auto-shrunk to 512 when omitted on a small device — see below)

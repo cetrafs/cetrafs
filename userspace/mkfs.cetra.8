@@ -21,6 +21,8 @@ mkfs.cetra \- create a cetrafs volume
 .BR 64 | 512 | auto ]
 .RB [ \-s
 .IR size ]
+.RB [ \-L
+.IR label ]
 .RB [ \-\-discard ]
 .RB [ \-n ]
 .RB [ \-f ]
@@ -116,6 +118,14 @@ or
 .B T
 suffix; a bare number is MiB. Default: the whole device.
 .TP
+.BI \-L " label"
+The volume's label: up to 32 bytes of UTF-8, no control characters. udev
+links the volume as
+.BI /dev/disk/by-label/ label
+on every node that sees it, so every node can name it the same way.
+.BR label.cetra (8)
+changes it later.
+.TP
 .B \-\-discard
 Before formatting, tell the device that the whole volume is unused
 (BLKDISCARD), so thin-provisioned storage and SSDs get back the space the
@@ -157,6 +167,7 @@ mkfs.cetra /dev/sdb \-U 64 \-A 4096
 mkfs.cetra /dev/sdb \-n
 .EE
 .SH SEE ALSO
+.BR label.cetra (8),
 .BR fsck.cetra (8),
 .BR growfs.cetra (8),
 .BR defrag.cetra (8),

@@ -7,8 +7,9 @@ the workload, with VM disk images (raw/vmdk) living directly on the one
 volume — the way VMFS backs vSphere.
 
 It is an out-of-tree kernel module (`kmod/`) plus the userspace tools
-`mkfs.cetra`, `fsck.cetra`, `growfs.cetra`, `defrag.cetra` and
-`caw-probe.cetra` (`userspace/`), each with a man page. Nodes coordinate
+`mkfs.cetra`, `fsck.cetra`, `growfs.cetra`, `defrag.cetra`, `label.cetra`
+and `caw-probe.cetra` (`userspace/`), each with a man page, and a udev rule
+that names volumes in `/dev/disk/by-uuid` and `/dev/disk/by-label`. Nodes coordinate
 through the storage itself — one atomic SCSI COMPARE AND WRITE per
 contested claim, the same idea as VMFS's ATS — not over a network.
 
@@ -213,7 +214,7 @@ In this repo:
 ```
 make            # kernel module + userspace tools
 make mod        # kernel module only (kmod/cetrafs.ko)
-make userspace  # mkfs.cetra, fsck.cetra, defrag.cetra, growfs.cetra (caw-probe.cetra is a script)
+make userspace  # mkfs.cetra, fsck.cetra, defrag.cetra, growfs.cetra, label.cetra, cetrafs_id (caw-probe.cetra is a script)
 make check      # the test suite: loop-backed images, never a real device (needs root)
 make soak       # mixed-workload soak with a full fsck after each round
 ```
@@ -273,8 +274,11 @@ beside the source tree, so `make deb` moves what it produced into
 
 It produces **`cetrafs-dkms`** (the module source plus DKMS wiring, so
 `cetrafs.ko` is rebuilt on every kernel upgrade) and **`cetrafs-tools`**
-(`mkfs.cetra`, `fsck.cetra`, `growfs.cetra`, `defrag.cetra` and
-`caw-probe.cetra` in `/usr/sbin`, each with its man page). Install the
+(`mkfs.cetra`, `fsck.cetra`, `growfs.cetra`, `defrag.cetra`, `label.cetra`
+and `caw-probe.cetra` in `/usr/sbin`, each with its man page, plus the udev
+rule `61-cetrafs.rules` and its helper `cetrafs_id`, which link every
+volume as `/dev/disk/by-uuid/<uuid>` and a labelled one as
+`/dev/disk/by-label/<label>`). Install the
 pair and nothing else is needed: the module declares the `fs-cetrafs`
 alias, so the first `mount -t cetrafs` loads it.
 
@@ -316,7 +320,7 @@ mount -t cetrafs -o ro <dev> <mnt>     # mount as a read-only observer
 ```
 
 Every tool has a man page (`man mkfs.cetra`, `fsck.cetra`, `growfs.cetra`,
-`defrag.cetra`, `caw-probe.cetra`); from a checkout, `man
+`defrag.cetra`, `label.cetra`, `caw-probe.cetra`); from a checkout, `man
 userspace/mkfs.cetra.8`.
 
 For VM images on a Proxmox cluster — shared storage, `cache=none`, and live
