@@ -1282,8 +1282,12 @@ CETRAFS_HB_PARAM=/sys/module/cetrafs/parameters/hb_interval_secs
 # (`sleep 25`, `sleep 18`) were 35 of the suite's 210 seconds on their
 # own. Nothing here needs the production numbers -- what is under test
 # is "a tick observes it", not how long a tick takes.
-TEST_STALE_SECS=3
-TEST_HB_SECS=1
+# A slow kernel (KASAN) can miss a 3 s window under a heavy fill and
+# self-fence: CT_TEST_STALE_SECS/CT_TEST_HB_SECS widen both for such a
+# run; the defaults are what every gate uses. A suite counting ticks
+# sleeps in multiples of TEST_HB_SECS so it still sees as many.
+TEST_STALE_SECS="${CT_TEST_STALE_SECS:-3}"
+TEST_HB_SECS="${CT_TEST_HB_SECS:-1}"
 
 # Compress the heartbeat tick AND the staleness window together. Call it
 # in any suite that waits for a tick to do something; call

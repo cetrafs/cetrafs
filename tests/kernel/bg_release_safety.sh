@@ -72,7 +72,7 @@ log "A: the count checks switched off -- only the bitmap may stand in the way"
 # single node (an owned descriptor is served from this node's cache, by
 # design), so the test-only switch removes the count checks instead.
 ct_param_set bg_release_skip_empty_check 1
-sleep 5 # several 1 s release ticks
+sleep $((5 * TEST_HB_SECS)) # several release ticks
 ct_param_set bg_release_skip_empty_check 0
 gone="$(ct_bgs_of_zg "$DEV" "$FREE_MARK" | tr '\n' ' ')"
 if [ -z "$gone" ]; then
