@@ -1205,6 +1205,15 @@ int cetrafs_caw(struct block_device *bdev, u64 lba, unsigned int nblocks, const 
  * there too (the loop-device test harness included).
  */
 #define CETRAFS_CAS_RETRIES 16
+/* A swap that has only LOST races goes on past CETRAFS_CAS_RETRIES for
+ * this long: a lost race is somebody else's progress, not a failure, and
+ * giving up on a count turned a contended record into -EBUSY from a
+ * legal operation (one swap in 1,600 under eight racing threads on real
+ * CAW). Time, not a count, and short: with the backoff below it is still
+ * hundreds of rounds, and a caller stalls at most this long. The inode
+ * bitmap keeps the count: its allocator has other regions to go to and
+ * moves on after CETRAFS_CAS_RETRIES (cetrafs_inode_bitmap_cas_alloc()). */
+#define CETRAFS_CAS_CONTEND_MS 1000
 
 /* Any dirty cached buffer for this block must reach the device before a
  * CAW: the compare image comes from the DEVICE, so a pending write would
@@ -1832,6 +1841,34 @@ MODULE_PARM_DESC(cas_stall_ms, "TEST ONLY: how long cas_stall_ino pauses (ms)");
 
 #define CETRAFS_CAS_ISSUED_MAX 32
 
+/* TEST ONLY: the next N attempts of the CAS stress's increments
+ * (cas_stress) lose their race without being issued -- reported
+ * MISCOMPARE, the device untouched, so the next attempt re-reads what
+ * it read and decides the same (tests/kernel/cas_contended_budget.sh).
+ * Counted down. The stress's own swaps only: a heartbeat or a create
+ * taking some would split the count and prove nothing. */
+static unsigned int cetrafs_cas_lose_rounds;
+cetrafs_test_param(cas_lose_rounds, cetrafs_cas_lose_rounds, uint, 0644);
+MODULE_PARM_DESC(cas_lose_rounds, "TEST ONLY: the next N CAS-stress swap attempts lose their race unissued");
+/* TEST ONLY: give up after CETRAFS_CAS_RETRIES lost races, as before
+ * CETRAFS_CAS_CONTEND_MS -- the control of the suite above. */
+static bool cetrafs_cas_retry_count_only;
+cetrafs_test_param(cas_retry_count_only, cetrafs_cas_retry_count_only, bool, 0644);
+MODULE_PARM_DESC(cas_retry_count_only, "TEST ONLY: a contended swap gives up after its retry count, not its time");
+
+static int cetrafs_cas_stress_inc(void *image, unsigned int len, void *priv);
+
+static bool cetrafs_cas_lose_round(cetrafs_cas_fn mutate)
+{
+    unsigned int v = READ_ONCE(cetrafs_cas_lose_rounds);
+
+    if (likely(!v) || mutate != cetrafs_cas_stress_inc)
+        return false;
+    while (v && cmpxchg(&cetrafs_cas_lose_rounds, v, v - 1) != v)
+        v = READ_ONCE(cetrafs_cas_lose_rounds);
+    return v != 0;
+}
+
 /* TEST ONLY (cas_fresh_timeout_once): a peer's first swap from 'pre',
  * issued with the real primitive. Its stamp is one this node never
  * writes: our next one with the writer's node field flipped. */
@@ -1888,6 +1925,8 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
     int fresh_mode;                       /* TEST ONLY: cas_fresh_timeout_once */
     unsigned long undecided_until = 0;
     int attempt, ret, extra = 0, naps = 0;
+    unsigned long contend_until = 0; /* valid once 'contending' */
+    bool contending = false;         /* a race has been lost */
 
     if (!mutate || off + region > CETRAFS_BLOCK_SIZE)
         return -EINVAL;
@@ -2199,6 +2238,8 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
                 fresh_peer_after_reread = true;
             if (!ret)
                 ret = -ETIMEDOUT;
+        } else if (unlikely(cetrafs_cas_lose_round(mutate))) {
+            ret = -EBUSY; /* TEST ONLY: a race lost, nothing issued -- see the parameter */
         } else {
             ret = cetrafs_caw(sb->s_bdev, dev_lba, 1, old, new, killable && !undecided);
         }
@@ -2428,6 +2469,25 @@ static int cetrafs_cas_region_seeded_impl(struct super_block *sb,
          * reasoning as cetrafs_bread_retry()'s backoff. */
         if (attempt >= 2)
             usleep_range(50 << min(attempt - 2, 5), 200 << min(attempt - 2, 5));
+
+        /* Out of rounds but only beaten, never failed: go on until
+         * CETRAFS_CAS_CONTEND_MS since the first loss (not the inode
+         * bitmap: see the constant). Each round still re-checks the
+         * fence at its top. A killable caller with nothing
+         * in flight may leave; one with a swap undecided may not -- the
+         * exit below would stop the mount over a race it was losing. */
+        if (!contending) {
+            contending = true;
+            contend_until = jiffies + msecs_to_jiffies(CETRAFS_CAS_CONTEND_MS);
+        }
+        if (attempt + 1 >= CETRAFS_CAS_RETRIES + extra && !READ_ONCE(cetrafs_cas_retry_count_only) &&
+            time_before(jiffies, contend_until) && !cetrafs_lba_in_ibmap(sb, fs_lba)) {
+            if (killable && !undecided && fatal_signal_pending(current)) {
+                ret = -EINTR; /* nothing of ours on the device */
+                goto out;
+            }
+            extra++;
+        }
     }
 
     ret = -EBUSY;
