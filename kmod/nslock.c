@@ -458,8 +458,12 @@ static int cetrafs_nslock_try(struct inode *inode, u32 my_node_id, bool *took_ov
      * the swap against that copy, with no device read first. The CAW is
      * the freshness check: a peer's lock, a reused number or anything
      * else the cache has not seen miscompares, and the CAS reads fresh
-     * and asks the mutator again. Any outcome but a taken lock goes on
-     * to the forced-fresh read below, unchanged. A cached copy never
+     * and asks the mutator again. A holder (-EBUSY) or a reused number
+     * (-ESTALE) goes on to the forced-fresh read below, which judges
+     * them as before; any other failure is the swap's own -- the device
+     * refused it, no path was left, the task was killed -- and is
+     * returned as the fresh path's swap returns it, not tried a second
+     * time (tests/kernel/dmpath_no_path_eio.sh). A cached copy never
      * reaches the stale-holder branch -- fencing a peer, replaying its
      * journal -- which acts on a fresh read only (CLAUDE.md rule 6).
      * One device read less per lock taken: a rename takes three.
@@ -475,6 +479,8 @@ static int cetrafs_nslock_try(struct inode *inode, u32 my_node_id, bool *took_ov
         }
         if (cetrafs_sb_is_fenced(sb))
             return -EIO;
+        if (ret != -EBUSY && ret != -ESTALE)
+            return ret;
         memset(&raw, 0, sizeof(raw));
     }
 
