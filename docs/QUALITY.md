@@ -206,6 +206,8 @@ nodes), with the KASAN run on 7.2.11 (arm64):
 |---|---|
 | full gate, 1,026 suites, twice: at the device's data alignment and with it forced | **8,158 assertions** per gate. One failed once in the two: a suite's sampler read the lock free during a legitimate release-and-restart and took it for the fault it watches for. The suite was corrected and its control proved again |
 | full gate on a KASAN kernel | 0 KASAN reports. Three suites shorten the node's lease to about 2 s, and under the sanitizer a heavy fill outran it; each passes alone, at that lease and at a wider one |
+| after the last kernel change (a compare-and-write that only loses races now retries for up to a second, not a fixed count): full gate again, once on three iSCSI nodes and once on a KASAN kernel | 8,145 and 8,131 assertions, **0 failed**, 0 KASAN reports; the two-node release suite again, 53 of 53 |
+| device suites: COMPARE AND WRITE on a real FC array, through device-mapper | 1,600 of 1,600 contended swaps correct, about 2,000 of them lost a race and retried |
 | two-node release suite, three nodes on an FC multipath LUN | 53 scenarios, 505 cross-node assertions. Three scenarios failed on their own expectations -- one new this release, two that this release's changes had outdated -- and passed on the rig once corrected |
 | crash rig, both halves | passed |
 | fuzz: `fsck` blind / field-aware | 3,000 / 3,000 iterations, 0 findings |
@@ -215,9 +217,8 @@ nodes), with the KASAN run on 7.2.11 (arm64):
 
 Every failure in the run was in a test, not in the filesystem, and each
 corrected test passed when run again. Not repeated for this
-release: the device suites that exercise COMPARE AND WRITE through
-multipath on their own, and the endianness check; the on-disk format did
-not change.
+release: the endianness check (the on-disk format did not change), and the
+device suite that needs two separate multipath LUNs.
 
 ---
 
