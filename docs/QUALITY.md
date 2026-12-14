@@ -16,7 +16,7 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
 | | |
 |---|---|
 | Automated regression suites (`make check`) | **1,026** -- 931 against a mounted kernel module, 95 against the tools alone |
-| Assertions per full gate | **~7,350**, every one of which must pass; a suite that aborts without failing an assertion also fails the gate |
+| Assertions per full gate | **8,158**, every one of which must pass; a suite that aborts without failing an assertion also fails the gate |
 | Suites with a negative control | about **five in six** of the 931 kernel suites name the protection they test and prove the test fails without it |
 | Test-only fault switches in the module | **794** -- each removes exactly one protection, so a suite can show *that* protection is what prevents the damage |
 | Two-node scenarios on real shared storage (`ctest/`) | **62**; the release suite runs 53 of them, ~500 cross-node assertions, on Fibre Channel and iSCSI LUNs with real COMPARE AND WRITE |
@@ -25,7 +25,7 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
 | Distinct faults `fsck.cetra` names | **118** errors (131 findings with warnings); the image suites inject faults one at a time and require `fsck` to name the one injected |
 | Fuzz campaigns per release | 4: hostile images against `fsck` and against the mount path, blind and field-aware |
 | Crash-consistency scenarios | 8, replaying every write the filesystem made up to an arbitrary cut |
-| Performance invariants | **22**, each measured on real SAN hardware and guarded by a test |
+| Performance entries | **45** in `docs/PERFORMANCE.md`, each measured on real SAN hardware; the rules among them name the test that guards them |
 | Lines of test code | **~157,000** -- 1.5x the kernel module and tools combined |
 | Known open defects | **none** (`docs/internal/OPEN-DEFECTS.md` is kept empty by fixing, not by moving things out of it) |
 
@@ -189,9 +189,10 @@ never the proof.
 
 A loop device serves an "uncached" read from the host page cache for free
 and has no atomic CAW, so a per-block device round trip benchmarks as zero
-in `make check`. `docs/PERFORMANCE.md` therefore lists **22 invariants** --
+in `make check`. `docs/PERFORMANCE.md` therefore keeps **45 entries** --
 a CRC, a lock or a device read kept off a path that runs 36,000 times a
-second -- each with the number it cost when it was broken and a test that
+second, and the measurements behind each placement and default -- each
+with the number it cost on real hardware, and the rules with a test that
 counts the operations rather than timing them.
 
 ---

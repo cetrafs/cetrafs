@@ -8,8 +8,9 @@ volume — the way VMFS backs vSphere.
 
 It is an out-of-tree kernel module (`kmod/`) plus the userspace tools
 `mkfs.cetra`, `fsck.cetra`, `growfs.cetra`, `defrag.cetra` and
-`caw-probe.cetra` (`userspace/`), each with a man page. Nodes coordinate through the storage itself — one atomic SCSI COMPARE AND WRITE
-per contested claim, the same idea as VMFS's ATS — not over a network.
+`caw-probe.cetra` (`userspace/`), each with a man page. Nodes coordinate
+through the storage itself — one atomic SCSI COMPARE AND WRITE per
+contested claim, the same idea as VMFS's ATS — not over a network.
 
 > **Found it useful?** A **star** on
 > [GitHub](https://github.com/cetrafs/cetrafs) helps the project reach
@@ -41,7 +42,10 @@ per contested claim, the same idea as VMFS's ATS — not over a network.
   `user.*`/`trusted.*`/`security.*` extended attributes, with LSM labelling
   so SELinux-enforcing hosts work. (No POSIX ACLs, no special files.)
 - **Large, sparse files** — a depth-3 extent tree, up to 1 EiB (2^48 blocks) per file;
-  `SEEK_HOLE`/`SEEK_DATA` and `FIEMAP`, so thin images stay thin.
+  `SEEK_HOLE`/`SEEK_DATA` and `FIEMAP`, so thin images stay thin. A first
+  write into a hole allocates and zeroes a whole sparse unit around it:
+  64 KiB on a spinning disk, 512 KiB on flash (`mkfs.cetra -U`, or the
+  `sparse_unit=` mount option).
 - **Live migration** — the `nofilelock` mount option lets an image be open
   on two nodes during a Proxmox/qemu online-migration handoff, coherently.
 - **Honest locks** — `flock(2)` is a real cross-node lock. `fcntl`/OFD
@@ -49,7 +53,8 @@ per contested claim, the same idea as VMFS's ATS — not over a network.
   mount, granted node-local under `nofilelock` or `-o localposixlocks` (for
   a stock qemu's image locking; Proxmox's qemu needs neither).
 - **Online maintenance** — grow a mounted volume in place (`growfs.cetra`;
-  every node catches up live), in-place defragmentation, UNMAP to a thin
+  every node catches up live), in-place defragmentation (the background
+  pass held between a floor and a ceiling of the disk's IOPS), UNMAP to a thin
   LUN (`fstrim`, and an emptied Block Group handed back), a background
   scrubber that reclaims leaked blocks, and an `fsck.cetra` that repairs
   the mechanically-derivable faults and refuses the ambiguous ones.
@@ -61,7 +66,7 @@ shared, CAW-capable LUN. The on-disk format, the cluster protocol and the
 recovery paths are complete, and the open-defect list is empty.
 
 That claim rests on the test effort, which is larger than the
-filesystem: 1,026 regression suites and ~7,350 assertions per gate, a
+filesystem: 1,026 regression suites and 8,158 assertions per gate, a
 negative control in five suites of six proving each fails without the
 fix it guards, 62 two-node scenarios on real Fibre Channel and iSCSI
 storage,
@@ -309,6 +314,10 @@ mkfs.cetra <dev>                       # create a volume
 mount -t cetrafs <dev> <mnt>           # mount read-write
 mount -t cetrafs -o ro <dev> <mnt>     # mount as a read-only observer
 ```
+
+Every tool has a man page (`man mkfs.cetra`, `fsck.cetra`, `growfs.cetra`,
+`defrag.cetra`, `caw-probe.cetra`); from a checkout, `man
+userspace/mkfs.cetra.8`.
 
 For VM images on a Proxmox cluster — shared storage, `cache=none`, and live
 migration with `-o nofilelock` — follow the runbook in

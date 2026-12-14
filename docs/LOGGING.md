@@ -16,19 +16,31 @@ Out of the box the module is quiet. Three kinds of lines reach dmesg:
   forcing read-only, clock skew between nodes (ratelimited, since a
   skewed cluster would otherwise repeat it every heartbeat). Always on.
 - **Lifecycle information** (`pr_info`): once-per-event lines, never
-  per-operation. A full mount/unmount cycle is about seven lines:
+  per-operation. A full mount/unmount cycle is about a dozen lines:
 
 ```
 cetrafs: cetrafs module loaded
 cetrafs: CAW: class=scsi logical_block_size=512 max_caw_blocks=1 -> atomic CAS available
 cetrafs: node registration: re-attached row 1 (hb_seq=46)
 cetrafs: ZG claim: own 1 of 9 zone group(s) (atomic CAS)
+cetrafs: sda: UNMAP supported: up to 4194303 KiB per command, granularity 4 KiB; hand-back discard on
+cetrafs: sda: write cache: write through -- the device keeps written data safe itself; cache flushes cost nothing
+cetrafs: sda: sparse unit 512 KiB (a non-rotational device)
 cetrafs: mounted OK: Z=9, B=9, bg_size=131072 blocks, data@34168, node_id=1
 cetrafs: '/dev/sda' mount success
 ...
 cetrafs: node mark-offline: row 0 backdated, now immediately reclaimable by a peer
 cetrafs: unmounted
 ```
+
+  The mount says what it found in the device: whether it takes UNMAP,
+  the sparse unit in force and why, and its write cache. A volatile
+  (write-back) cache is reported at notice level, because every fsync
+  and metadata commit then waits for a device cache flush; if the cache
+  is in fact battery or flash backed, the line gives the block-layer
+  setting that declares it (`echo "write through" >
+  /sys/block/<dev>/queue/write_cache`), which applies to every
+  filesystem on that device.
 
   Rare cluster *events* also log at this level: revoking a stale peer's
   lease, a journal replay, a `controls` setting changed through procfs.

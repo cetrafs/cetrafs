@@ -24,7 +24,7 @@ and `docs/` the long-form detail.
 | Node liveness | Functional, best-effort | Heartbeat + staleness timeout, judged against the peer's own advertised tick rate; `fence_epoch` is the lease and a fenced node fails every write with `-EIO` until remount. Timeout-based, not consensus — the split-brain caveat below still applies |
 | Journal | Functional | Per-**node** physical/redo log for dirent, xattr and extent-tree blocks; write-ahead, consumed within its own operation, replayed at mount, at reclaim, and by a heartbeat sweep |
 | Integrity | Functional | CRC32C on every record, on the block tails of dirent, extent (leaf/interior) and xattr blocks (v0x000F), and on every 512-byte sector of the allocation bitmaps (v0x000A), kernel-enforced on read with transient-tear retry; every disk-read address range-checked before it aims an I/O; per-inode generation detects cross-node inode-number reuse |
-| Introspection | Functional | `/proc/fs/cetrafs/<device>/{info,properties,cluster,controls}` (`controls` is writable: per-mount defrag toggles and bounded cluster timing) |
+| Introspection | Functional | `/proc/fs/cetrafs/<device>/{info,properties,cluster,controls}` (`controls` is writable: per-mount defrag switches, bounded cluster timing, and the hand-back discard cap) |
 | Sparse-file APIs | Functional | `SEEK_HOLE`/`SEEK_DATA` and `FS_IOC_FIEMAP`, so `cp --sparse=auto`, `tar -S`, `qemu-img convert` and `filefrag` all work on a thin image |
 | Discard / `UNMAP` | Functional | An emptied Block Group's data region is discarded as it goes back to the unowned pool (on by default where the device supports discard; `nodiscard` or the `discard` control turns it off), and `fstrim` (`FITRIM`) discards the free runs inside the Block Groups a node owns, each one claimed before its UNMAP and held against every free path, then the pool groups handed back while discard was off (each once: a mark in the descriptor says it is done). With `-o discard` (off by default) runs freed inside a node's own Block Groups are also discarded a moment later, batched, through the same claim. `kmod/discard.c`, `docs/DISCARD-DESIGN.md` |
 | Growing a volume | Functional, **online or offline** | `growfs.cetra` extends the Block Group chain into space the device already has. On a host that has the volume mounted it grows it LIVE: it writes the new Block Groups and their table segment past the published end under the volume's repair claim, then hands the new superblock to `CETRAFS_IOC_GROW`, and the kernel re-checks the whole layout before it credits the pool, links the segment and swaps block 0 (`kmod/grow.c`). New Block Groups go to the unowned pool. Every node catches up through `layout_gen` on its heartbeat, or at once when it meets an address past the end it knows; the layout is one object published by pointer (`struct cetrafs_bg_layout`, `kmod/fs.c`). Unmounted, it grows offline as before. Two-node coverage is `ctest/` |
@@ -479,7 +479,14 @@ read only from a superblock that passed its checksum.
 
 ## Tools
 
-### `mkfs.cetra <blockdev> [-z ZGs] [-b BG_MiB] [-N inodes] [-J MiB] [-M nodes] [-A KiB] [-n] [-f]`
+Each tool has a section-8 man page beside its source (`userspace/<tool>.8`,
+installed by `cetrafs-tools`), which is the reference for its options and
+exit statuses. The two below are described here for what they do to the
+format; `growfs.cetra` is under "Growing a volume" above, `defrag.cetra`
+moves one file's blocks into a contiguous run on a mounted volume, and
+`caw-probe.cetra` reports whether a device offers atomic COMPARE AND WRITE.
+
+### `mkfs.cetra <blockdev> [-z ZGs] [-b BG_MiB] [-N inodes] [-J MiB] [-M nodes] [-A KiB] [-U 64|512|auto] [-s size] [-n] [-f]`
 
 - `-z`: zone groups, 1..255, default 16 (clamped down to the real BG count)
 - `-b`: BG size in MiB, min 512, default 1024 (auto-shrunk to 512 when omitted on a small device — see below)
@@ -495,6 +502,8 @@ read only from a superblock that passed its checksum.
   short count, repaired the same way.
 - `-M`: Node Registry capacity (max cluster nodes), default 64, ≤ `CETRAFS_MAX_READER_NODES` (the read-presence mask width)
 - `-A`: data alignment in KiB, a power of two from 4 to 65536 dividing the BG size, default 1024: the first Block Group starts on it (so every one does) and each data region on the next multiple past its header and bitmap. Set it to the array's UNMAP granularity or stripe; 4 is no alignment. Costs up to one alignment unit per group (1 MiB of 1 GiB by default)
+- `-U`: the volume's sparse unit, what a first write into a hole allocates and zeroes: 64 (KiB, for spinning disks), 512 (flash), or auto (the default: each node chooses from whether its device says it is rotational). Stored in the superblock's `sparse_unit_blocks`; a mount's `sparse_unit=` overrides or changes it later
+- `-s`: format only this much of the device (K/M/G/T suffix, a bare number is MiB), leaving the rest for a later grow
 - `-n`: dry-run (compute & print layout only)
 - `-f`: force (overwrite even if the device looks non-empty)
 
@@ -512,7 +521,7 @@ fraction. `cetrafs_solve_bg_count()` falls back 1024 → 512 MiB when 1024 would
 waste > ~10%; the journal default caps the *total* reservation at ~5% of the
 device. Both are no-ops on normal/large devices and bypassed by passing `-b`/`-J`.
 
-### `fsck.cetra [-r] <blockdev>`
+### `fsck.cetra [-r] [--discard-journal row] <blockdev>`, `fsck.cetra --live <blockdev>`
 
 Four passes: **structural** (SB/ZG/BG/root checksums and the region map, ZG↔BG
 ownership contiguity, Node Registry rows), **cluster metadata** (per-node
@@ -522,7 +531,10 @@ live records first, then deleted ones, whose stale extents are leftovers, not
 references),
 **namespace** (every directory's dirents and tails, nlink vs referring entries,
 `.`/`..`, reachability from the root). It refuses to run on a volume that is
-mounted locally or carries a live Node Registry row.
+mounted locally or carries a live Node Registry row -- except as
+`fsck.cetra --live`, which checks a mounted volume read-only from any node,
+without claiming it, and counts a finding only if every one of up to three
+walks repeats it, so a peer's write in flight is not reported as damage.
 
 `-r` repairs only what is mechanically derivable with one right answer — a
 leaked or double-claimed bitmap bit, a drifted free count, an nlink, an orphan
