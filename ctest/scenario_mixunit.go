@@ -93,7 +93,7 @@ func RunMixedUnit(clients []*Client, baseDir string) (bool, error) {
 	vb, _ := infoCounter(b, "sparse_unit_volume_blocks")
 	check(&ok, fmt.Sprintf("1: %s runs %d KiB units, %s %d KiB (sparse_unit=%s), the volume stores neither",
 		a.Name, ua*4, b.Name, want*4, bopt),
-		ub == want && strings.Contains(src, "sparse_unit=") && va == 0 && vb == 0,
+		ub == want && src == "option" && va == 0 && vb == 0,
 		fmt.Sprintf("%s unit %d source %q; volume says %d on %s, %d on %s", b.Name, ub, src, va, a.Name, vb, b.Name))
 	if ub != want {
 		return false, fmt.Errorf("setup: the two nodes do not run different units")
