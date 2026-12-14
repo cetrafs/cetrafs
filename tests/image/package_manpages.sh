@@ -57,8 +57,14 @@ opts_of() {
     *.cetra)
         local src="$U/${1%.cetra}.c" g
         [ -f "$src" ] || return 0
-        g="$(sed -n 's/.*getopt([^"]*"\([^"]*\)").*/\1/p' "$src" | head -1)"
-        printf '%s' "$g" | tr -d ':' | fold -w1 | sed 's/^/\\-/'
+        # getopt() or getopt_long(): its letters, then getopt_long's long
+        # options ({"discard", no_argument, ...}). mkfs.cetra moved to
+        # getopt_long for --discard and this matched getopt( alone, so
+        # every mkfs option went unchecked ("all 0 options") until the
+        # control below noticed.
+        g="$(sed -n 's/.*getopt\(_long\)\{0,1\}([^"]*"\([^"]*\)".*/\2/p' "$src" | head -1)"
+        [ -z "$g" ] || printf '%s\n' "$g" | tr -d ':' | fold -w1 | sed 's/^/\\-/'
+        grep -o '{"[a-z][a-z-]*", *[a-z_]*_argument' "$src" | sed 's/{"\([^"]*\)".*/--\1/; s/-/\\-/g'
         grep -o 'strcmp(argv\[i\], "-[^"]*")' "$src" | sed 's/.*"\(.*\)")/\1/' | sort -u |
             while read -r o; do
                 case " $INTERNAL_OPTS " in *" $o "*) continue ;; esac
