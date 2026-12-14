@@ -49,11 +49,22 @@ INFO="$(ct_procdir "$DEV")/info"
 corrupt() { sed -n 's/^corruptions: //p' "$INFO"; }
 refused() { sed -n 's/^cas_seed_refused: //p' "$INFO"; }
 
-load() { # <tag>: two writers, each allocating and closing (a flush) in a loop
+# The flushers: namespace operations. Every create, unlink or rename
+# flushes the free counts it dirtied when it ends (nslock.c, once per
+# operation), and two in different directories hold different namespace
+# locks, so they run at once. Each writer works in its own directory:
+# writes a file (an allocation dirties the Block Group), removes the one
+# before it (a free dirties it again, and the unlink's end flushes it).
+# A close used to be this load's flusher; the heartbeat took that over
+# (close only under close_flushes_free_counts), and syncfs is serialised,
+# so neither races any more -- with them the control tore nothing.
+load() { # <tag>: two writers, each allocating and unlinking in its own directory
     local tag="$1" w
     for w in a b; do
-        ( for i in $(seq 1 12); do
-              dd if=/dev/zero of="$MNT/$tag$w$i" bs=4096 count=2 conv=fsync status=none 2>/dev/null || true
+        mkdir -p "$MNT/$tag$w"
+        ( for i in $(seq 1 24); do
+              dd if=/dev/zero of="$MNT/$tag$w/f$i" bs=4096 count=2 conv=fsync status=none 2>/dev/null || true
+              rm -f "$MNT/$tag$w/f$((i - 1))"
           done ) &
     done
     wait
