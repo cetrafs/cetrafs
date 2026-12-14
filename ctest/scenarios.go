@@ -2363,6 +2363,11 @@ func quiesceFreeBlocks(statfsOf func(*Client, string) (StatfsResult, error), nod
 // change to the Zone Group records is in this node's statfs after it.
 const statfsPeerWindow = 1500 * time.Millisecond
 
+// statfsPeerBeat is the default heartbeat (kmod.h
+// CETRAFS_HEARTBEAT_INTERVAL_SECS): a writer's free counts reach the
+// device on its next one.
+const statfsPeerBeat = 15 * time.Second
+
 // RunSpaceAccounting checks whether free-space accounting (statfs --
 // what `df` reports) is correct on the node that writes/unlinks a
 // large file, and -- separately -- whether a *different* node's own
@@ -2449,11 +2454,24 @@ func RunSpaceAccounting(clients []*Client, baseDir string, sizeBytes int) (bool,
 	if err != nil {
 		return false, err
 	}
-	// A peer's statfs reads the Zone Group table fresh at most once a
-	// second (statfs_fresh_ms, audit M-32): the writer's change reaches
-	// it within that, not at once.
-	time.Sleep(statfsPeerWindow)
-	afterWritePeer, err := statfsOf(peer, "after write")
+	// The writer's free counts reach the device on its next heartbeat
+	// (close no longer flushes them), and a peer's statfs reads the Zone
+	// Group table fresh at most once a second (statfs_fresh_ms): the
+	// change is in the peer's statfs within a beat and that window. Wait
+	// for the value wanted, up to two beats -- a single read after the
+	// window alone failed a release run, and made the unlink check below
+	// pass without the peer's count ever having moved.
+	peerFree := func(label string, want uint64) (StatfsResult, error) {
+		deadline := time.Now().Add(2*statfsPeerBeat + statfsPeerWindow)
+		for {
+			r, err := statfsOf(peer, label)
+			if err != nil || r.FreeBlocks == want || time.Now().After(deadline) {
+				return r, err
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}
+	afterWritePeer, err := peerFree("after write", beforePeer.FreeBlocks-uint64(expectedBlocks))
 	if err != nil {
 		return false, err
 	}
@@ -2480,8 +2498,7 @@ func RunSpaceAccounting(clients []*Client, baseDir string, sizeBytes int) (bool,
 	if err != nil {
 		return false, err
 	}
-	time.Sleep(statfsPeerWindow)
-	afterUnlinkPeer, err := statfsOf(peer, "after unlink")
+	afterUnlinkPeer, err := peerFree("after unlink", beforePeer.FreeBlocks)
 	if err != nil {
 		return false, err
 	}
