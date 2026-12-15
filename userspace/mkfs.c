@@ -1002,9 +1002,13 @@ int main(int argc, char **argv)
         cetrafs_superblock_t copy;
         /* Blocks 1..2047 of a cetrafs volume are empty (A-7): with block
          * 0 overwritten by zeros the first MiB reads empty, and only the
-         * copy says what this is. */
+         * copy says what this is. Block 0 is read whatever the copy
+         * says: a healthy volume has both, and with the copy alone
+         * deciding, mg stayed 0 and every intact volume was reported as
+         * one whose block 0 had been overwritten. */
+        bool nonempty = is_device_nonempty(fd, 256 /* ~1MB */, &mg);
         bool has_copy = mkfs_read_sb_copy(fd, &copy);
-        bool nonempty = has_copy || is_device_nonempty(fd, 256 /* ~1MB */, &mg);
+        nonempty = nonempty || has_copy;
         if (nonempty) {
             if (mg != CETRAFS_MAGIC && has_copy)
                 die("Refusing to format: this is a cetrafs volume whose block 0 was overwritten -- its copy\n"

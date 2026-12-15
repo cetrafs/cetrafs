@@ -39,7 +39,8 @@ cetrafs (0.11.1) unstable; urgency=medium
     from the moment the package is installed, no reboot needed.
 
   * mkfs.cetra --discard gives a thin-provisioned LUN or an SSD its
-    space back before formatting. Off by default.
+    space back before formatting. Off by default. Run without -f over an
+    existing volume, it no longer says that volume is damaged.
 
   * Quieter logs: routine space-management messages only appear with
     log_events=1, and a false "drift" warning on busy volumes is gone.

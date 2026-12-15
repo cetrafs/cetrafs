@@ -19,10 +19,22 @@
 #   3. without -f mkfs refuses, and does not just say "use -f";
 #   4. block 0 zeroed, without -f: refused, naming the copy -- blocks
 #      1..2047 are empty now, so the first-MiB "is it empty?" scan alone
-#      read this volume as blank.
+#      read this volume as blank;
+#   5. without -f, every state of the device gets its own refusal,
+#      matched on the line only that state should give, and nothing is
+#      written (block 0 and the copy hash the same afterwards):
+#        intact volume                 -> existing cetrafs (and NOT
+#                                         called overwritten)
+#        block 0 intact, copy zeroed   -> existing cetrafs
+#        block 0 foreign, copy intact  -> block 0 overwritten, copy intact
+#        block 0 zero, copy intact     -> block 0 overwritten, copy intact
+#        foreign data, no copy         -> a non-empty device
+#      (an empty device formats: 4's control).
 #
 # DISCRIMINATION: CETRAFS_TEST_MKFS_NO_SB_COPY_PROBE=1 (block 0 alone,
-# as before): 1 formats; 4 with the copy zeroed as well formats.
+# as before): 1 formats; 4 with the copy zeroed as well formats. 5, on
+# the code before 2026-12-15 (the copy read first, block 0 then
+# skipped), gets "block 0 was overwritten" for a healthy volume.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
@@ -95,4 +107,42 @@ rc=0
 "$MKFS" "$DEV" -z 1 -b 512 -J 0 -N 1024 >/dev/null 2>"$ERR" || rc=$?
 [ "$rc" = 0 ] && pass "4 control: with the copy zeroed too, the first MiB alone reads blank and mkfs formats" ||
     fail "4 control: rc=$rc -- something else refused: $(cat "$ERR")"
+
+# no_f <state> <expected line> [<line that must NOT appear>]: mkfs without
+# -f refuses with that line and writes nothing.
+no_f() {
+    local b0 c0 rc=0
+    b0="$(blk 0)"
+    c0="$(blk 2048)"
+    "$MKFS" "$DEV" -z 1 -b 512 -J 0 -N 1024 >/dev/null 2>"$ERR" || rc=$?
+    if [ "$rc" != 0 ] && grep -q "$2" "$ERR" && { [ -z "${3:-}" ] || ! grep -q "$3" "$ERR"; } &&
+        [ "$(blk 0)" = "$b0" ] && [ "$(blk 2048)" = "$c0" ]; then
+        pass "5: $1: refused with \"$2\", nothing written"
+    else
+        fail "5: $1: rc=$rc, blocks $([ "$(blk 0)" = "$b0" ] && [ "$(blk 2048)" = "$c0" ] && echo unchanged || echo CHANGED): $(tr '\n' ' ' <"$ERR")"
+    fi
+}
+fresh() {
+    "$MKFS" "$DEV" -z 1 -b 512 -J 0 -N 1024 -f >/dev/null 2>&1
+    [ "$(blk 0)" != "$ZERO" ] && [ "$(blk 2048)" != "$ZERO" ] ||
+        { fail "5 setup: the fresh volume has no block 0 or no copy"; ct_exit; }
+}
+EXISTING="Refusing to overwrite existing cetrafs"
+WIPED="is intact, and fsck.cetra -r restores block 0"
+FOREIGN="Refusing to format a non-empty device"
+
+fresh
+no_f "intact volume" "$EXISTING" "overwritten"
+fresh
+dd if=/dev/zero of="$DEV" bs=4096 seek=2048 count=1 oflag=direct conv=notrunc status=none
+no_f "block 0 intact, copy zeroed" "$EXISTING" "overwritten"
+fresh
+dd if=/dev/urandom of="$DEV" bs=4096 count=1 oflag=direct conv=notrunc status=none
+no_f "block 0 foreign, copy intact" "$WIPED" "$FOREIGN"
+fresh
+dd if=/dev/zero of="$DEV" bs=4096 count=1 oflag=direct conv=notrunc status=none
+no_f "block 0 zero, copy intact" "$WIPED" "$FOREIGN"
+dd if=/dev/zero of="$DEV" bs=1M count=16 oflag=direct conv=notrunc status=none
+dd if=/dev/urandom of="$DEV" bs=4096 count=1 oflag=direct conv=notrunc status=none
+no_f "foreign data, no copy" "$FOREIGN"
 ct_exit
