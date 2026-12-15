@@ -18,7 +18,7 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
 | Automated regression suites (`make check`) | **1,032** -- 934 against a mounted kernel module, 98 against the tools alone |
 | Assertions per full gate | **8,158**, every one of which must pass; a suite that aborts without failing an assertion also fails the gate |
 | Suites with a negative control | about **five in six** of the 934 kernel suites name the protection they test and prove the test fails without it |
-| Test-only fault switches in the module | **797** -- each removes exactly one protection, so a suite can show *that* protection is what prevents the damage |
+| Test-only switches in the module | **900** -- each removes one protection, injects one fault, or stalls one step to widen a race, so a suite can show *that* protection is what prevents the damage; refused in a release build |
 | Two-node scenarios on real shared storage (`ctest/`) | **62**; the release suite runs 53 of them, ~500 cross-node assertions, on Fibre Channel and iSCSI LUNs with real COMPARE AND WRITE |
 | Mechanical checks on the source itself | **209** -- locking order, sleeping under spinlocks, allocator families, async drains, signal handlers, one per bug class where a grep can decide it |
 | Bug classes on file | **62**, each with the question an audit must ask, a sweep of the tree, and a mechanical check or instrument |
