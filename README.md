@@ -117,6 +117,8 @@ In this repo:
 
 - `docs/QUALITY.md` — **how cetrafs is tested**, in one page
 - `docs/COMPARISON.md` — cetrafs next to VMFS, OCFS2 and GFS2
+- `docs/benchmark-2026-12-14.md` — cetrafs, OCFS2 and GFS2 measured as a VM
+  datastore, on an all-flash FC array and a spinning-disk NAS
 - `docs/ARCHITECTURE.md` — the on-disk format reference and a status map
 - `docs/LOCKING.md` — the coordination mechanisms and their rules
 - `docs/PERFORMANCE.md` — the per-block cost invariants and what guards each
