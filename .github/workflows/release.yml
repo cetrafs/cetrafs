@@ -152,3 +152,17 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "cetrafs $TAG" \
             --notes-file notes.md
+
+      # The apt repository (cetrafs/apt-registry) is rebuilt from the
+      # releases; this starts that rebuild now rather than at its daily
+      # run. The token can only start workflows in that one repository.
+      - name: Rebuild the apt repository
+        env:
+          GH_TOKEN: ${{ secrets.APT_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::APT_DISPATCH_TOKEN is not set: the apt repository picks this release up at its daily run"
+            exit 0
+          fi
+          gh api repos/cetrafs/apt-registry/dispatches \
+            -f event_type=release -f "client_payload[tag]=${{ steps.tag.outputs.tag }}"
