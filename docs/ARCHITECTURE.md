@@ -500,6 +500,16 @@ rules, so a multipath member path (`mpath_member`) is never linked, only
 the multipath device; a suspended device-mapper device is not read.
 `blkid` and `wipefs` themselves still do not know cetrafs.
 
+udev applies a rule at a device's next event, so three places send one,
+each to its own devices and never a host-wide `udevadm trigger` (that
+re-runs multipath and LVM on every disk of a running hypervisor): the
+package's postinst, to every device `cetrafs_id` recognises (skipping
+multipath member paths and suspended device-mapper devices, 5 s per
+read), so existing volumes are linked at install with no reboot; and
+`mkfs.cetra` and `label.cetra`, to the device they wrote, on the host
+they ran on. Other nodes relink a relabelled volume at their own next
+event for it.
+
 ### `mkfs.cetra <blockdev> [-z ZGs] [-b BG_MiB] [-N inodes] [-J MiB] [-M nodes] [-A KiB] [-U 64|512|auto] [-s size] [-L label] [--discard] [-n] [-f]`
 
 - `-z`: zone groups, 1..255, default 16 (clamped down to the real BG count)

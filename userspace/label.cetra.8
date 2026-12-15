@@ -29,11 +29,13 @@ The cetrafs udev rule links a labelled volume as
 .BI /dev/disk/by-label/ label
 and every volume as
 .BI /dev/disk/by-uuid/ uuid\fR,
-on every node that sees the device. A label changed while a node was
-running reaches that node's links at the next udev event for the device;
+on every node that sees the device.
+.B label.cetra
+relinks the device on the host it runs on before it exits. Every other
+node relinks it at its next udev event for the device;
 .B "udevadm trigger \-\-action=change"
 .I device
-gives it one.
+on that node gives it one.
 .SH EXIT STATUS
 .TP
 .B 0

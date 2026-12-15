@@ -122,7 +122,8 @@ suffix; a bare number is MiB. Default: the whole device.
 The volume's label: up to 32 bytes of UTF-8, no control characters. udev
 links the volume as
 .BI /dev/disk/by-label/ label
-on every node that sees it, so every node can name it the same way.
+on every node that sees it, so every node can name it the same way;
+the host that formats it is relinked before mkfs.cetra exits.
 .BR label.cetra (8)
 changes it later.
 .TP

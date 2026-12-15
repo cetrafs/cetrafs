@@ -273,6 +273,7 @@ int main(int argc, char **argv)
     release_claim();
     if (close(fd) != 0)
         die_dev("close: %s", strerror(errno));
+    cetrafs_udev_announce(dev); /* relinked under the new label on this host now */
     if (want[0])
         printf("%s: label set to \"%s\"\n", dev, want);
     else

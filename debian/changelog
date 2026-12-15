@@ -35,7 +35,8 @@ cetrafs (0.11.1) unstable; urgency=medium
   * Volumes can have a label: mkfs.cetra -L sets it, the new
     label.cetra shows or changes it with the volume unmounted. Volumes
     now appear in /dev/disk/by-uuid and /dev/disk/by-label on every
-    host and in lsblk -f, so they can be mounted by UUID or label.
+    host and in lsblk -f, so they can be mounted by UUID or label --
+    from the moment the package is installed, no reboot needed.
 
   * mkfs.cetra --discard gives a thin-provisioned LUN or an SSD its
     space back before formatting. Off by default.

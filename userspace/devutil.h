@@ -45,6 +45,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/random.h>
+#include <sys/wait.h>
 
 #include "cetrafs.h"
 #include "crc32c.h"
@@ -2291,6 +2292,75 @@ static inline int cetrafs_sb_copy_predates(const cetrafs_superblock_t *copy, con
     b.sparse_unit_blocks = a.sparse_unit_blocks; /* status: a mount may set it */
     b.cas_stamp = a.cas_stamp;
     return !memcmp(&a, &b, sizeof(a));
+}
+
+/*
+ * Tell udev that 'dev' has just changed (mkfs.cetra, label.cetra), so
+ * 61-cetrafs.rules relinks it in /dev/disk/by-uuid and by-label on THIS
+ * host now, not at the next reboot. Other hosts relink at their own next
+ * event for the device; no tool can reach them.
+ *
+ * Only when the cetrafs rule is installed (nothing would come of the
+ * event otherwise), only for a block device, and only that device:
+ * never a host-wide trigger, which re-runs multipath and LVM on every
+ * disk. --settle, so the scan udev runs is over before the tool exits
+ * and nothing still holds the device open behind it. Best effort: a
+ * failure is said and does not change the tool's result -- the volume
+ * is written either way. Bounded at 30 s, so a device udev cannot read
+ * delays the tool, never wedges it.
+ *
+ * TEST ONLY: CETRAFS_TEST_NO_UDEV_TRIGGER=1 skips it (the control of
+ * tests/image/udev_links.sh).
+ */
+static inline void cetrafs_udev_announce(const char *dev)
+{
+    static const char *const rules[] = {
+        "/etc/udev/rules.d/61-cetrafs.rules", "/run/udev/rules.d/61-cetrafs.rules",
+        "/usr/lib/udev/rules.d/61-cetrafs.rules", "/lib/udev/rules.d/61-cetrafs.rules",
+    };
+    struct stat st;
+    unsigned i;
+    int status = 0, have = 0;
+    pid_t pid;
+
+    if (cetrafs_test_env_ll("CETRAFS_TEST_NO_UDEV_TRIGGER", 0, 1, 0))
+        return;
+    if (stat(dev, &st) != 0 || !S_ISBLK(st.st_mode))
+        return;
+    for (i = 0; i < sizeof(rules) / sizeof(rules[0]); i++)
+        if (access(rules[i], R_OK) == 0)
+            have = 1;
+    {
+        /* a test installs its copy under another name in /run */
+        DIR *d = opendir("/run/udev/rules.d");
+        struct dirent *e;
+
+        while (d && (e = readdir(d)))
+            if (strstr(e->d_name, "cetrafs") && strstr(e->d_name, ".rules"))
+                have = 1;
+        if (d)
+            closedir(d);
+    }
+    if (!have)
+        return;
+    fflush(NULL);
+    pid = fork();
+    if (pid == 0) {
+        int nul = open("/dev/null", O_WRONLY | O_CLOEXEC);
+
+        if (nul >= 0) {
+            dup2(nul, STDOUT_FILENO);
+            dup2(nul, STDERR_FILENO);
+        }
+        alarm(30); /* survives the exec: a device udev cannot scan holds the tool 30 s, not 120 */
+        execlp("udevadm", "udevadm", "trigger", "--action=change", "--settle", dev, (char *) NULL);
+        _exit(127);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        fprintf(stderr,
+                "note: could not ask udev to relink %s (udevadm trigger --action=change %s does it); the volume "
+                "is written\n",
+                dev, dev);
 }
 
 #endif /* CETRAFS_DEVUTIL_H */

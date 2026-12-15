@@ -1,0 +1,59 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
+# Link the cetrafs volumes this host already sees in /dev/disk/by-uuid and
+# /dev/disk/by-label now, rather than at the next reboot: udev applies a
+# new rule (61-cetrafs.rules) only at a device's next event.
+#
+# Only to those devices. A host-wide `udevadm trigger` re-runs multipath,
+# LVM and every other rule on every disk of a running hypervisor; here
+# each block device is asked once whether it holds a cetrafs volume
+# (cetrafs_id reads one block), and only the ones that do get an event.
+# Skipped: a multipath member path (its multipath device is the one
+# linked), a suspended device-mapper device (a read would wait for the
+# resume), an empty loop device, and everything when udev is not running
+# (a chroot or a container). Each read has a time limit, so a LUN that
+# stopped answering delays the install by seconds, not for ever, and
+# nothing here can fail the install.
+#
+# TEST ONLY: CETRAFS_TEST_CETRAFS_ID names the helper to ask, so
+# tests/image/udev_links.sh can run this from the source tree.
+
+set -e
+
+cetrafs_relink() {
+    id="${CETRAFS_TEST_CETRAFS_ID:-/usr/lib/udev/cetrafs_id}"
+    [ -x "$id" ] || return 0
+    command -v udevadm >/dev/null 2>&1 || return 0
+    udevadm control --ping >/dev/null 2>&1 || return 0
+    udevadm control --reload >/dev/null 2>&1 || true
+    devs=""
+    for sys in /sys/class/block/*; do
+        name="${sys##*/}"
+        case "$name" in
+        ram* | zram* | sr* | fd*) continue ;;
+        esac
+        [ -b "/dev/$name" ] || continue
+        [ "$(cat "$sys/size" 2>/dev/null)" != 0 ] || continue
+        [ "$(cat "$sys/dm/suspended" 2>/dev/null)" != 1 ] || continue
+        case "$(udevadm info --query=property --name="/dev/$name" 2>/dev/null)" in
+        *ID_FS_TYPE=mpath_member* | *DM_MULTIPATH_DEVICE_PATH=1*) continue ;;
+        esac
+        if timeout 5 "$id" "/dev/$name" 2>/dev/null | grep -qx 'ID_FS_TYPE=cetrafs'; then
+            devs="$devs /dev/$name"
+        fi
+    done
+    [ -n "$devs" ] || return 0
+    # shellcheck disable=SC2086
+    timeout 60 udevadm trigger --action=change --settle $devs >/dev/null 2>&1 || true
+}
+
+case "$1" in
+configure)
+    cetrafs_relink || true
+    ;;
+esac
+
+#DEBHELPER#
+
+exit 0

@@ -1653,6 +1653,8 @@ int main(int argc, char **argv)
      * on some filesystems -- and this is the last chance to see them. */
     if (close(fd) != 0)
         die("close failed: %s", strerror(errno));
+    if (!dry_run)
+        cetrafs_udev_announce(dev); /* the new UUID and label, linked on this host now */
 
     /* --- summary --- */
     fprintf(stdout,
