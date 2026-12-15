@@ -68,10 +68,10 @@ deb:
 	@# Everything userspace/ builds must be installed by debian/rules and
 	@# named in debian/control. growfs.cetra once shipped uninstalled, and
 	@# label.cetra once went out of the description: both caught only
-	@# here. The checks live in tools/check-packaging.sh, which make check
+	@# here. The checks live in debian/check-packaging.sh, which make check
 	@# also runs (tests/image/package_manpages.sh), so they no longer
 	@# wait for a package build.
-	@tools/check-packaging.sh || { echo "make deb: the packaging does not ship what userspace/ builds (above)"; exit 1; }
+	@debian/check-packaging.sh || { echo "make deb: the packaging does not ship what userspace/ builds (above)"; exit 1; }
 	@dpkg-checkbuilddeps || { \
 	  echo "make deb: install the build dependencies listed above (apt install debhelper dh-dkms)"; exit 1; }
 	dpkg-buildpackage -us -uc -b

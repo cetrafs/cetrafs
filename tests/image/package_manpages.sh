@@ -18,7 +18,7 @@
 #      for the C tools, the long options fsck.cetra compares by hand.
 #      Internal options (fsck's --live-pass, which only fsck passes to
 #      itself) are listed below and exempt.
-#   5. tools/check-packaging.sh, the check `make deb` runs before it
+#   5. debian/check-packaging.sh, the check `make deb` runs before it
 #      builds: every program the Makefile builds (cetrafs_id too, not only
 #      the *.cetra tools) and every udev rule is installed, every *.cetra
 #      tool, rule and helper is named in debian/control, and nothing
@@ -133,9 +133,9 @@ else
 fi
 
 # 5: the packaging check, on the tree and on one faulty copy per kind
-CP="$ROOT/tools/check-packaging.sh"
-out="$("$CP" 2>&1)" && pass "5: the package installs and describes everything userspace/ builds (tools/check-packaging.sh)" ||
-    fail "5: tools/check-packaging.sh: $(echo "$out" | tr '\n' ' ')"
+CP="$ROOT/debian/check-packaging.sh"
+out="$("$CP" 2>&1)" && pass "5: the package installs and describes everything userspace/ builds (debian/check-packaging.sh)" ||
+    fail "5: debian/check-packaging.sh: $(echo "$out" | tr '\n' ' ')"
 grep -v 'label.cetra' "$ROOT/debian/control" >"$T/control"
 out="$("$CP" "$RULES" "$T/control" 2>&1)" && fail "control 5a: a control file without label.cetra passed" ||
     { [[ "$out" == *"label.cetra is installed but not named"* ]] &&
