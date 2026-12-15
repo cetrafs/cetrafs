@@ -64,7 +64,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s: not opened for write (the write-open is the exclusivity)\n", argv[1]);
             break;
         case ENOTTY:
-            fprintf(stderr, "%s: not on a cetrafs mount (or the module predates the defrag ioctl)\n", argv[1]);
+            fprintf(stderr, "%s: not on a cetrafs mount\n", argv[1]);
             break;
         default:
             fprintf(stderr, "defrag(%s): %s\n", argv[1], strerror(errno));
