@@ -231,6 +231,30 @@ the device explicitly and never default to one. `ctest/` is the two-node
 suite and the only thing that exercises cross-node paths for real.
 
 ## Installation
+### From the apt repository
+
+The easiest way on Debian 13 and Proxmox VE 9 (amd64): the signed cetrafs
+apt repository at <https://cetrafs.com/apt-registry/>, rebuilt from the
+GitHub releases every time a new version is published.
+
+```sh
+sudo curl -fsSL https://cetrafs.com/apt-registry/cetrafs.asc -o /etc/apt/keyrings/cetrafs.asc
+echo "deb [signed-by=/etc/apt/keyrings/cetrafs.asc] https://cetrafs.com/apt-registry trixie main" \
+  | sudo tee /etc/apt/sources.list.d/cetrafs.list
+sudo apt update
+sudo apt install cetrafs-dkms cetrafs-tools
+# Proxmox storage plugin, optionally:
+sudo apt install pve-storage-cetrafs pve-storage-cetrafs-ui
+```
+
+The signing key's fingerprint is
+`55B3 4570 3869 995C B9BE 8FD7 3891 1A78 339C 4A37`. Every released
+version stays in the repository, so an older one can be installed for a
+rollback with `apt install cetrafs-tools=<version> cetrafs-dkms=<version>`.
+The packages are also attached to each
+[GitHub release](https://github.com/cetrafs/cetrafs/releases), for nodes
+without internet access.
+
 ### Install with DKMS
 
 For a persistent install that survives kernel upgrades, use DKMS — it
@@ -294,24 +318,6 @@ checks the build dependencies up front rather than failing midway.
 Note that `debian/rules` skips `make check` at package-build time (it
 needs root, loads the module and takes minutes), so **a built package is
 not a tested one** — run `make check` yourself.
-
-### Debian Repository
-
-The Debian repository way allows users to quickly install and update `cetrafs` in a native way for Debian, Ubuntu and Proxmox based systems.
-
-```bash
-curl https://git.gyptazy.com/api/packages/gyptazy/debian/repository.key -o /etc/apt/keyrings/gyptazy.asc
-echo "deb [signed-by=/etc/apt/keyrings/gyptazy.asc] https://packages.gyptazy.com/api/packages/gyptazy/debian trixie main" | sudo tee -a /etc/apt/sources.list.d/gyptazy.list
-apt-get update
-
-apt-get -y install cetrafs-dkms cetrafs-tools
-# Optionally for the Proxmox integration in addition
-apt-get -y install  pve-storage-cetrafs pve-storage-cetrafs-ui
-```
-
-> [!NOTE]
-> The repository is maintained & operated by <a href="https://gyptazy.com">gyptazy</a> as a third-party repository.
-
 
 ## Quickstart
 
