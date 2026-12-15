@@ -2507,7 +2507,9 @@ cetrafs_sb_nslock_forget none:a-release-queue-entry-not-a-cache
 cetrafs_nswait_forget none:a-per-task-deadline-not-a-cache
 cetrafs_pending_forget_cached calls:filemap_invalidate_lock
 cetrafs_sb_half_landed_forget safe:a-straddling-first-sight-restarts-the-clock-which-only-delays-a-settle
-cetrafs_inode_forget_claim none:a-claim-note-of-a-swap-that-did-not-land-not-a-cache'
+cetrafs_inode_forget_claim none:a-claim-note-of-a-swap-that-did-not-land-not-a-cache
+cetrafs_dmpath_test_forget_do safe:test-only-it-skips-a-slot-mid-resolution-and-drops-a-path-as-a-failed-command-does
+cetrafs_dmpath_test_forget_set safe:hands-the-value-to-cetrafs_dmpath_test_forget_do-by-pointer'
 c41_names() { # <files...>: every function whose name says it drops cached state
     grep -hoE '^(static )?(inline )?(void|bool|int|u32|u64) \*?cetrafs_[a-z0-9_]*(cache_drop|expire|invalidate|forget)[a-z0-9_]*\(' "$@" |
         grep -oE 'cetrafs_[a-z0-9_]*' | sort -u
@@ -2927,7 +2929,8 @@ cetrafs_leaf_array_convert below:not-covered-here
 cetrafs_tpath_find_in below:no-leaf-accepted-the-caller-decides
 cetrafs_inode_map_block final:a-hole-on-a-read-only-mapping
 cetrafs_dir_walk_alive final:the-directory-is-dead-on-a-fresh-read
-cetrafs_walk_dirents_from_x final:the-directory-is-dead-on-a-fresh-read-a-lockless-walk-reads-no-reused-block'
+cetrafs_walk_dirents_from_x final:the-directory-is-dead-on-a-fresh-read-a-lockless-walk-reads-no-reused-block
+cetrafs_dmpath_test_forget_do final:test-only-no-cached-path-for-that-device-the-write-is-refused'
 c43_names() { # <errno> <files...>: every function with a literal return/assignment of -<errno>
     local e="$1"
     shift

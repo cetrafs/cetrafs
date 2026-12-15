@@ -959,6 +959,8 @@ struct scsi_device;
 int cetrafs_dmpath_probe(struct block_device *bdev, struct scsi_device **out);
 struct scsi_device *cetrafs_dmpath_sdev(struct block_device *bdev, bool killable);
 void cetrafs_dmpath_forget(struct block_device *bdev);
+int cetrafs_dmpath_module_init(void);
+void cetrafs_dmpath_module_exit(void);
 bool cetrafs_dmpath_cached(struct block_device *bdev);
 /* Report that a path just failed a command with a TRANSPORT error, so the
  * next resolution picks a different one. Never called for a MISCOMPARE. */

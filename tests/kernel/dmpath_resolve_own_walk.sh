@@ -18,20 +18,26 @@
 # path resolution, all inside the one creat(2):
 #   the create succeeds; no "no path" was reported; fsck clean.
 #
-# DISCRIMINATION: dmpath_nested_walk=1 (the lookup inside the caller's
-# walk): "no path" for the rest of the call.
+# Since GitHub issue 16 the lookup runs on the dm path worker, which has
+# no walk of its own to nest in: the hazard is gone twice over.
+#
+# DISCRIMINATION: dmpath_nested_walk=1 with dmpath_in_caller=1 (the
+# lookup in the calling task, inside its walk): "no path" for the rest
+# of the call. dmpath_nested_walk=1 alone no longer reaches it -- the
+# worker has no caller's walk to inherit.
 set -euo pipefail
 . "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/lib/harness.sh"
 require_root
 require_module
 modprobe dm_multipath 2>/dev/null || true
-for p in caw_not_ready_count caw_fail_path_once dmpath_nested_walk; do
+for p in caw_not_ready_count caw_fail_path_once dmpath_nested_walk dmpath_in_caller; do
     [ -w "/sys/module/cetrafs/parameters/$p" ] || { skip "$p is missing"; ct_exit; }
 done
 P=/sys/module/cetrafs/parameters
 ct_param_set caw_not_ready_count 0
 ct_param_set caw_fail_path_once 0
 ct_param_set dmpath_nested_walk 0
+ct_param_set dmpath_in_caller 0
 ct_param_set scrub 0
 ct_param_set auto_defrag 0
 
@@ -60,6 +66,7 @@ round() {
     sync
     mark="$(dmesg_mark)"
     echo "$2" >$P/dmpath_nested_walk
+    echo "$2" >$P/dmpath_in_caller
     echo 20 >$P/caw_not_ready_count
     echo 1 >$P/caw_fail_path_once
     : >"$mnt/d/f" 2>/dev/null || rc=1
@@ -67,6 +74,7 @@ round() {
     echo 0 >$P/caw_not_ready_count
     echo 0 >$P/caw_fail_path_once
     echo 0 >$P/dmpath_nested_walk
+    echo 0 >$P/dmpath_in_caller
     RES="rc=$rc left=$left resolved=$(dmesg_since "$mark" | grep -c 'sending COMPARE AND WRITE via' || true)"
     RES="$RES nopath=$(dmesg_since "$mark" | grep -c 'no path of' || true)"
     RES="$RES stopped=$(dmesg_since "$mark" | grep -c 'STOPPED' || true)"

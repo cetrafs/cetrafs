@@ -42,6 +42,12 @@ cetrafs (0.11.1) unstable; urgency=medium
     space back before formatting. Off by default. Run without -f over an
     existing volume, it no longer says that volume is damaged.
 
+  * Fixed: on a host with more than four multipath volumes, a VM
+    started by libvirt (or any process limited to its own devices)
+    could fail to open its disk with an I/O error on the fifth and
+    later volumes, and those volumes logged a path line on every
+    heartbeat. When no path can be used, the log now says why.
+
   * Quieter logs: routine space-management messages only appear with
     log_events=1, and a false "drift" warning on busy volumes is gone.
     No more workqueue warning on 7.2 and newer kernels. A mount now

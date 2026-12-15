@@ -422,11 +422,15 @@ int cetrafs_dm_underlying(struct block_device *bdev, dev_t *out, unsigned int ma
 #include <scsi/scsi_device.h>
 #include <scsi/scsi_proto.h>
 
-/* One resolved path per mounted stacked device. Four is well past the
- * number of cetrafs volumes a node is expected to mount at once; a fifth
- * simply re-resolves on every call rather than failing. */
-#define CETRAFS_DM_CACHE_SLOTS 4
-
+/* One resolved path per mounted stacked device, as many as are mounted.
+ * There used to be four slots for the whole module: a fifth volume
+ * re-resolved its path on every CAW -- the heartbeat's included, a log
+ * line each time -- and each of those resolutions opened the path from
+ * whatever task asked (GitHub issue 16). A slot is allocated the first
+ * time a device needs one, reused once its unmount clears it, and freed
+ * only at module unload: callers hold a slot's address across the
+ * mutex (the resolving wait, the claim check), so a slot is never freed
+ * while a volume is mounted. */
 struct cetrafs_dmpath_entry {
     dev_t dm_dev;              /* nonzero: this slot belongs to that stacked device */
     dev_t path_dev;
@@ -441,7 +445,12 @@ struct cetrafs_dmpath_entry {
     char name[DISK_NAME_LEN];
 };
 
-static struct cetrafs_dmpath_entry cetrafs_dmpath_cache[CETRAFS_DM_CACHE_SLOTS];
+struct cetrafs_dmpath_slot {
+    struct list_head link; /* in cetrafs_dmpath_cache, under cetrafs_dmpath_mutex */
+    struct cetrafs_dmpath_entry e;
+};
+
+static LIST_HEAD(cetrafs_dmpath_cache);
 /* Under cetrafs_dmpath_mutex: numbers each claim, so a resolver can tell
  * its own claim from a later one of the same device (cetrafs_dmpath_sdev()). */
 static u64 cetrafs_dmpath_claims;
@@ -921,8 +930,11 @@ static int cetrafs_dmpath_try(struct block_device *dm_bdev, dev_t path_dev, stru
     struct file *file;
 
     file = bdev_file_open_by_dev(path_dev, BLK_OPEN_READ, NULL, NULL);
-    if (IS_ERR(file))
+    if (IS_ERR(file)) {
+        pr_warn_ratelimited("dm path: %s: its path %u:%u cannot be opened (%ld) -- not usable for CAW now\n",
+                            dm_bdev->bd_disk->disk_name, MAJOR(path_dev), MINOR(path_dev), PTR_ERR(file));
         return PTR_ERR(file);
+    }
 
     /*
      * A path SMALLER than the map cannot be a 1:1 map of it. A LARGER one
@@ -988,7 +1000,7 @@ MODULE_PARM_DESC(dmpath_resolve_delay_ms, "TEST ONLY: milliseconds a path resolu
  * may well be healthy again. Retrying a still-broken path simply fails
  * the command again, which is no worse than having no path at all.
  */
-static int cetrafs_dmpath_resolve(struct block_device *bdev, dev_t avoid, struct cetrafs_dmpath_entry *e)
+static int __cetrafs_dmpath_resolve(struct block_device *bdev, dev_t avoid, struct cetrafs_dmpath_entry *e)
 {
     dev_t devs[CETRAFS_DM_MAX_SLAVES];
     unsigned int n = 0, i, pass;
@@ -1020,9 +1032,6 @@ static int cetrafs_dmpath_resolve(struct block_device *bdev, dev_t avoid, struct
         if (tr == 0) {
             e->rank = rank;
             e->resolved_at = jiffies;
-            pr_info("dm path: %s -> sending COMPARE AND WRITE via %s, %s (data I/O stays on the mapped "
-                    "device, so multipath failover still covers it)\n",
-                    bdev->bd_disk->disk_name, e->name, cetrafs_dmpath_rank_name[rank]);
             return 0;
         }
         /* Not a SCSI 1:1 path (-ENXIO: another layer, another size;
@@ -1032,7 +1041,114 @@ static int cetrafs_dmpath_resolve(struct block_device *bdev, dev_t avoid, struct
         if (tr != -ENXIO && tr != -EXDEV)
             ret = -EAGAIN;
     }
+    if (ret == -EAGAIN)
+        pr_warn_ratelimited("dm path: %s has %u path%s and none could be used for COMPARE AND WRITE just now "
+                            "(see the lines above)\n",
+                            bdev->bd_disk->disk_name, n, n == 1 ? "" : "s");
     return ret == -EAGAIN ? -EAGAIN : -ENODEV;
+}
+
+/*
+ * Resolving a path opens block devices, and an open is checked against
+ * the CALLING task: its device cgroup, its LSM context. The resolution
+ * runs from whichever task first needs a compare-and-swap -- QEMU
+ * opening a disk image, under libvirt a cgroup allowed only its own
+ * devices -- and there the open of the SCSI path was refused, the
+ * refusal read as "no path", and the image's open failed EIO (GitHub
+ * issue 16). The sysfs half already ran from init's root under kernel
+ * credentials (cetrafs_sysfs_open()); the device opens now run on a
+ * workqueue of this module's, a kernel thread in the root cgroup, whose
+ * answer cannot depend on who asked.
+ *
+ * Synchronous: the caller waits for the work (flush_work()), so the
+ * on-stack request outlives it and nothing is left queued -- the drain
+ * is the call itself. WQ_MEM_RECLAIM, so a CAS that writeback needs
+ * under memory pressure still gets a worker. NOFS inside the work, as
+ * before inside the caller (audit L23): reclaim from the resolution may
+ * evict an inode of this very volume, and that CAS would come back here.
+ */
+static struct workqueue_struct *cetrafs_dmpath_wq_k;
+
+struct cetrafs_dmpath_call {
+    struct work_struct work;
+    struct block_device *bdev;
+    dev_t avoid;
+    struct cetrafs_dmpath_entry *e; /* NULL: a better_exists() look, 'than' its rank */
+    u8 than;
+    int ret;
+};
+
+static bool cetrafs_dmpath_better_exists(struct block_device *bdev, u8 than);
+
+static void cetrafs_dmpath_call_fn(struct work_struct *work)
+{
+    struct cetrafs_dmpath_call *c = container_of(work, struct cetrafs_dmpath_call, work);
+    unsigned int nofs = memalloc_nofs_save();
+
+    if (c->e)
+        c->ret = __cetrafs_dmpath_resolve(c->bdev, c->avoid, c->e);
+    else
+        c->ret = cetrafs_dmpath_better_exists(c->bdev, c->than);
+    memalloc_nofs_restore(nofs);
+}
+
+/* TEST ONLY: resolve in the calling task, as before issue 16 -- the
+ * controls of tests/kernel/dmpath_many_volumes.sh (a device-restricted
+ * caller is refused the path) and dmpath_resolve_own_walk.sh (the sysfs
+ * lookup nested in the caller's walk). */
+static bool cetrafs_dmpath_in_caller;
+cetrafs_test_param(dmpath_in_caller, cetrafs_dmpath_in_caller, bool, 0644);
+MODULE_PARM_DESC(dmpath_in_caller, "TEST ONLY: resolve a dm path in the calling task, not the dm path worker");
+
+static int cetrafs_dmpath_in_kernel(struct cetrafs_dmpath_call *c)
+{
+    if (unlikely(READ_ONCE(cetrafs_dmpath_in_caller))) {
+        cetrafs_dmpath_call_fn(&c->work);
+        return c->ret;
+    }
+    INIT_WORK_ONSTACK(&c->work, cetrafs_dmpath_call_fn);
+    queue_work(cetrafs_dmpath_wq_k, &c->work);
+    flush_work(&c->work);
+    destroy_work_on_stack(&c->work);
+    return c->ret;
+}
+
+static int cetrafs_dmpath_resolve(struct block_device *bdev, dev_t avoid, struct cetrafs_dmpath_entry *e)
+{
+    struct cetrafs_dmpath_call c = {.bdev = bdev, .avoid = avoid, .e = e};
+
+    return cetrafs_dmpath_in_kernel(&c);
+}
+
+static void cetrafs_dmpath_announce(struct block_device *bdev, const struct cetrafs_dmpath_entry *e)
+{
+    pr_info("dm path: %s -> sending COMPARE AND WRITE via %s, %s (data I/O stays on the mapped "
+            "device, so multipath failover still covers it)\n",
+            bdev->bd_disk->disk_name, e->name, cetrafs_dmpath_rank_name[e->rank]);
+}
+
+int cetrafs_dmpath_module_init(void)
+{
+    cetrafs_dmpath_wq_k = alloc_workqueue("cetrafs_dmpath", WQ_UNBOUND | WQ_MEM_RECLAIM, 0);
+    return cetrafs_dmpath_wq_k ? 0 : -ENOMEM;
+}
+
+/* At module unload: no volume is mounted, so no slot is in use and no
+ * resolution can be queued. */
+void cetrafs_dmpath_module_exit(void)
+{
+    struct cetrafs_dmpath_slot *s, *n;
+
+    mutex_lock(&cetrafs_dmpath_mutex);
+    list_for_each_entry_safe(s, n, &cetrafs_dmpath_cache, link) {
+        cetrafs_dmpath_drop_refs(&s->e);
+        list_del(&s->link);
+        kfree(s);
+    }
+    mutex_unlock(&cetrafs_dmpath_mutex);
+    if (cetrafs_dmpath_wq_k)
+        destroy_workqueue(cetrafs_dmpath_wq_k);
+    cetrafs_dmpath_wq_k = NULL;
 }
 
 /*
@@ -1064,6 +1180,7 @@ int cetrafs_dmpath_probe(struct block_device *bdev, struct scsi_device **out)
     if (ret == 0) {
         /* A path answered this time: use it once, as an unslotted
          * resolution would. */
+        cetrafs_dmpath_announce(bdev, &tmp);
         if (scsi_device_get(tmp.sdev) == 0)
             *out = tmp.sdev;
         cetrafs_dmpath_drop_refs(&tmp);
@@ -1082,11 +1199,9 @@ MODULE_PARM_DESC(dmpath_no_path_once, "TEST ONLY: the next dm path lookup finds 
  * (audit L23: reclaim may need a compare-and-swap of this very volume). */
 static bool cetrafs_dmpath_better_exists_nofs(struct block_device *bdev, u8 than)
 {
-    unsigned int nofs = memalloc_nofs_save();
-    bool b = cetrafs_dmpath_better_exists(bdev, than);
+    struct cetrafs_dmpath_call c = {.bdev = bdev, .than = than};
 
-    memalloc_nofs_restore(nofs);
-    return b;
+    return cetrafs_dmpath_in_kernel(&c) != 0; /* in the worker, under NOFS: see cetrafs_dmpath_in_kernel() */
 }
 
 /* TEST ONLY: drop the working path before resolving a better one, as
@@ -1104,7 +1219,7 @@ static void cetrafs_dmpath_upgrade(struct block_device *bdev, struct cetrafs_dmp
     bool found = false;
 
     nofs = memalloc_nofs_save();
-    if (cetrafs_dmpath_better_exists(bdev, now))
+    if (cetrafs_dmpath_better_exists_nofs(bdev, now))
         found = cetrafs_dmpath_resolve(bdev, 0, &tmp) == 0;
     memalloc_nofs_restore(nofs);
     if (found && tmp.rank >= now) {
@@ -1147,11 +1262,11 @@ static void cetrafs_dmpath_upgrade(struct block_device *bdev, struct cetrafs_dmp
 struct scsi_device *cetrafs_dmpath_sdev(struct block_device *bdev, bool killable)
 {
     struct cetrafs_dmpath_entry *slot = NULL, *free_slot = NULL, tmp = {0};
+    struct cetrafs_dmpath_slot *s;
     struct scsi_device *sdev = NULL;
     dev_t avoid = 0;
     u64 my_claim = 0;
-    bool resolved, waited = false;
-    unsigned int i;
+    bool resolved, waited = false, grew = false;
 
     /* A partition addresses from bd_start_sect; every path below
      * addresses from 0 (see cetrafs_caw_get_sdev()). */
@@ -1165,8 +1280,8 @@ retry:
     free_slot = NULL;
     mutex_lock(&cetrafs_dmpath_mutex);
 
-    for (i = 0; i < ARRAY_SIZE(cetrafs_dmpath_cache); i++) {
-        struct cetrafs_dmpath_entry *e = &cetrafs_dmpath_cache[i];
+    list_for_each_entry(s, &cetrafs_dmpath_cache, link) {
+        struct cetrafs_dmpath_entry *e = &s->e;
 
         if (!e->dm_dev) {
             if (!free_slot)
@@ -1274,10 +1389,26 @@ retry:
         cetrafs_dmpath_drop_refs(slot);
     }
 
-    if (slot)
+    if (slot) {
         avoid = slot->avoid;
-    else
+    } else if (!free_slot && !grew) {
+        /* Every slot belongs to another mounted device: add one. NOFS,
+         * for the reason the resolution below is (audit L23). A failed
+         * allocation resolves once, uncached, as before. */
+        struct cetrafs_dmpath_slot *ns;
+
+        mutex_unlock(&cetrafs_dmpath_mutex);
+        grew = true;
+        ns = kzalloc(sizeof(*ns), GFP_NOFS);
+        if (ns) {
+            mutex_lock(&cetrafs_dmpath_mutex);
+            list_add_tail(&ns->link, &cetrafs_dmpath_cache);
+            mutex_unlock(&cetrafs_dmpath_mutex);
+        }
+        goto retry;
+    } else {
         slot = free_slot;
+    }
 
     /* Claim the slot before dropping the mutex, so it is not handed to
      * another device while we are off resolving, and so a second caller
@@ -1307,9 +1438,13 @@ resolve:
 
     mutex_lock(&cetrafs_dmpath_mutex);
     if (!slot) {
-        /* No slot free (more stacked volumes than slots): use this
-         * resolution once and release it, rather than refuse CAW. */
+        /* No slot (one could not be allocated, or another resolution of
+         * this device is stuck): use this resolution once and release
+         * it, rather than refuse CAW. */
         if (resolved) {
+            pr_info_ratelimited("dm path: %s -> this COMPARE AND WRITE goes via %s, %s (resolved for this one "
+                                "command)\n",
+                                bdev->bd_disk->disk_name, tmp.name, cetrafs_dmpath_rank_name[tmp.rank]);
             if (scsi_device_get(tmp.sdev) == 0)
                 sdev = tmp.sdev;
             cetrafs_dmpath_drop_refs(&tmp);
@@ -1340,6 +1475,7 @@ resolve:
     tmp.avoid = avoid;
     *slot = tmp;
     slot->resolving = false;
+    cetrafs_dmpath_announce(bdev, slot);
     if (scsi_device_get(slot->sdev) == 0)
         sdev = slot->sdev;
 
@@ -1366,14 +1502,14 @@ out:
  */
 void cetrafs_dmpath_failed(struct block_device *bdev, struct scsi_device *sdev)
 {
-    unsigned int i;
+    struct cetrafs_dmpath_slot *s;
 
     if (!bdev || !sdev)
         return;
 
     mutex_lock(&cetrafs_dmpath_mutex);
-    for (i = 0; i < ARRAY_SIZE(cetrafs_dmpath_cache); i++) {
-        struct cetrafs_dmpath_entry *e = &cetrafs_dmpath_cache[i];
+    list_for_each_entry(s, &cetrafs_dmpath_cache, link) {
+        struct cetrafs_dmpath_entry *e = &s->e;
 
         if (e->dm_dev != bdev->bd_dev || e->sdev != sdev)
             continue;
@@ -1390,14 +1526,14 @@ void cetrafs_dmpath_failed(struct block_device *bdev, struct scsi_device *sdev)
  * it would also drop the failed path that mount is avoiding. */
 bool cetrafs_dmpath_cached(struct block_device *bdev)
 {
+    struct cetrafs_dmpath_slot *s;
     bool hit = false;
-    unsigned int i;
 
     if (!bdev)
         return false;
     mutex_lock(&cetrafs_dmpath_mutex);
-    for (i = 0; i < ARRAY_SIZE(cetrafs_dmpath_cache); i++)
-        if (cetrafs_dmpath_cache[i].dm_dev == bdev->bd_dev)
+    list_for_each_entry(s, &cetrafs_dmpath_cache, link)
+        if (s->e.dm_dev == bdev->bd_dev)
             hit = true;
     mutex_unlock(&cetrafs_dmpath_mutex);
     return hit;
@@ -1407,7 +1543,7 @@ bool cetrafs_dmpath_cached(struct block_device *bdev)
  * volume stops holding its path device open. */
 void cetrafs_dmpath_forget(struct block_device *bdev)
 {
-    unsigned int i;
+    struct cetrafs_dmpath_slot *s;
     bool waited = false;
 
     if (!bdev)
@@ -1415,8 +1551,8 @@ void cetrafs_dmpath_forget(struct block_device *bdev)
 
 restart:
     mutex_lock(&cetrafs_dmpath_mutex);
-    for (i = 0; i < ARRAY_SIZE(cetrafs_dmpath_cache); i++) {
-        struct cetrafs_dmpath_entry *e = &cetrafs_dmpath_cache[i];
+    list_for_each_entry(s, &cetrafs_dmpath_cache, link) {
+        struct cetrafs_dmpath_entry *e = &s->e;
 
         if (e->dm_dev != bdev->bd_dev)
             continue;
@@ -1440,3 +1576,44 @@ restart:
     }
     mutex_unlock(&cetrafs_dmpath_mutex);
 }
+
+/*
+ * TEST ONLY: drop the cached path of a mounted dm device ("dm-N"), as a
+ * failed command does, so the next CAW resolves it again -- from the
+ * task that issues it (tests/kernel/dmpath_many_volumes.sh).
+ */
+static int cetrafs_dmpath_test_forget_do(const char *val, const struct kernel_param *kp)
+{
+    struct cetrafs_dmpath_slot *s;
+    char path[48], name[32];
+    dev_t dev;
+    int ret = -ENOENT;
+
+    if (sscanf(val, "%31s", name) != 1 || strchr(name, '/'))
+        return -EINVAL;
+    snprintf(path, sizeof(path), "/dev/%s", name);
+    /* The device number only, no open: the suite writes this from a
+     * process whose device cgroup refuses every open but /dev/null. */
+    ret = lookup_bdev(path, &dev);
+    if (ret)
+        return ret;
+    ret = -ENOENT;
+    mutex_lock(&cetrafs_dmpath_mutex);
+    list_for_each_entry(s, &cetrafs_dmpath_cache, link) {
+        if (s->e.dm_dev != dev || s->e.resolving)
+            continue;
+        s->e.avoid = 0;
+        cetrafs_dmpath_drop_refs(&s->e);
+        ret = 0;
+    }
+    mutex_unlock(&cetrafs_dmpath_mutex);
+    pr_warn("dm path: TEST forgot the path of %s: %d\n", name, ret);
+    return ret;
+}
+static int cetrafs_dmpath_test_forget_set(const char *val, const struct kernel_param *kp)
+{
+    return cetrafs_test_param_set(val, kp, cetrafs_dmpath_test_forget_do);
+}
+static const struct kernel_param_ops cetrafs_dmpath_test_forget_ops = {.set = cetrafs_dmpath_test_forget_set};
+module_param_cb(dmpath_test_forget, &cetrafs_dmpath_test_forget_ops, NULL, CETRAFS_TEST_PARAM_PERM(0200));
+MODULE_PARM_DESC(dmpath_test_forget, "TEST ONLY: \"dm-N\" drops that device's cached CAW path");

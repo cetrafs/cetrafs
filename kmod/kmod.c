@@ -175,10 +175,16 @@ static int __init cetrafs_init(void)
         return ret;
     }
 
+    ret = cetrafs_dmpath_module_init();
+    if (ret) {
+        pr_err("Failed to create the dm path workqueue\n");
+        goto err_inode;
+    }
+
     ret = cetrafs_proc_module_init();
     if (ret) {
         pr_err("Failed to create /proc/fs/cetrafs\n");
-        goto err_inode;
+        goto err_dmpath;
     }
 
     ret = register_filesystem(&cetrafs_file_system_type);
@@ -196,6 +202,8 @@ static int __init cetrafs_init(void)
 
 err_proc:
     cetrafs_proc_module_exit();
+err_dmpath:
+    cetrafs_dmpath_module_exit();
 err_inode:
     /* rcu_barrier() BEFORE kmem_cache_destroy(), the same order
      * cetrafs_exit() uses and the order every filesystem needs: inodes
@@ -221,6 +229,7 @@ static void __exit cetrafs_exit(void)
 
     cetrafs_proc_module_exit();
     cetrafs_nslock_exit();
+    cetrafs_dmpath_module_exit(); /* after the last unmount: no slot in use, no resolution queued */
 
     /* The memory guaranteed to be freed only after rcu_barrier() */
     rcu_barrier();
