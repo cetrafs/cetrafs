@@ -18,6 +18,13 @@
 #      for the C tools, the long options fsck.cetra compares by hand.
 #      Internal options (fsck's --live-pass, which only fsck passes to
 #      itself) are listed below and exempt.
+#   5. tools/check-packaging.sh, the check `make deb` runs before it
+#      builds: every program the Makefile builds (cetrafs_id too, not only
+#      the *.cetra tools) and every udev rule is installed, every *.cetra
+#      tool, rule and helper is named in debian/control, and nothing
+#      debian/rules installs from userspace/ is missing. It lived in
+#      `make deb` alone, so a package built any other way skipped it and
+#      label.cetra went out of debian/control unnoticed.
 #
 # DISCRIMINATION: each check is run once more on a copy with one fault --
 # a rules file missing a tool's install line, a page missing an option, a
@@ -124,4 +131,25 @@ if command -v groff >/dev/null 2>&1; then
 else
     skip "groff is not installed: the render checks did not run"
 fi
+
+# 5: the packaging check, on the tree and on one faulty copy per kind
+CP="$ROOT/tools/check-packaging.sh"
+out="$("$CP" 2>&1)" && pass "5: the package installs and describes everything userspace/ builds (tools/check-packaging.sh)" ||
+    fail "5: tools/check-packaging.sh: $(echo "$out" | tr '\n' ' ')"
+grep -v 'label.cetra' "$ROOT/debian/control" >"$T/control"
+out="$("$CP" "$RULES" "$T/control" 2>&1)" && fail "control 5a: a control file without label.cetra passed" ||
+    { [[ "$out" == *"label.cetra is installed but not named"* ]] &&
+        pass "control 5a: a control file that does not name label.cetra is refused" ||
+        fail "control 5a: refused, but not for label.cetra: $out"; }
+grep -v 'userspace/cetrafs_id' "$RULES" >"$T/rules-noid"
+out="$("$CP" "$T/rules-noid" "$ROOT/debian/control" 2>&1)" && fail "control 5b: a rules file not installing cetrafs_id passed" ||
+    pass "control 5b: a rules file that does not install the udev helper (not a *.cetra) is refused"
+grep -v '61-cetrafs.rules' "$RULES" >"$T/rules-norule"
+out="$("$CP" "$T/rules-norule" "$ROOT/debian/control" 2>&1)" && fail "control 5c: a rules file not installing the udev rule passed" ||
+    pass "control 5c: a rules file that does not install the udev rule is refused"
+sed 's#userspace/label.cetra #userspace/lable.cetra #' "$RULES" >"$T/rules-typo"
+out="$("$CP" "$T/rules-typo" "$ROOT/debian/control" 2>&1)" && fail "control 5d: a rules file installing a misspelt file passed" ||
+    { [[ "$out" == *"lable.cetra, which is neither in the tree"* ]] &&
+        pass "control 5d: a rules file installing a file that does not exist is refused" ||
+        fail "control 5d: refused, but not for the misspelt file: $out"; }
 ct_exit
