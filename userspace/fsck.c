@@ -7966,7 +7966,7 @@ int main(int argc, char **argv)
 
             /* The probe may wait its window again: say why, so the
              * second pause is not read as a hang (review E3). */
-            fprintf(stderr, "cetrafs fsck: walk done; checking again that no node mounted %s meanwhile\n", dev);
+            fprintf(stderr, "cetrafs fsck: walk done; confirming no node mounted %s during it\n", dev);
             fflush(stderr);
             lp = cetrafs_find_live_peer(dev, &row, label, sizeof(label), &age);
             if (lp) {
