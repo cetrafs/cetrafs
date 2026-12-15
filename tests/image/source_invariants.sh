@@ -776,7 +776,7 @@ NPLAIN="$(plain_params "$K"/*.c | wc -l)"
 [ "$NPLAIN" -ge 10 ] || fail "plain params: found only $NPLAIN -- the scan is not seeing the tree"
 [ -z "$UNLISTED" ] && pass "plain params: all $NPLAIN plain module parameters are listed tuning knobs" ||
     fail "plain params: not TEST ONLY and not listed (bound it or trace it): $(echo $UNLISTED)"
-SAMPLE="$(ct_tmp plainparam-sample).c"
+SAMPLE="$(ct_tmp plainparam-sample .c)"
 printf '%s\n' 'module_param_named(x_window_secs, cetrafs_x_window_secs, uint, 0644);' >"$SAMPLE"
 [ "$(plain_params "$SAMPLE")" = x_window_secs ] && ! grep -q "^x_window_secs:" <<<"$PLAIN_OK" &&
     pass "plain params: control -- an unlisted plain parameter is flagged" ||
@@ -1152,7 +1152,7 @@ SPIN_NEW="$(comm -23 <(cut -d: -f3- <<<"$SL" | grep -oE '\bcetrafs_[a-z0-9_]+\('
     fail "class 19 spinlock: can sleep under a spinlock: $SPIN_BAD $SPIN_GFP"
 [ -z "${SPIN_NEW// /}" ] && pass "class 19 spinlock: every cetrafs_* call under a spinlock is a listed non-sleeper" ||
     fail "class 19 spinlock: unlisted callee(s) under a spinlock: $SPIN_NEW-- read each for a sleep, then add it to SPIN_OK"
-SPIN_SAMPLE="$(ct_tmp spin).c"
+SPIN_SAMPLE="$(ct_tmp spin .c)"
 printf 'void cetrafs_x(struct inode *inode)\n{\n    /* spin_unlock( in a comment */\n    spin_lock(&ci->lock);\n    msleep(1);\n    cetrafs_y(inode);\n    spin_unlock(&ci->lock);\n    msleep(2);\n}\n' >"$SPIN_SAMPLE"
 SPIN_C="$(spin_lines "$SPIN_SAMPLE")"
 grep -qE "$SPIN_SLEEPERS_RE" <<<"$SPIN_C" && grep -q 'cetrafs_y(' <<<"$SPIN_C" && ! grep -q 'msleep(2)' <<<"$SPIN_C" &&
@@ -1207,13 +1207,26 @@ done
 GB="$(grep -nE 'cetrafs_lock_undo_steal\(|ret == 0 &&.*reattached_since_fence\(' "$K"/*.c || true)"
 [ -z "$GB" ] && pass "class 28: no reclaim gives a stolen claim back" ||
     fail "class 28: a give-back of a steal is back -- it must know what it took (see the class): $(echo $GB)"
-SAMPLE="$(ct_tmp stealinc).c"
+SAMPLE="$(ct_tmp stealinc .c)"
 printf '    stealable = cetrafs_le32(rec.ns_lock_holder) == ctx->steal_from;\n' >"$SAMPLE"
 ! steal_inc_cmp "$SAMPLE" ns_lock_incarnation &&
     printf '    stealable = stealable && cetrafs_le32(rec.ns_lock_incarnation) == ctx->steal_incarnation;\n' >"$SAMPLE" &&
     steal_inc_cmp "$SAMPLE" ns_lock_incarnation &&
     pass "class 28: control -- a steal without the comparison is caught, one with it is not" ||
     fail "class 28: control -- the incarnation comparison scan does not discriminate"
+
+# A suffix goes through ct_tmp's second argument, never onto its result:
+# "$(ct_tmp x).c" writes a file ct_tmp never created, so nothing removes
+# it -- this suite alone left about thirty in /tmp per run.
+log "checking no suite appends a suffix to a ct_tmp path"
+tmp_suffixed() { grep -nE '\$\(ct_tmp[^)]*\)[.A-Za-z_-]' "$@" | grep -vE '^[^:]*:[0-9]+:[[:space:]]*#' || true; }
+TSF="$(ct_tmp tmpsuffix-sample .sh)"
+printf 'X="$(ct_tmp planted).c"\nY="$(ct_tmp fine .c)"\n' >"$TSF"
+[ "$(tmp_suffixed "$TSF" | wc -l)" = 1 ] && pass "temp files: control -- a planted suffix after ct_tmp is found, one passed to it is not" ||
+    fail "temp files: control -- the planted sample gave $(tmp_suffixed "$TSF" | wc -l) findings, want 1"
+TS="$(tmp_suffixed "$ROOT"/tests/*/*.sh "$ROOT"/tests/lib/*.sh | grep -v 'ct_tmp planted' | sed "s|$ROOT/||" || true)"
+[ -z "$TS" ] && pass "temp files: every suffix is passed to ct_tmp, so every temp file is cleaned up" ||
+    fail "temp files: a suffix appended to a ct_tmp path leaves an untracked file: $(echo $TS)"
 
 # The image suites need no kernel, so nothing in them may need GNU
 # grep's -P: on a host without it the suite stopped at the first one
@@ -1291,7 +1304,7 @@ c22_scan() { # <edges> <root> <files>...
     done
     echo "$hits"
 }
-S22="$(ct_tmp c22-sample).c"; ct_track file "$S22"
+S22="$(ct_tmp c22-sample .c)"; ct_track file "$S22"
 printf '%s\n' 'static int helper(struct inode *inode)' '{' '    inode_lock(inode);' '    return 0;' '}' \
     'static int sample_end_io(struct kiocb *iocb)' '{' '    return helper(NULL);' '}' >"$S22"
 E22="$(ct_tmp c22-edges)"
@@ -1327,7 +1340,7 @@ c5_reaches() { # <edges> <boundary> <flushers...>: prints the flusher reached, i
     r=" $(forward "$e" "$b") "
     for f in "$@"; do case "$r" in *" $f "*) echo "$f"; return ;; esac; done
 }
-S5="$(ct_tmp c5-sample).c"; ct_track file "$S5"
+S5="$(ct_tmp c5-sample .c)"; ct_track file "$S5"
 printf '%s\n' 'static int flushes(void)' '{' '    return blkdev_issue_flush(NULL);' '}' \
     'static int sample_sync(void)' '{' '    return 0;' '}' >"$S5"
 E5="$(ct_tmp c5-edges)"
@@ -2034,7 +2047,7 @@ UNLISTED="$(awk '
 [ -z "$UNLISTED" ] && pass "allocator family: every function handing out kv memory by out-parameter is listed ($KV_OUT)" ||
     fail "allocator family: these hand out kv memory by out-parameter and are not in KV_OUT: $(echo $UNLISTED)"
 # Negative control: the check must catch the shape it exists for.
-NEGSRC="$(ct_tmp kvneg).c"
+NEGSRC="$(ct_tmp kvneg .c)"
 printf 'static int f(void)\n{\n    cetrafs_extent_t *flat = NULL;\n    int r = cetrafs_tree_flatten_for(inode, raw, &flat, &n, false, 0);\n    kfree(flat);\n}\nstatic int g(void)\n{\n    p = kvmalloc_array(n, 8, GFP_NOFS);\n    kfree(p);\n}\n' >"$NEGSRC"
 [ "$(kv_kfree "$NEGSRC" | wc -l)" = 2 ] && pass "allocator family: control -- both planted kfree()s of kv memory are caught" ||
     fail "allocator family: control -- the check caught $(kv_kfree "$NEGSRC" | wc -l) of 2 planted kfree()s"
@@ -2050,7 +2063,7 @@ pagevec_unguarded() {
 PV="$(for f in "$K"/*.c "$K"/*.h; do pagevec_unguarded "$f"; done | sed "s|$K/||")"
 [ -z "$PV" ] && pass "pagevec: every include of it is the fallback of a folio_batch.h check" ||
     fail "pagevec: unguarded #include <linux/pagevec.h> at: $(echo $PV)"
-SAMPLE="$(ct_tmp pagevec-sample).c"
+SAMPLE="$(ct_tmp pagevec-sample .c)"
 printf '#include <linux/fs.h>\n#include <linux/pagevec.h>\n' >"$SAMPLE"
 [ -n "$(pagevec_unguarded "$SAMPLE")" ] && pass "pagevec: control -- an unguarded include is caught" ||
     fail "pagevec: control -- an unguarded include is not caught"
@@ -2064,7 +2077,7 @@ plain_flag() { grep -nE '[a-z_]+->(draining|defrag_draining)\b' "$@" | grep -vE 
 PF="$(plain_flag "$K"/scrub.c "$K"/fs.c | sed "s|$K/||")"
 [ -z "$PF" ] && pass "stop flags: every access to draining/defrag_draining is READ_ONCE/WRITE_ONCE" ||
     fail "stop flags: plain access at: $(echo "$PF" | cut -d: -f1,2 | tr '\n' ' ')"
-SAMPLE="$(ct_tmp flag-sample).c"
+SAMPLE="$(ct_tmp flag-sample .c)"
 printf '    if (s->draining)\n        return;\n' >"$SAMPLE"
 [ -n "$(plain_flag "$SAMPLE")" ] && pass "stop flags: control -- a plain read is caught" ||
     fail "stop flags: control -- a plain read is not caught"
@@ -2126,7 +2139,7 @@ NFO="$(grep -c . <<<"$FO" || true)"
 UNJ="$(while read -r k; do [ -n "$k" ] && ! grep -q "^$k:" <<<"$FAILOPEN_OK" && echo "$k"; done <<<"$FO" || true)"
 [ -z "$UNJ" ] && pass "fail-open guards: all $NFO 'no error && answer' sites have a judged direction" ||
     fail "fail-open guards: judge the error direction of (an error must not reach the permissive branch): $(echo $UNJ)"
-SAMPLE="$(ct_tmp failopen-sample).c"
+SAMPLE="$(ct_tmp failopen-sample .c)"
 printf '    if (cetrafs_lock_foreign_user_exists(sb, ino, me, &blocked, &reader) == 0 &&\n        (blocked || reader))\n        ret = -ETXTBSY;\n' >"$SAMPLE"
 [ "$(failopen_sites "$SAMPLE")" = "$(basename "$SAMPLE"):cetrafs_lock_foreign_user_exists" ] &&
     pass "fail-open guards: control -- the old evict guard is caught" ||
@@ -2177,7 +2190,7 @@ while IFS= read -r line; do
 done <<<"$WAKE_SPEC"
 [ -z "${UW// /}" ] && pass "wait wakes: every function that can satisfy a wait wakes its queue" ||
     fail "wait wakes: a store that can satisfy a wait, with no wake, in: $UW"
-SAMPLE="$(ct_tmp wake-sample).c"
+SAMPLE="$(ct_tmp wake-sample .c)"
 printf 'static void cetrafs_journal_hold_slot(struct cetrafs_journal *j, u32 slot)\n{\n    j->held++;\n}\n' >"$SAMPLE"
 [ -n "$(unwoken "$SAMPLE" - 'j->held\+\+' 'wake_up(_all)?\(&j->slot_wq\)')" ] &&
     pass "wait wakes: control -- the old hold_slot (held++ and no wake) is caught" ||
@@ -2259,12 +2272,12 @@ grep -qw cetrafs_pread_device <<<"$CLOS" && grep -qw cetrafs_repair_release <<<"
 BAD="$(sig_unsafe "$SIGF" || true)"
 [ -z "$BAD" ] && pass "signal handlers: nothing they reach, at any depth, calls the allocator or stdio" ||
     fail "signal handlers: they reach unsafe calls: $(echo $BAD)"
-SIGF="$(ct_tmp sig-deep).h"
+SIGF="$(ct_tmp sig-deep .h)"
 printf 'static void cetrafs_repair_tick(int sig)\n{\n    cetrafs_a(fd);\n}\nstatic inline int cetrafs_a(int fd)\n{\n    return cetrafs_b(fd);\n}\nstatic inline int cetrafs_b(int fd)\n{\n    free(malloc(4));\n    return 0;\n}\n' >"$SIGF"
 [ "$(sig_unsafe "$SIGF" | tr '\n' ' ')" = "cetrafs_b:free cetrafs_b:malloc " ] &&
     pass "signal handlers: control -- an allocation two calls below a handler is seen" ||
     fail "signal handlers: control -- a planted deep allocation is not seen ($(sig_unsafe "$SIGF" | tr '\n' ' '))"
-SAMPLE="$(ct_tmp sig-sample).h"
+SAMPLE="$(ct_tmp sig-sample .h)"
 printf 'static void cetrafs_repair_tick(int sig)\n{\n    cetrafs_write_row(fd);\n}\n' >"$SAMPLE"
 [ "$(handler_calls "$SAMPLE" cetrafs_repair_tick)" = cetrafs_write_row ] &&
     pass "signal handlers: control -- an unlisted call in a handler is seen" ||
@@ -2296,7 +2309,7 @@ DOPS="$(awk '/^const struct file_operations cetrafs_dir_ops = \{/ { on = 1 } on 
 [ "${DOPS:-0}" -ge 3 ] || fail "directory records: cetrafs_dir_ops not found in dir.c -- the scan is not seeing it"
 [ -z "$DH" ] && pass "directory records: cetrafs_dir_ops has no open/release/flock/lock hook" ||
     fail "directory records: cetrafs_dir_ops now has $DH-- dir.c's whole-record writes are no longer exclusive"
-SAMPLE="$(ct_tmp dirops-sample).c"
+SAMPLE="$(ct_tmp dirops-sample .c)"
 printf 'const struct file_operations cetrafs_dir_ops = {\n    .owner = THIS_MODULE,\n    .open = cetrafs_open,\n};\n' >"$SAMPLE"
 [ "$(dir_ops_hooks "$SAMPLE")" = "open " ] && pass "directory records: control -- a planted .open is caught" ||
     fail "directory records: control -- a planted .open is not caught"
@@ -2320,7 +2333,7 @@ UNM="$(while IFS= read -r l; do [ -n "$l" ] && ! grep -qF "$l:" <<<"$MODE_OK" &&
     fail "adopted mode: set i_mode through cetrafs_inode_adopt_identity() (it clears S_NOSEC): $UNM"
 grep -A6 '^void cetrafs_inode_adopt_identity' "$K/inode.c" | has 'i_flags &= ~S_NOSEC' &&
     pass "adopted mode: the helper clears S_NOSEC" || fail "adopted mode: cetrafs_inode_adopt_identity() no longer clears S_NOSEC"
-SAMPLE="$(ct_tmp mode-sample).c"
+SAMPLE="$(ct_tmp mode-sample .c)"
 printf '    inode->i_mode = cetrafs_le32(bufs[0].mode);\n' >"$SAMPLE"
 [ -n "$(mode_sites "$SAMPLE" | while IFS= read -r l; do grep -qF "$l:" <<<"$MODE_OK" || echo "$l"; done)" ] &&
     pass "adopted mode: control -- a direct assignment is caught" ||
@@ -2344,7 +2357,7 @@ UNC="$(while IFS= read -r l; do [ -n "$l" ] && ! grep -qF "$l:" <<<"$CAW_OK" && 
     fail "class 27: unlocked b_data read in caw.c (use cetrafs_bh_copy_stable_at): $UNC"
 grep -q 'lock_buffer' <<<"$(sed -n '/^void cetrafs_bh_copy_stable_at/,/^}/p' "$K/ioutil.c")" &&
     pass "class 27: the helper takes the buffer lock" || fail "class 27: the stable-read helper no longer takes the buffer lock"
-SAMPLE="$(ct_tmp caw-sample).c"
+SAMPLE="$(ct_tmp caw-sample .c)"
 printf '            memcpy(old, bh->b_data + off, region);\n' >"$SAMPLE"
 [ "$(caw_raw "$SAMPLE")" = "memcpy(old, bh->b_data + off, region);" ] &&
     pass "class 27: control -- a planted unlocked copy is found" || fail "class 27: control -- a planted unlocked copy is not found"
@@ -2370,7 +2383,7 @@ cas_check() { # <file>: prints what is wrong, nothing when it holds
 CC="$(cas_check "$K/caw.c")"
 [ -z "$CC" ] && pass "class 30: every exit of the CAS loop confirms a timed-out swap or stops the mount" ||
     fail "class 30: $CC"
-SAMPLE="$(ct_tmp cas-sample).c"
+SAMPLE="$(ct_tmp cas-sample .c)"
 printf 'static int cetrafs_cas_region_seeded_impl(void)\n{\n    unknown = kmalloc(2, GFP_KERNEL);\n    for (attempt = 0; attempt < 3; attempt++) {\n        if (x)\n            return -EIO;\n    }\nout:\n    if (undecided && ret)\n        stop();\n    kfree(unknown);\n}\n' >"$SAMPLE"
 grep -q "a return inside the loop" <<<"$(cas_check "$SAMPLE")" &&
     pass "class 30: control -- a plain return from inside the loop is caught" ||
@@ -2389,7 +2402,7 @@ tree_dirtiers() { grep -nE 'cetrafs_bh_end_update\((lbh|ibh|nbh)\)' "$@" || true
 TD="$(tree_dirtiers "$K"/*.c)"
 [ -z "$TD" ] && pass "classes 4/5: every leaf/index edit is held back or journaled, none left dirty" ||
     fail "classes 4/5: a leaf/index edit ends in a bare end_update (dirty, for writeback): $(echo $TD)"
-SAMPLE="$(ct_tmp tree-dirty).c"
+SAMPLE="$(ct_tmp tree-dirty .c)"
 printf '    cetrafs_bh_end_update(lbh);\n' >"$SAMPLE"
 [ -n "$(tree_dirtiers "$SAMPLE")" ] && pass "classes 4/5: control -- a planted dirty leaf edit is found" ||
     fail "classes 4/5: control -- a planted dirty leaf edit is not found"
@@ -2453,7 +2466,7 @@ done
 [ "$(echo $FDM | wc -w)" = 7 ] || fail "class 9: $(echo $FDM | wc -w) file-sector CAS mutators (pinned at 7: $(echo $FDM)) -- review the new one and update the pin"
 [ -z "${FDU// /}" ] && pass "class 9: every file-sector CAS mutator that publishes compares file_seq ($(echo $FDM); stamp-only: $(echo $FDS))" ||
     fail "class 9: a file-sector CAS mutator publishes without comparing file_seq: $FDU"
-SAMPLE="$(ct_tmp fdmut).c"
+SAMPLE="$(ct_tmp fdmut .c)"
 printf 'static int cetrafs_bad_mutate(void *image, unsigned int len, void *priv)\n{\n    rec.size = 0;\n    return 0;\n}\n    ret = cetrafs_cas_record_fd_seeded(sb, lba, NULL, 0, cetrafs_bad_mutate, &ctx);\n' >"$SAMPLE"
 [ "$(fd_mutators "$SAMPLE")" = cetrafs_bad_mutate ] && [ "$(fd_unchecked "$SAMPLE" cetrafs_bad_mutate)" = cetrafs_bad_mutate ] &&
     fd_publishes "$SAMPLE" cetrafs_bad_mutate &&
@@ -2535,7 +2548,7 @@ C41_BAD="$(while read -r fn kind; do c41_bad "$fn" "$kind"; done <<<"$C41_REG")"
     pass "class 41: every cache invalidate names its fence ($(echo $C41_FOUND | wc -w))" ||
     fail "class 41: unlisted: $(echo $C41_NEW); listed but gone: $(echo $C41_GONE); unfenced: $C41_BAD"
 # Control: a store that stops comparing the generation, and a new drop.
-C41_SAMPLE="$(ct_tmp c41).c"
+C41_SAMPLE="$(ct_tmp c41 .c)"
 printf 'void cetrafs_thing_cache_drop(struct inode *inode)\n{\n    ci->valid = false;\n}\n' >"$C41_SAMPLE"
 [ "$(c41_names "$C41_SAMPLE")" = cetrafs_thing_cache_drop ] &&
     [ -n "$(K="$(dirname "$C41_SAMPLE")" c41_bad cetrafs_thing_cache_drop gen:thing_gen:cetrafs_thing_cache_drop)" ] &&
@@ -2604,7 +2617,7 @@ C51_BAD="$(while read -r fn kind; do c51_bad "$fn" "$kind"; done <<<"$C51_REG")"
     pass "class 51: every cache lookup names the identity its key carries ($(echo $C51_FOUND | wc -w))" ||
     fail "class 51: unlisted: $(echo $C51_NEW); listed but gone: $(echo $C51_GONE); not an identity: $C51_BAD"
 # Control: a lookup keyed on counts alone is found and refused.
-C51_SAMPLE="$(ct_tmp c51).c"
+C51_SAMPLE="$(ct_tmp c51 .c)"
 printf 'static bool cetrafs_thing_key_matches(const struct ci *ci, const cetrafs_inode_t *raw)\n{\n    return ci->key_blocks == raw->blocks;\n}\n' >"$C51_SAMPLE"
 [ "$(c51_names "$C51_SAMPLE")" = cetrafs_thing_key_matches ] &&
     [ -n "$(K="$(dirname "$C51_SAMPLE")" c51_bad cetrafs_thing_key_matches key:file_seq)" ] &&
@@ -2659,7 +2672,7 @@ C58Y="$(c58_calls cetrafs_discard_space_probe | grep -v '^int cetrafs_discard_sp
     grep -q 'cetrafs_discard_space_probe(' <<<"$(c41_body cetrafs_dio_nospc_probe)" &&
     pass "class 58: the probe answers only a failed O_DIRECT write" ||
     fail "class 58: the space probe is reached from outside cetrafs_dio_end_io() ($C58X, $C58Y) -- a writeback error must stay EIO"
-C58S="$(ct_tmp c58).c"
+C58S="$(ct_tmp c58 .c)"
 printf 'static ssize_t x(struct kiocb *iocb)\n{\n    return __blockdev_direct_IO(iocb, inode, bdev, iter, get_block,\n                                NULL, 0);\n}\n' >"$C58S"
 grep -q ' bad$' <<<"$(c58_dio_calls "$C58S")" && pass "class 58: control -- a planted write with no completion is found" ||
     fail "class 58: control -- a planted write with no completion is not found"
@@ -2689,7 +2702,7 @@ C59X="$(grep -vxF -f <(cut -d' ' -f1 <<<"$C59_REG") <<<"$C59" || true)"
 grep -q 'cetrafs_row_mark_same(&base' <<<"$(c41_body __cetrafs_node_peer_beating)" &&
     pass "class 59: the beat wait judges a move against its own first sample" ||
     fail "class 59: __cetrafs_node_peer_beating() no longer compares the row against its own base mark"
-C59S="$(ct_tmp c59).c"
+C59S="$(ct_tmp c59 .c)"
 printf 'static bool w(struct super_block *sb)\n{\n    return cetrafs_sb_peer_sample(sb, 1, &ne, &f, &s);\n}\n' >"$C59S"
 [ "$(c59_callers "$C59S")" = w ] && pass "class 59: control -- a planted reader of the watch is found" ||
     fail "class 59: control -- a planted reader of the watch is not found"
@@ -2707,7 +2720,7 @@ A15D="$(a15_dirty "$K"/*.c)"
 [ "$(wc -l <<<"$A15D")" = 1 ] && grep -q 'super_ops\.c:' <<<"$A15D" &&
     pass "A-15: only ioutil.c and the sync_test_dirty_lba hook end an update dirty" ||
     fail "A-15: an update ends dirty outside ioutil.c and the sync hook: $(tr '\n' ' ' <<<"$A15D")"
-A15S="$(ct_tmp a15d).c"
+A15S="$(ct_tmp a15d .c)"
 printf 'static void y(struct buffer_head *bh)\n{\n    cetrafs_bh_end_update_dirty(bh);\n}\n' >"$A15S"
 [ -n "$(a15_dirty "$A15S")" ] && pass "A-15: control -- a planted dirty end is found" ||
     fail "A-15: control -- a planted dirty end is not found"
@@ -2724,7 +2737,7 @@ ent_raw() { # <files...>: file:line of each code use of an entry field
 ENTR="$(ent_raw "$K"/*.c "$K"/*.h "$ROOT"/userspace/*.c "$ROOT"/userspace/*.h "$ROOT"/tests/helpers/*.c)"
 [ -z "$ENTR" ] && pass "entry fields: only include/cetrafs.h touches ee_*/ei_* directly" ||
     fail "entry fields: raw ee_*/ei_* access outside the accessors: $(head -5 <<<"$ENTR" | tr '\n' ' ')"
-ENTS="$(ct_tmp entraw).c"
+ENTS="$(ct_tmp entraw .c)"
 printf 'static u32 z(const cetrafs_extent_t *e)\n{\n    return cetrafs_le32(e->ee_block);\n}\n' >"$ENTS"
 [ -n "$(ent_raw "$ENTS")" ] && pass "entry fields: control -- a planted raw read is found" ||
     fail "entry fields: control -- a planted raw read is not found"
@@ -2746,7 +2759,7 @@ lblk_narrow() { # <files...>: file:line of each narrowing
 LNR="$(lblk_narrow "$K"/*.c "$K"/*.h "$ROOT"/userspace/*.c "$ROOT"/userspace/*.h "$ROOT"/tests/helpers/*.c)"
 [ -z "$LNR" ] && pass "M-42: no logical block is narrowed below 64 bits" ||
     fail "M-42: a logical block narrowed (carry it in u64; a run length goes through cetrafs_run_off/_left): $(head -5 <<<"$LNR" | tr '\n' ' ')"
-LNRS="$(ct_tmp lblknarrow).c"
+LNRS="$(ct_tmp lblknarrow .c)"
 printf 'static void z(cetrafs_extent_t *e, u64 iblock)\n{\n    u32 b = cetrafs_ee_lblk(e);\n    f((u32) iblock);\n    cetrafs_ee_set_lblk(e, (u32) b);\n    *(u32 *) p = (u32) iblock;\n}\n' >"$LNRS"
 [ "$(lblk_narrow "$LNRS" | wc -l)" = 4 ] && pass "M-42: control -- a planted narrowing of each kind is found (4)" ||
     fail "M-42: control -- planted narrowings found: $(lblk_narrow "$LNRS" | wc -l) of 4"
@@ -2775,7 +2788,7 @@ D32="$(deref32 "$K"/*.c "$K"/*.h "$ROOT"/userspace/*.c "$ROOT"/userspace/*.h "$R
     LC_ALL=C comm -23 - <(printf '%s\n' "$DEREF32_OK" | LC_ALL=C sort -u))"
 [ -z "$D32" ] && pass "M-42: every 32-bit read through a void pointer is a reviewed one" ||
     fail "M-42: unreviewed 32-bit read through a cast pointer (a logical block is u64): $(tr '\n' ' ' <<<"$D32")"
-D32S="$(ct_tmp deref32).c"
+D32S="$(ct_tmp deref32 .c)"
 printf 'static bool t(const void *data, void *arg)\n{\n    u32 iblock = *(const u32 *) arg;\n    return iblock;\n}\n' >"$D32S"
 [ "$(deref32 "$D32S")" = "$(basename "$D32S"):t" ] && pass "M-42: control -- a planted 32-bit pointer read is found" ||
     fail "M-42: control -- the planted pointer read gave '$(deref32 "$D32S")'"
@@ -2944,7 +2957,7 @@ for C43_E in ENOSPC EBUSY ENOENT ETXTBSY; do
 done
 # Control: a new originator, one in a comment (not one), one in a
 # __-prefixed function, and a pick that stopped waiting.
-C43_SAMPLE="$(ct_tmp c43).c"
+C43_SAMPLE="$(ct_tmp c43 .c)"
 printf 'static int __cetrafs_thing_busy(struct super_block *sb,\n                                int x);\nint cetrafs_thing_alloc(struct super_block *sb)\n{\n    /* return -ENOSPC; */\n    return -ENOSPC;\n}\nstatic int __cetrafs_thing_busy(struct super_block *sb,\n                                int x)\n{\n    cetrafs_thing_wait();\n    return -EBUSY;\n}\nint cetrafs_alloc_pick_bg(struct super_block *sb)\n{\n    return -ENOSPC;\n}\nint cetrafs_thing_either(struct super_block *sb, bool lost)\n{\n    return lost ? -EBUSY : -ENOSPC;\n}\n' >"$C43_SAMPLE"
 [ "$(c43_names ENOSPC "$C43_SAMPLE" | tr '\n' ' ')" = "cetrafs_alloc_pick_bg cetrafs_thing_alloc cetrafs_thing_either " ] &&
     [ "$(c43_names EBUSY "$C43_SAMPLE" | grep -c .)" = 2 ] &&
@@ -2992,7 +3005,7 @@ done <<<"$C14_REG")"
 [ -z "$C14_BAD" ] && pass "class 14: every inode-number free is reached only through a listed act-time re-check" ||
     fail "class 14: $C14_BAD"
 # Control: a planted unlisted caller of the bit clear is seen.
-C14_SAMPLE="$(ct_tmp c14).c"
+C14_SAMPLE="$(ct_tmp c14 .c)"
 printf 'int cetrafs_scrub_thing(struct super_block *sb)\n{\n    return cetrafs_inode_bitmap_cas_free(sb, 1);\n}\n' >"$C14_SAMPLE"
 [ "$(c14_callers cetrafs_inode_bitmap_cas_free "$C14_SAMPLE")" = "cetrafs_scrub_thing " ] &&
     pass "class 14: control -- a planted caller of the bit clear is found" ||
@@ -3080,7 +3093,7 @@ done <<<"$C14D_REG")"
     fail "class 14 (data): unlisted: $(echo $C14D_NEW); listed but gone: $(echo $C14D_GONE); $C14D_BAD"
 # Control: a new freeing function (not cetrafs_-named) is found, and a
 # recheck that stopped calling its re-check is seen.
-C14D_SAMPLE="$(ct_tmp c14d).c"
+C14D_SAMPLE="$(ct_tmp c14d .c)"
 printf 'static void scrub_new_dropper(struct super_block *sb)\n{\n    cetrafs_free_data_extent(sb, 5, 1);\n}\nstatic void cetrafs_xattr_set_locked(struct inode *inode)\n{\n    cetrafs_free_data_block(inode->i_sb, 7);\n}\n' >"$C14D_SAMPLE"
 [ "$(c14d_freers "$C14D_SAMPLE" | tr '\n' ' ')" = "cetrafs_xattr_set_locked scrub_new_dropper " ] &&
     ! grep -q "cetrafs_xattr_peer_user(" <<<"$(K="$(dirname "$C14D_SAMPLE")" c41_body cetrafs_xattr_set_locked)" &&
@@ -3141,7 +3154,7 @@ LC="$(live_callers "$K"/*.c)"
 UNL="$(while IFS= read -r l; do [ -n "$l" ] && ! grep -qF "$l:" <<<"$LIVE_OK" && echo "$l"; done <<<"$LC" || true)"
 [ -z "$UNL" ] && pass "class 44: every caller of a liveness predicate names what it does on 'alive'" ||
     fail "class 44: unclassified liveness callers (is 'alive' the safe answer there?): $(echo $UNL)"
-SAMPLE="$(ct_tmp live-sample).c"
+SAMPLE="$(ct_tmp live-sample .c)"
 printf 'static int cetrafs_new_refuser(struct super_block *sb)\n{\n    return cetrafs_node_is_stale(sb, 1, &s);\n}\n' >"$SAMPLE"
 [ "$(live_callers "$SAMPLE")" = "$(basename "$SAMPLE"):cetrafs_new_refuser" ] &&
     pass "class 44: control -- a planted caller is found" || fail "class 44: control -- a planted caller is not found"
@@ -3198,7 +3211,7 @@ UNF="$(while IFS= read -r l; do [ -n "$l" ] && ! grep -qF "$l:" <<<"$FREE_OK" &&
 UND="$(while IFS= read -r l; do [ -n "$l" ] && ! grep -qF "$l:" <<<"$DOFREE_OK" && echo "$l"; done <<<"$DC" || true)"
 [ -z "$UNF$UND" ] && pass "class 30: every path into a freed-run discard names why its blocks are unreferenced" ||
     fail "class 30: unclassified frees (is the block unreferenced on the device before this free?): $(echo $UNF $UND)"
-SAMPLE="$(ct_tmp free-sample).c"
+SAMPLE="$(ct_tmp free-sample .c)"
 printf 'static void cetrafs_new_freer(struct super_block *sb)\n{\n    cetrafs_free_data_extent(sb, 1, 1);\n}\nstatic void cetrafs_new_pass(void)\n{\n    x(/*do_free=*/true);\n}\n' >"$SAMPLE"
 [ "$(free_callers "$SAMPLE")" = "$(basename "$SAMPLE"):cetrafs_new_freer" ] &&
     [ "$(dofree_callers "$SAMPLE")" = "$(basename "$SAMPLE"):cetrafs_new_pass" ] &&
@@ -3231,7 +3244,7 @@ RSU="$(while IFS= read -r l; do [ -n "$l" ] && ! grep -q "^$l:" <<<"$RESTAMP_OK"
 [ -z "$RSU" ] && pass "class 45: every fsck restamp checks the record is a valid record of that number" ||
     fail "class 45: fsck restamps without fsck_record_restampable(): $(echo $RSU)"
 grep -q "^fsck_lost_found$" <<<"$RS" || fail "class 45: the restamp scan no longer sees fsck_lost_found's write -- is it seeing the file?"
-SAMPLE="$(ct_tmp fsck-restamp).c"
+SAMPLE="$(ct_tmp fsck-restamp .c)"
 printf 'static void fsck_new_fixer(int fd)\n{\n    fsck_write_inode(fd, sb, 5, &in);\n}\n' >"$SAMPLE"
 [ "$(restampers "$SAMPLE")" = "fsck_new_fixer" ] &&
     pass "class 45: control -- a planted unchecked restamp is found" ||
@@ -3256,7 +3269,7 @@ NG="$(awk '/^int main\(/{m=1} m && /repair_mode && !repair_blocked/' "$FSCK_C" |
 [ "$NG" -ge 15 ] || fail "class 45: found only $NG repair gates in main() -- the scan is not seeing the file"
 [ -z "$EG" ] && pass "class 45: every repair ahead of fsck's last repair_block() names why it is safe" ||
     fail "class 45: repairs before the verdict is final, with no class 45 note (fsck.c lines): $(echo $EG)"
-SAMPLE="$(ct_tmp fsck-early).c"
+SAMPLE="$(ct_tmp fsck-early .c)"
 printf 'int main(void)\n{\n    if (repair_mode && !repair_blocked)\n        fix();\n    repair_block("late");\n}\n' >"$SAMPLE"
 [ "$(early_gates "$SAMPLE")" = "3" ] && pass "class 45: control -- a planted untagged early gate is found" ||
     fail "class 45: control -- a planted untagged early gate is not found"
@@ -3339,7 +3352,7 @@ PPC="$(post_publish_frees "$K"/*.c | cut -d: -f1,2 | sort | uniq -c | awk '{prin
 PPU="$(while IFS= read -r l; do [ -n "$l" ] && ! grep -q "^$l:" <<<"$PP_OK" && echo "$l"; done <<<"$PPC" || true)"
 [ -z "$PPU" ] && pass "class 46: every free after a record publish is bracketed, or its sites are counted with their cover" ||
     fail "class 46: frees after a record publish with no cetrafs_frees_begin() (file:function:count): $(echo $PPU)"
-PSAMPLE="$(ct_tmp pp-sample).c"
+PSAMPLE="$(ct_tmp pp-sample .c)"
 printf 'static int cetrafs_do_allocate(struct inode *inode)\n{\n    cetrafs_write_raw_inode_fd(sb, 1, raw, inode);\n    cetrafs_tree_free_meta(inode, old);\n}\n' >"$PSAMPLE"
 [ -n "$(post_publish_frees "$PSAMPLE")" ] && pass "class 46: control -- a free after a publish is found per call site, whatever the list says" ||
     fail "class 46: control -- a free after a publish is not found"
@@ -3350,7 +3363,7 @@ done
 UNF="$(while IFS= read -r l; do [ -n "$l" ] && ! grep -qF "$l:" <<<"$FREE_OK" && echo "$l"; done <<<"$FC" || true)"
 [ -z "$UNF" ] && pass "class 46: every function that frees blocks announces it or names what covers the window" ||
     fail "class 46: frees with no cetrafs_frees_begin() and no stated cover (can a scrub judge the midpoint?): $(echo $UNF)"
-SAMPLE="$(ct_tmp free-sample).c"
+SAMPLE="$(ct_tmp free-sample .c)"
 printf 'static int cetrafs_new_dropper(struct super_block *sb)\n{\n    publish(sb);\n    cetrafs_free_data_block(sb, 5);\n}\n' >"$SAMPLE"
 [ "$(free_callers "$SAMPLE")" = "$(basename "$SAMPLE"):cetrafs_new_dropper" ] &&
     pass "class 46: control -- a planted unannounced free is found" ||
@@ -3381,7 +3394,7 @@ NMUT="$(cas_mutators "$K"/*.c | grep -c .)"
 MW="$(mutator_whole_crc "$K"/*.c)"
 [ -z "$MW" ] && pass "class 47: none of $NMUT CAS mutators checksums a whole block from its region" ||
     fail "class 47: a CAS mutator computes a whole-block checksum over its one-region image: $(echo $MW)"
-SAMPLE="$(ct_tmp cas-sample).c"
+SAMPLE="$(ct_tmp cas-sample .c)"
 printf 'static int cetrafs_x_mutate(void *image, unsigned int len, void *priv)\n{\n    return cetrafs_bgseg_crc(image);\n}\nstatic int f(void)\n{\n    return cetrafs_cas_record(sb, 1,\n        cetrafs_x_mutate, NULL);\n}\n' >"$SAMPLE"
 [ "$(mutator_whole_crc "$SAMPLE")" = "cetrafs_x_mutate:cetrafs_bgseg_crc" ] &&
     pass "class 47: control -- a planted whole-block checksum in a mutator is found" ||
@@ -3479,7 +3492,7 @@ C48CL="$(awk '$0 ~ "^[a-z_].*[ *]cetrafs_zg_claim_post[(]" { buf = ""; on = 1 } 
 [ "$C48CL" = "cetrafs_sb_layout_refresh cetrafs_zg_reconcile_free_counts " ] &&
     pass "class 48: a Zone Group claim catches the layout up before it recounts" ||
     fail "class 48: cetrafs_zg_claim_post() no longer refreshes the layout before the claim's recount ('$C48CL')"
-SAMPLE="$(ct_tmp c48-sample).c"
+SAMPLE="$(ct_tmp c48-sample .c)"
 printf 'static int cetrafs_new_reader(struct super_block *sb)\n{\n    if (cetrafs_lba_run_check(sb, 5, 1))\n        cetrafs_sb_corrupt(sb, 0);\n    return 0;\n}\n' >"$SAMPLE"
 [ "$(unhandled_check "$SAMPLE")" = "$(basename "$SAMPLE"):cetrafs_new_reader" ] &&
     pass "class 48: control -- a planted caller that marks on 'cannot tell' is found" ||
@@ -3593,7 +3606,7 @@ C53_GONE="$(comm -13 <(echo "$C53_FOUND") <(cut -d' ' -f1 <<<"$C53_REG" | sort -
     pass "class 53: every caller of a plain tree reader is listed as writing, freeing or moving by it ($(echo $C53_FOUND | wc -w))" ||
     fail "class 53: unlisted (a reporter? use the _for(..., true) reader variant): $(echo $C53_NEW); listed but gone: $(echo $C53_GONE)"
 # Control: a reporting function on a plain reader is found and unlisted.
-C53_SAMPLE="$(ct_tmp c53).c"
+C53_SAMPLE="$(ct_tmp c53 .c)"
 printf 'static long cetrafs_report_map(struct inode *inode, cetrafs_inode_t *raw)\n{\n    struct cetrafs_inode_extents ex;\n    return cetrafs_inode_extents_get(inode, raw, &ex);\n}\n' >"$C53_SAMPLE"
 [ "$(c53_callers "$C53_SAMPLE")" = "cetrafs_report_map cetrafs_inode_extents_get" ] &&
     ! grep -q '^cetrafs_report_map ' <<<"$C53_REG" &&

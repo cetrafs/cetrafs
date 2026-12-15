@@ -367,9 +367,13 @@ ct_exit() {
 trap ct_cleanup EXIT
 
 # ct_tmp [template] -> path to a tracked temporary FILE
+# ct_tmp [name] [suffix] -> a tracked temporary file. The suffix is part of
+# the name mktemp creates, so the file cleaned up is the one used: a
+# caller that appended ".c" to the returned path wrote an untracked file,
+# and source_invariants.sh left about thirty in /tmp per run.
 ct_tmp() {
     local p
-    p="$(mktemp "/tmp/cetrafs-${1:-tmp}-XXXXXX")"
+    p="$(mktemp --suffix="${2:-}" "/tmp/cetrafs-${1:-tmp}-XXXXXX")"
     ct_track file "$p"
     echo "$p"
 }

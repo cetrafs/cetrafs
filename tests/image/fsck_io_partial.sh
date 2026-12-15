@@ -22,7 +22,7 @@ set -euo pipefail
 require_root
 BG_POKE="$(ct_helper bg_poke)"
 SBP="$(ct_helper sb_poke)"
-SHIM="$(ct_tmp io-shim).so"
+SHIM="$(ct_tmp io-shim .so)"
 cc -shared -fPIC -O2 -o "$SHIM" "$CT_TESTS/helpers/io_shim.c" -ldl || { fail "setup: the shim does not build"; ct_exit; }
 
 IMG="$(ct_image 560 fsckio)"
