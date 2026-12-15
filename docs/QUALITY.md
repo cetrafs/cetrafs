@@ -15,10 +15,10 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
 
 | | |
 |---|---|
-| Automated regression suites (`make check`) | **1,026** -- 931 against a mounted kernel module, 95 against the tools alone |
+| Automated regression suites (`make check`) | **1,032** -- 934 against a mounted kernel module, 98 against the tools alone |
 | Assertions per full gate | **8,158**, every one of which must pass; a suite that aborts without failing an assertion also fails the gate |
-| Suites with a negative control | about **five in six** of the 931 kernel suites name the protection they test and prove the test fails without it |
-| Test-only fault switches in the module | **794** -- each removes exactly one protection, so a suite can show *that* protection is what prevents the damage |
+| Suites with a negative control | about **five in six** of the 934 kernel suites name the protection they test and prove the test fails without it |
+| Test-only fault switches in the module | **797** -- each removes exactly one protection, so a suite can show *that* protection is what prevents the damage |
 | Two-node scenarios on real shared storage (`ctest/`) | **62**; the release suite runs 53 of them, ~500 cross-node assertions, on Fibre Channel and iSCSI LUNs with real COMPARE AND WRITE |
 | Mechanical checks on the source itself | **209** -- locking order, sleeping under spinlocks, allocator families, async drains, signal handlers, one per bug class where a grep can decide it |
 | Bug classes on file | **62**, each with the question an audit must ask, a sweep of the tree, and a mechanical check or instrument |
@@ -26,7 +26,7 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
 | Fuzz campaigns per release | 4: hostile images against `fsck` and against the mount path, blind and field-aware |
 | Crash-consistency scenarios | 8, replaying every write the filesystem made up to an arbitrary cut |
 | Performance entries | **45** in `docs/PERFORMANCE.md`, each measured on real SAN hardware; the rules among them name the test that guards them |
-| Lines of test code | **~157,000** -- 1.5x the kernel module and tools combined |
+| Lines of test code | **~158,000** -- 1.5x the kernel module and tools combined |
 | Known open defects | **none** (`docs/internal/OPEN-DEFECTS.md` is kept empty by fixing, not by moving things out of it) |
 
 ---
@@ -37,7 +37,7 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
    reproduces the fault. The fix is then removed -- or its test-only switch
    flipped -- and the suite must fail. A check that has never been seen to
    fail is not counted as coverage.
-2. **The full gate.** All 1,026 suites on loop-backed volumes, sharded across
+2. **The full gate.** All 1,032 suites on loop-backed volumes, sharded across
    three machines. Nothing ships on a red gate, and a
    change to the userspace tools gets the whole gate too: almost every kernel
    suite runs `mkfs` and `fsck`.
