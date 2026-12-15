@@ -67,7 +67,7 @@ shared, CAW-capable LUN. The on-disk format, the cluster protocol and the
 recovery paths are complete, and the open-defect list is empty.
 
 That claim rests on the test effort, which is larger than the
-filesystem: 1,032 regression suites and 8,158 assertions per gate, a
+filesystem: 1,033 regression suites and 8,220 assertions per gate, a
 negative control in five suites of six proving each fails without the
 fix it guards, 62 two-node scenarios on real Fibre Channel and iSCSI
 storage,

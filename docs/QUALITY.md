@@ -15,9 +15,9 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
 
 | | |
 |---|---|
-| Automated regression suites (`make check`) | **1,032** -- 934 against a mounted kernel module, 98 against the tools alone |
-| Assertions per full gate | **8,158**, every one of which must pass; a suite that aborts without failing an assertion also fails the gate |
-| Suites with a negative control | about **five in six** of the 934 kernel suites name the protection they test and prove the test fails without it |
+| Automated regression suites (`make check`) | **1,033** -- 935 against a mounted kernel module, 98 against the tools alone |
+| Assertions per full gate | **8,220**, every one of which must pass; a suite that aborts without failing an assertion also fails the gate |
+| Suites with a negative control | about **five in six** of the 935 kernel suites name the protection they test and prove the test fails without it |
 | Test-only switches in the module | **900** -- each removes one protection, injects one fault, or stalls one step to widen a race, so a suite can show *that* protection is what prevents the damage; refused in a release build |
 | Two-node scenarios on real shared storage (`ctest/`) | **62**; the release suite runs 53 of them, ~500 cross-node assertions, on Fibre Channel and iSCSI LUNs with real COMPARE AND WRITE |
 | Mechanical checks on the source itself | **209** -- locking order, sleeping under spinlocks, allocator families, async drains, signal handlers, one per bug class where a grep can decide it |
@@ -37,7 +37,7 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
    reproduces the fault. The fix is then removed -- or its test-only switch
    flipped -- and the suite must fail. A check that has never been seen to
    fail is not counted as coverage.
-2. **The full gate.** All 1,032 suites on loop-backed volumes, sharded across
+2. **The full gate.** All 1,033 suites on loop-backed volumes, sharded across
    three machines. Nothing ships on a red gate, and a
    change to the userspace tools gets the whole gate too: almost every kernel
    suite runs `mkfs` and `fsck`.
@@ -213,6 +213,7 @@ nodes), with the KASAN run on 7.2.11 (arm64):
 | fuzz: `fsck` blind / field-aware | 3,000 / 3,000 iterations, 0 findings |
 | fuzz: mount blind / field-aware | 300 / 300 hostile images, 0 findings |
 | soak, a full `fsck` after every round | 200 rounds clean |
+| 2026-12-15, after the volume label, the udev links and a multipath fix: full gate across three nodes on the tree before the last six commits, 1,032 suites | 8,196 assertions, **0 failed**. The six commits after it -- the multipath fix, a mkfs message, the udev relink -- ran their own suites: the new multipath suite 24 of 24, its control seen to fail |
 | sparse file at the 1 EiB limit | passed |
 
 Every failure in the run was in a test, not in the filesystem, and each
