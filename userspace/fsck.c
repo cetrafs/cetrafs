@@ -5361,21 +5361,20 @@ int main(int argc, char **argv)
         if (retired)
             fsync(fd);
         else
-        {
-            /* A problem, not a note: no new node can ever register, and
-             * "OK" with exit 0 told the operator otherwise (audit
-             * 2026-11-11 F8). The same for the two cases below. */
-            fprintf(stderr, "ERR: the Node Registry is full and every departed row is still referenced -- no "
-                            "row could be retired, and no new node can register\n");
-            early_problems++;
-        }
+            /* A note, not a problem: a new node takes over a departed row
+             * (kmod/node.c, cetrafs_node_register(): a clean one as it
+             * is, a DEAD one as that row's next incarnation, recovering
+             * what it left). It was an ERR while no node could (audit
+             * 2026-11-11 F8); the kernel has taken rows over since. */
+            printf("  note: the Node Registry has no free row and every departed row is still referenced -- none "
+                   "retired; a new node takes one of them over when it mounts\n");
         free(node_ref);
     } else if (node_free_rows == 0 && node_departed_rows > 0 && !repair_mode) {
-        fprintf(stderr, "ERR: the Node Registry is full -- no new node can register; %u row(s) belong to nodes "
-                        "that departed (cleanly, or declared dead by a peer), and fsck -r retires those that nothing "
-                        "references\n",
-                node_departed_rows);
-        early_problems++;
+        /* A note: see the repair branch above. */
+        printf("  note: the Node Registry has no free row; %u row(s) belong to nodes that departed (cleanly, or "
+               "recorded dead), and a new node takes one of them over when it mounts. fsck -r retires those "
+               "that nothing references\n",
+               node_departed_rows);
     }
 
     /*

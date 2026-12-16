@@ -10,7 +10,12 @@
 #
 # Staged on a four-row registry (-M 4):
 #  1. control: every row belongs to a machine that is stale but did not
-#     leave (departure NONE). Nothing may be taken: the mount is refused.
+#     leave (departure NONE), and taking over a row recorded dead is off
+#     (takeover_dead_off): nothing may be taken, the mount is refused.
+#  1b. the takeover on, the rows as case 1's mount left them (the no-CAW
+#     gate watched them and recorded them dead): the mount takes one over
+#     as its next incarnation (tests/kernel/node_takeover_dead.sh is that path's own
+#     suite).
 #  2. every row belongs to a machine that left cleanly (departure CLEAN).
 #     The mount must take one over, and the row must read as this node's.
 #
@@ -39,6 +44,7 @@ row0() { "$NPOKE" "$DEV" 0 2>&1; }
 # ------------------------------------------------------------------- 1
 plant_all 1 || { fail "setup: could not plant four live-looking rows"; ct_exit; }
 blockdev --flushbufs "$DEV"
+ct_param_set takeover_dead_off 1
 MARK="$(dmesg_mark)"
 if mount -t cetrafs "$DEV" "$MNT" 2>/dev/null; then
     ct_umount "$MNT"
@@ -50,6 +56,23 @@ dmesg_since "$MARK" | grep -q "found none free" &&
     pass "1: control: with no free row and no departed row the registration is refused" ||
     fail "1: control: the registration did not report that no row was free (mount: $C1)"
 [ "$C1" = refused ] || { fail "1: control: a mount took a row that belonged to a live machine"; }
+ct_param_set takeover_dead_off 0
+
+# ------------------------------------------------------------------ 1b
+# Case 1's mount watched those rows for a whole window and recorded them
+# dead before refusing; that verdict is the setup here (no second window).
+grep -q " departure=2 " <<<"$(row0) " ||
+    { fail "1b setup: the refused mount did not record the silent rows dead: $(row0)"; ct_exit; }
+MARK="$(dmesg_mark)"
+if mount -t cetrafs "$DEV" "$MNT" 2>/dev/null; then
+    ct_umount "$MNT"
+    C1=mounted
+else
+    C1=refused
+fi
+[ "$C1" = mounted ] && dmesg_since "$MARK" | grep -q "took over row .*, recorded dead" &&
+    pass "1b: once the gate records the silent rows dead, the mount takes one over" ||
+    fail "1b: mount $C1: $(dmesg_since "$MARK" | grep cetrafs | tail -2)"
 
 # ------------------------------------------------------------------- 2
 plant_all 0 || { fail "setup: could not plant four departed rows"; ct_exit; }
