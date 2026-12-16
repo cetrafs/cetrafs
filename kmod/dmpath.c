@@ -1233,6 +1233,7 @@ static void cetrafs_dmpath_upgrade(struct block_device *bdev, struct cetrafs_dmp
                 cetrafs_dmpath_rank_name[min_t(u8, now, CETRAFS_DMPATH_RANK_BLOCKED)], tmp.name, cetrafs_dmpath_rank_name[tmp.rank]);
         cetrafs_dmpath_drop_refs(slot);
         *slot = tmp;
+        cetrafs_dmpath_announce(bdev, slot);
         found = false; /* the slot holds the references now */
     } else if (slot->dm_dev == bdev->bd_dev) {
         unsigned int up = max(READ_ONCE(cetrafs_dmpath_upgrade_secs), 1u);
