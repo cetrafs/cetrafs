@@ -18,7 +18,11 @@
 # parent's namespace lock while it waits):
 #   1. completes in well under the resolution's 4 s (the working path);
 #   2. once the look is done, CAW goes via the optimised port;
-#   creates succeed, the mount runs on, fsck clean.
+#   creates succeed, the mount runs on, fsck clean;
+#   3. the move is announced like any other choice of path: "sending
+#      COMPARE AND WRITE via <the optimised port>" is in the log. The move
+#      once logged only "moving CAW there", so the line an admin (and
+#      dmpath_alua_prefers_active.sh) looks for still named the old port.
 #
 # DISCRIMINATION: dmpath_upgrade_drops_first=1: the second create waits
 # out the resolution.
@@ -83,6 +87,7 @@ round() {
     echo 0 >$P/dmpath_resolve_delay_ms
     : >"$mnt/d/c1" || rc=1
     RES="used=$used spare=$spare second_ms=$ms after=$(dmesg_since "$mark" | via | tail -1) rc=$rc"
+    RES="$RES announced=$(dmesg_since "$mark" | sed -n 's/.*sending COMPARE AND WRITE via \([a-z]*\).*/\1/p' | tail -1)"
     RES="$RES stopped=$(dmesg_since "$mark" | grep -c STOPPED || true)"
     echo 0 >$P/dmpath_upgrade_drops_first
     ct_umount "$mnt"
@@ -100,6 +105,9 @@ log "fixed: $R"
 [ "$(get after "$R")" = "$(get spare "$R")" ] && [ "$(get rc "$R")" = 0 ] && [ "$(get stopped "$R")" = 0 ] &&
     [ "$(get fsck_err "$R")" = 0 ] &&
     pass "2: the look then moved CAW to the optimised $(get spare "$R"); creates ok, fsck clean" || fail "2: $R"
+[ "$(get announced "$R")" = "$(get spare "$R")" ] &&
+    pass "3: the move announced CAW via the optimised $(get spare "$R")" ||
+    fail "3: the move to $(get spare "$R") was not announced (last 'sending ... via' named '$(get announced "$R")'): $R"
 [ "$(get second_ms "$C")" -ge 2500 ] &&
     pass "control: with the working path dropped first, the create waited $(get second_ms "$C") ms" ||
     fail "control: $C -- the suite does not reach the look"
