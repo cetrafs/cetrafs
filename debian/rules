@@ -28,6 +28,7 @@ override_dh_auto_install:
 	install -m 0755 userspace/growfs.cetra debian/cetrafs-tools/usr/sbin/
 	install -m 0755 userspace/caw-probe.cetra debian/cetrafs-tools/usr/sbin/
 	install -m 0755 userspace/label.cetra  debian/cetrafs-tools/usr/sbin/
+	install -m 0755 userspace/resnap.cetra debian/cetrafs-tools/usr/sbin/
 	# udev: names cetrafs volumes in /dev/disk/by-uuid and by-label
 	install -d debian/cetrafs-tools/usr/lib/udev/rules.d
 	install -m 0755 userspace/cetrafs_id debian/cetrafs-tools/usr/lib/udev/

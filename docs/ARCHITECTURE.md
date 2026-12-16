@@ -496,6 +496,17 @@ format; `growfs.cetra` is under "Growing a volume" above, `defrag.cetra`
 moves one file's blocks into a contiguous run on a mounted volume, and
 `caw-probe.cetra` reports whether a device offers atomic COMPARE AND WRITE,
 and `label.cetra` shows or (offline) changes the volume label.
+`resnap.cetra` lists the volumes a host sees by UUID, marking devices
+that share one (array snapshots, clones and replicas of one volume), and
+resignatures an unused copy offline: under the repair claim, and only
+after the live-peer probe has found nobody beating in it, it records
+every registered row as a peer that watched it stop would (departure
+DEAD, fence epoch moved), then writes a new UUID and the label
+`snap-<8 hex of the old UUID>-<old label>` into block 0 and its copy.
+Nothing is replayed by the tool: the first mount reclaims the dead rows
+-- journals, Zone Groups, pending frees -- as after a crash, with no
+stale-window wait, and a host that had the original mounted re-attaches
+to its own row as after a crash.
 
 libblkid has no cetrafs probe, so udev's own rules leave a cetrafs volume
 unnamed. `cetrafs-tools` ships `61-cetrafs.rules` and its helper
@@ -514,7 +525,7 @@ re-runs multipath and LVM on every disk of a running hypervisor): the
 package's postinst, to every device `cetrafs_id` recognises (skipping
 multipath member paths and suspended device-mapper devices, 5 s per
 read), so existing volumes are linked at install with no reboot; and
-`mkfs.cetra` and `label.cetra`, to the device they wrote, on the host
+`mkfs.cetra`, `label.cetra` and `resnap.cetra`, to the device they wrote, on the host
 they ran on. Other nodes relink a relabelled volume at their own next
 event for it.
 

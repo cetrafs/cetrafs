@@ -1,0 +1,111 @@
+.\" SPDX-License-Identifier: AGPL-3.0-or-later OR LicenseRef-cetrafs-Proprietary
+.TH RESNAP.CETRA 8 "December 2026" "cetrafs" "System Administration"
+.SH NAME
+resnap.cetra \- find and resignature array snapshots of a cetrafs volume
+.SH SYNOPSIS
+.B resnap.cetra list
+.br
+.B resnap.cetra resignature
+.RB [ \-L
+.IR label ]
+.I device
+.SH DESCRIPTION
+A snapshot, clone or replica of a cetrafs LUN taken on the storage array
+is a whole copy of the volume. It carries the original's volume UUID and
+a copy of its Node Registry as it was at that instant, so every host
+that had the original mounted still looks registered in it. Presented
+next to the original, it is a second device with the first one's
+identity.
+.B resnap.cetra
+gives such a copy an identity of its own, so it can be mounted beside
+the original to restore files or VM disks, or at another site for
+disaster recovery.
+.SS list
+Prints every cetrafs volume this host sees: UUID, device, size, the
+hosts its registry still records, and label. Devices that carry the
+same UUID are copies of one volume and are marked. A multipath path is
+not listed apart from its multipath device.
+.SS resignature
+Makes an unused copy a volume of its own. The volume must be unmounted
+on every node. Like
+.B "fsck.cetra \-r"
+and
+.BR label.cetra ,
+the tool takes the volume's repair claim, so no node can mount it
+meanwhile, and refuses if any node is still heartbeating in it. On a
+copy every registration is frozen, and proving that takes up to one
+stale window (two minutes by default). This check is what stops the
+command from ever changing a volume that is in use, the original
+included.
+.PP
+Nothing on the device tells a copy from its original. The original,
+unmounted on every node, is resignatured too if it is named: check with
+.B resnap.cetra list
+which device is the copy before running it.
+.PP
+It then:
+.IP \(bu 2
+records every host registered in the copy as gone, as an operator's
+declaration through the
+.B dead=
+control does. A host that had unmounted cleanly is left as it is. The first mount of the copy reclaims them at
+once: their journals are replayed and their space taken back by the
+kernel, as after a crash. Nothing is replayed by this tool. A host that
+had the original mounted finds its own old registration and resumes it
+as after a crash; it watches it for one stale window first. A host that was not in the original
+cluster, such as one at a disaster-recovery site, takes over one of
+the dead registrations when no free one is left;
+.IP \(bu 2
+writes a new volume UUID, and the label
+.BI snap- xxxxxxxx - label
+(the first eight hex digits of the old UUID and the old label, cut to
+32 bytes) or the one given with
+.BR \-L ,
+in the superblock and in its copy. A copy of the superblock that does
+not verify is left for
+.B "fsck.cetra \-r"
+to rewrite.
+.PP
+If the command is stopped after the superblock was written but before
+its copy, running it again finishes that resignature: it keeps the new
+UUID and label and writes them to the copy.
+.PP
+The old and new UUID and label are printed. The copy holds the data as
+the array captured it: the state a sudden power loss of every host
+would have left. For a consistent guest file system, freeze the guests
+(the QEMU guest agent) before taking the array snapshot.
+.PP
+A registry row whose checksum fails is reported and left as it is;
+check the copy with
+.B fsck.cetra
+before mounting it.
+.SH OPTIONS
+.TP
+.BI \-L " label"
+The new label, instead of the
+.BR snap\- name.
+Up to 32 bytes of UTF-8.
+.SH EXIT STATUS
+.TP
+.B 0
+Done.
+.TP
+.B 1
+The device holds no cetrafs volume that verifies, or a write failed.
+.TP
+.B 2
+Bad arguments.
+.TP
+.B 3
+The device could not be used: it cannot be opened, it is mounted, a
+node is heartbeating in it, or a repair or grow holds it.
+.SH EXAMPLES
+.EX
+resnap.cetra list
+resnap.cetra resignature /dev/mapper/36000d31000abcdef0000000000000002
+mount \-t cetrafs /dev/mapper/36000d31000abcdef0000000000000002 /mnt/restore
+.EE
+.SH SEE ALSO
+.BR label.cetra (8),
+.BR fsck.cetra (8),
+.BR mkfs.cetra (8)
