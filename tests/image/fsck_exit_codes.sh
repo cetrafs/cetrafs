@@ -9,13 +9,16 @@
 #     minutes; a node mounting meanwhile was never noticed and the walk
 #     over a changing volume ended in a verdict. Without -r (whose claim
 #     keeps mounts out) fsck asks again before giving one.
-#  F8 a Node Registry with no free row -- no new node can ever register
-#     -- was a WARN, and the run ended "OK", exit 0.
+#  F8 a Node Registry with no free row -- no new node could ever register
+#     -- was a WARN, and the run ended "OK", exit 0. Since then the kernel
+#     takes over departed rows (a clean one, or one recorded dead, as its
+#     next incarnation), so such a registry is no longer a problem: a note,
+#     exit 0, and fsck -r still retires the rows nothing references.
 #
 #  1. a heartbeating peer: exit 3.
 #  2. a peer that starts beating during the walk: exit 3, naming it.
-#  3. a full registry of departed rows: exit 1; fsck -r retires them;
-#     then exit 0.
+#  3. a full registry of departed rows: a note naming fsck -r, exit 0;
+#     fsck -r retires them; then exit 0.
 #
 # DISCRIMINATION (2026-11-11, fsck.c before this fix): 1 exits 1; 2
 # ends "OK", exit 0; 3 ends "OK", exit 0.
@@ -67,7 +70,8 @@ for r in 0 1; do
 done
 grep -q "departure=1" <<<"$("$NPOKE" "$DEV" 1)" || { fail "3 setup: row 1 is not departed: $("$NPOKE" "$DEV" 1)"; ct_exit; }
 rc=0; OUT="$("$FSCK" "$DEV" 2>&1)" || rc=$?
-[ "$rc" = 1 ] && grep -q "Node Registry is full" <<<"$OUT" && pass "3: a full registry is a problem, exit 1" ||
+[ "$rc" = 0 ] && grep -q "Node Registry has no free row" <<<"$OUT" &&
+    pass "3: a full registry of departed rows is a note, exit 0 (a new node takes one over)" ||
     fail "3: exit $rc: $(grep -m1 -E 'Registry|OK' <<<"$OUT")"
 OUT="$("$FSCK" -r "$DEV" 2>&1)" || true
 grep -q "registry full: retired node slot" <<<"$OUT" || { fail "3 setup: fsck -r retired nothing: $(tail -2 <<<"$OUT")"; ct_exit; }

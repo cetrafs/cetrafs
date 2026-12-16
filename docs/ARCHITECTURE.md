@@ -260,7 +260,15 @@ At mount (`kmod/node.c`'s `cetrafs_node_register()`, from `fs.c`'s
 `fill_super()`), the module parses its own UUID and scans the table: a row
 already carrying that UUID is re-attached (`hb_seq`/`last_seen` refreshed);
 otherwise the first `FREE` row is claimed by one CAS (the mutator runs only on
-a `FREE` row), and a lost race is retried on the next row. `kmod/heartbeat.c`'s periodic tick renews the row and
+a `FREE` row), and a lost race is retried on the next row. With no `FREE`
+row left, a row whose machine departed `CLEAN` is taken over as it is, and
+failing that a row recorded `DEAD`: the new machine writes its UUID into it
+by the same CAS a re-attach uses, bound to the row as it was judged, and
+becomes that row's next incarnation. What a dead row leaves (its journal
+area, its claims, its Zone Groups) is keyed by the row, not the machine,
+so the mount then recovers it exactly as an unclean re-attach does; the
+departed machine, if it ever runs again, finds a row that is not its own,
+its renewal refuses, and it fences. `kmod/heartbeat.c`'s periodic tick renews the row and
 checks the fence epoch; `cetrafs_node_is_stale()` is the single place that
 decides whether *another* node's row still counts as a live claim.
 

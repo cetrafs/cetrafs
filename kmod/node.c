@@ -358,6 +358,10 @@ struct cetrafs_node_reattach_ctx {
     u64 fence_epoch;   /* out: the epoch in the image the swap committed */
     u64 hb_seq;        /* out: for the caller's log line */
     u32 incarnation;   /* the one this re-attach writes, drawn before the swap */
+    /* A TAKEOVER: the row is another machine's, recorded DEAD, and this
+     * one moves in as that row's next incarnation (no FREE or cleanly
+     * left row was there to claim). */
+    bool takeover;
 };
 
 static int cetrafs_node_reattach_mutate(void *image, unsigned int len, void *priv)
@@ -369,9 +373,12 @@ static int cetrafs_node_reattach_mutate(void *image, unsigned int len, void *pri
 
     /* The row must still be OURS at the moment the swap lands: one freed
      * or re-claimed by someone else between the scan that found it and
-     * this CAS is not re-attachable, and the caller moves on. */
+     * this CAS is not re-attachable, and the caller moves on. A takeover
+     * instead needs it still recorded DEAD (the mark below then proves
+     * it is the very incarnation that was judged). */
     if (cetrafs_le32(ne.state) != CETRAFS_NODE_STATE_REGISTERED ||
-        memcmp(ne.node_uuid, ctx->uuid, CETRAFS_NODE_UUID_LEN) != 0)
+        (ctx->takeover ? cetrafs_le32(ne.departure) != CETRAFS_NODE_DEPART_DEAD
+                       : memcmp(ne.node_uuid, ctx->uuid, CETRAFS_NODE_UUID_LEN) != 0))
         return -EEXIST;
     if (!cetrafs_node_image_ok(&ne))
         return -EUCLEAN;
@@ -387,6 +394,14 @@ static int cetrafs_node_reattach_mutate(void *image, unsigned int len, void *pri
         return -EEXIST;
     }
 
+    if (ctx->takeover) {
+        /* This machine's identity from now on. The departed machine, if
+         * it ever runs again, finds a row that is not its own: its
+         * renewal refuses (cetrafs_node_renew_mutate()) and it fences. */
+        memcpy(ne.node_uuid, ctx->uuid, CETRAFS_NODE_UUID_LEN);
+        memset(ne.label, 0, sizeof(ne.label));
+        strscpy(ne.label, init_utsname()->nodename, sizeof(ne.label));
+    }
     ne.hb_seq = cetrafs_cpu_to_le64(cetrafs_le64(ne.hb_seq) + 1);
     ne.last_seen = cetrafs_cpu_to_le64(ktime_get_real_seconds());
     ne.departure = cetrafs_cpu_to_le32(CETRAFS_NODE_DEPART_NONE); /* mounted again */
@@ -1358,6 +1373,12 @@ static int cetrafs_node_nocaw_settle(struct super_block *sb, u32 idx, const u8 *
     return 0;
 }
 
+/* TEST ONLY: registration never takes over a row recorded DEAD, as before
+ * (tests/kernel/node_takeover_dead.sh's negative control). */
+static bool cetrafs_takeover_dead_off;
+cetrafs_test_param(takeover_dead_off, cetrafs_takeover_dead_off, bool, 0644);
+MODULE_PARM_DESC(takeover_dead_off, "TEST ONLY: a mount with no free row does not take over a row recorded dead");
+
 int cetrafs_node_register(struct super_block *sb,
                           u32 file_lock_mode,
                           u32 *out_node_id,
@@ -1553,6 +1574,68 @@ int cetrafs_node_register(struct super_block *sb,
             continue;
         }
         return ret; /* real I/O error */
+    }
+
+    /*
+     * Pass 4: no FREE row and none left cleanly -- move into a row
+     * recorded DEAD, as its next incarnation. Without this a machine
+     * that dies for good blocks its replacement forever on a registry
+     * sized to the cluster (mkfs -M), and an array copy resignatured for
+     * disaster recovery (resnap.cetra) admits none of the hosts that
+     * will run it.
+     *
+     * What a dead row leaves behind is keyed by its ROW, never by the
+     * machine: its journal area, its claims (lock, presence bit, replay
+     * claim: row + incarnation) and its Zone Groups. An unclean
+     * re-attach already settles exactly those for the row's own machine
+     * (replay the own area, sweep the own claims, reconcile the owned
+     * Zone Groups), so a takeover is that re-attach with this machine's
+     * UUID written in: the same swap, bound to the row as it was judged
+     * (a peer's reclaim, a beat or another taker in between makes it
+     * miscompare and we move on), the fence epoch carried through, and
+     * the mount's own-row recovery run as after a crash.
+     *
+     * DEAD is a verdict peers already act on at once
+     * (cetrafs_node_is_stale_entry()): a watching peer, the no-CAW gate
+     * or an operator (controls dead=, resnap.cetra) wrote it, and every
+     * one of them moved the lease, so the departed machine -- if it is in
+     * fact still running -- fences at its next renewal, which also
+     * refuses a row carrying another machine's UUID.
+     */
+    if (!lost_race && !READ_ONCE(cetrafs_takeover_dead_off)) {
+        for (idx = 0; idx < count; idx++) {
+            struct cetrafs_node_reattach_ctx ctx = {.uuid = my_uuid.b,
+                                                    .hb_interval = cetrafs_heartbeat_interval_secs(sb),
+                                                    .stale_secs = cetrafs_sb_stale_secs(sb),
+                                                    .file_lock_mode = file_lock_mode,
+                                                    .caps = cetrafs_node_my_caps(sb),
+                                                    .takeover = true};
+            char was[CETRAFS_NODE_LABEL_LEN + 1];
+
+            ret = cetrafs_read_node_entry(sb, idx, &ne);
+            if (ret)
+                return ret;
+            if (cetrafs_le32(ne.state) != CETRAFS_NODE_STATE_REGISTERED ||
+                cetrafs_le32(ne.departure) != CETRAFS_NODE_DEPART_DEAD || !cetrafs_node_image_ok(&ne))
+                continue;
+            cetrafs_row_mark_of(&ctx.expect, &ne);
+            ctx.incarnation = cetrafs_node_new_incarnation(ctx.expect.incarnation);
+            memcpy(was, ne.label, sizeof(ne.label)); /* not always terminated (node_label_unterminated.sh) */
+            was[sizeof(ne.label)] = '\0';
+            ret = cetrafs_cas_record(sb, cetrafs_node_row_lba(sb, idx), cetrafs_node_reattach_mutate, &ctx);
+            if (ret == -EEXIST)
+                continue; /* reclaimed, re-attached or taken since: not this one */
+            if (ret)
+                return ret;
+            pr_info("node registration: no free row -- took over row %u, recorded dead (was %s); recovering what "
+                    "it left as after a crash\n",
+                    idx, was[0] ? was : "unnamed");
+            cetrafs_sb_note_unclean_reattach(sb);
+            cetrafs_sb_set_fence_epoch(sb, ctx.fence_epoch);
+            cetrafs_sb_set_incarnation(sb, ctx.incarnation);
+            *out_node_id = idx;
+            return 0;
+        }
     }
 
     pr_err("node registration: %s claiming a row (%u rows)\n", lost_race ? "lost every race" : "found none free",
