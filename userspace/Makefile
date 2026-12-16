@@ -11,9 +11,10 @@ FSCK = fsck.cetra
 DEFRAG = defrag.cetra
 GROWFS = growfs.cetra
 LABEL = label.cetra
+RESNAP = resnap.cetra
 FSID = cetrafs_id
 
-all: $(MKFS) $(FSCK) $(DEFRAG) $(GROWFS) $(LABEL) $(FSID)
+all: $(MKFS) $(FSCK) $(DEFRAG) $(GROWFS) $(LABEL) $(RESNAP) $(FSID)
 
 # The shared on-disk-format header is a prerequisite: editing it MUST
 # rebuild every tool, or a stale binary parses the new layout with the
@@ -66,6 +67,9 @@ $(GROWFS): growfs.c $(HDRS)
 $(LABEL): label.c $(HDRS)
 	$(CC) -D_FILE_OFFSET_BITS=64 -I $(SDIR)/include -O2 -std=gnu99 -Wall -Wextra -Wjump-misses-init $(WERROR) $(TOOL_CFLAGS) $(HARDEN) $(TOOL_LDFLAGS) -o $@ $<
 
+$(RESNAP): resnap.c $(HDRS)
+	$(CC) -D_FILE_OFFSET_BITS=64 -I $(SDIR)/include -O2 -std=gnu99 -Wall -Wextra -Wjump-misses-init $(WERROR) $(TOOL_CFLAGS) $(HARDEN) $(TOOL_LDFLAGS) -o $@ $<
+
 # The udev helper (61-cetrafs.rules): reads block 0, writes nothing.
 $(FSID): cetrafs_id.c $(HDRS)
 	$(CC) -D_FILE_OFFSET_BITS=64 -I $(SDIR)/include -O2 -std=gnu99 -Wall -Wextra -Wjump-misses-init $(WERROR) $(TOOL_CFLAGS) $(HARDEN) $(TOOL_LDFLAGS) -o $@ $<
@@ -76,7 +80,7 @@ $(FSID): cetrafs_id.c $(HDRS)
 # wrong-endian access is a type error. Needs sparse installed; the
 # tools build fine without it (plain-int __le on a normal compiler).
 endian-check:
-	@for f in mkfs.c fsck.c defrag.c growfs.c label.c cetrafs_id.c; do \
+	@for f in mkfs.c fsck.c defrag.c growfs.c label.c resnap.c cetrafs_id.c; do \
 	  sparse -fmax-warnings=5000 -I $(SDIR)/include -I $(CURDIR) \
 	    -D_FILE_OFFSET_BITS=64 $$f; \
 	done
@@ -87,6 +91,7 @@ clean:
 	rm -f $(DEFRAG)
 	rm -f $(GROWFS)
 	rm -f $(LABEL)
+	rm -f $(RESNAP)
 	rm -f $(FSID)
 
 format:

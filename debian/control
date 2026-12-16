@@ -36,6 +36,7 @@ Description: clustered shared-disk filesystem (VMFS alternative) - userspace too
   * growfs.cetra - grow a volume into space the device already has
   * caw-probe.cetra - check that a device offers atomic COMPARE AND WRITE
   * label.cetra  - show or change a volume's label
+  * resnap.cetra - find array snapshots of a volume and resignature them
  .
  A udev rule (61-cetrafs.rules, with its helper cetrafs_id) names every
  cetrafs volume in /dev/disk/by-uuid and a labelled one in
