@@ -84,7 +84,8 @@ creates no journals.
 .TP
 .BI \-M " nodes"
 The most nodes that can ever mount the volume (the Node Registry's size).
-Default 64.
+Default 64. With every row taken, a new machine takes over the row of one
+that left, cleanly or recorded dead.
 .TP
 .BI \-A " KiB"
 Data alignment in KiB. Every Block Group and its data region start on a

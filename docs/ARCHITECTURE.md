@@ -28,7 +28,7 @@ and `docs/` the long-form detail.
 | Sparse-file APIs | Functional | `SEEK_HOLE`/`SEEK_DATA` and `FS_IOC_FIEMAP`, so `cp --sparse=auto`, `tar -S`, `qemu-img convert` and `filefrag` all work on a thin image |
 | Discard / `UNMAP` | Functional | An emptied Block Group's data region is discarded as it goes back to the unowned pool (on by default where the device supports discard; `nodiscard` or the `discard` control turns it off), and `fstrim` (`FITRIM`) discards the free runs inside the Block Groups a node owns, each one claimed before its UNMAP and held against every free path, then the pool groups handed back while discard was off (each once: a mark in the descriptor says it is done). With `-o discard` (off by default) runs freed inside a node's own Block Groups are also discarded a moment later, batched, through the same claim. `kmod/discard.c`, `docs/DISCARD-DESIGN.md` |
 | Growing a volume | Functional, **online or offline** | `growfs.cetra` extends the Block Group chain into space the device already has. On a host that has the volume mounted it grows it LIVE: it writes the new Block Groups and their table segment past the published end under the volume's repair claim, then hands the new superblock to `CETRAFS_IOC_GROW`, and the kernel re-checks the whole layout before it credits the pool, links the segment and swaps block 0 (`kmod/grow.c`). New Block Groups go to the unowned pool. Every node catches up through `layout_gen` on its heartbeat, or at once when it meets an address past the end it knows; the layout is one object published by pointer (`struct cetrafs_bg_layout`, `kmod/fs.c`). Unmounted, it grows offline as before. Two-node coverage is `ctest/` |
-| Not built | — | Multi-extent (spanned-across-LUNs) volumes, snapshot/clone resignaturing, VAAI-style offload beyond ATS (no `XCOPY`, no `WRITE SAME`), special files (`mknod`), `O_TMPFILE`, POSIX ACLs |
+| Not built | — | Multi-extent (spanned-across-LUNs) volumes, VAAI-style offload beyond ATS (no `XCOPY`, no `WRITE SAME`), special files (`mknod`), `O_TMPFILE`, POSIX ACLs |
 
 What is deferred and why -- along with the deployment requirements a
 cluster must satisfy -- is documented at cetrafs.com.
@@ -244,7 +244,7 @@ and the inode lock fields store elsewhere.
 | fence_epoch | the node's lease: bumped by whoever reclaims this row's claims; the owner self-fences when it changes |
 | fenced_by, fence_reason, fenced_at | who last fenced this row (its registry row index, or `CETRAFS_NODE_ID_NONE` if the fencer had no row), why (`CETRAFS_FENCE_RECLAIM`, or `CETRAFS_FENCE_NOCAW_MOUNT` for the no-CAW mount watch; `NONE` = never fenced), and when (unix seconds). Stamped in the same compare-and-write that bumps `fence_epoch`, so the victim's log can name the fencer (format 0x000A) |
 | hb_interval_secs | this node's own tick rate, so a peer judges staleness against the rate the node actually beats at, not the observer's setting |
-| departure | why a REGISTERED row is not beating (0x000A): `NONE` (mounted, or crashed with no verdict yet -- observers watch hb_seq), `CLEAN` (the node unmounted and said so: peers reclaim at once, and it re-attaches with nothing to sweep), `DEAD` (a peer watched it stop and recorded the verdict while fencing it -- the no-CAW mount gate: nobody watches it again, and when it comes back it re-attaches as after a crash and sweeps its old claims). Registration and re-attach set `NONE`. These used to share one sentinel, `last_seen == 0`, and a node declared dead came back as if it had left cleanly (L3) |
+| departure | why a REGISTERED row is not beating (0x000A): `NONE` (mounted, or crashed with no verdict yet -- observers watch hb_seq), `CLEAN` (the node unmounted and said so: peers reclaim at once, and it re-attaches with nothing to sweep), `DEAD` (a peer watched it stop and recorded the verdict while fencing it -- the no-CAW mount gate: nobody watches it again, and when it comes back it re-attaches as after a crash, with no twin watch, and sweeps its old claims). Registration and re-attach set `NONE`. These used to share one sentinel, `last_seen == 0`, and a node declared dead came back as if it had left cleanly (L3) |
 | incarnation | random, nonzero, drawn afresh at every registration and re-attach (0x000A): which mount of the node the row is now. Every claim the node stamps carries it beside the row number |
 | stale_secs | this node's own stale window (how long it waits for a silent peer), re-written every beat since it is a runtime control. The tools (`mkfs`, `fsck`, `growfs`) watch a live-looking row for the longest window any live row advertises, floored at four of its beats; a value outside 15..240 counts as 240 (format 0x000A) |
 | caps | `__le32` bitmask of node capabilities (e.g., `CETRAFS_NODE_CAP_LIVE_GROW`), set by the node at registration. Gates features that require understanding new on-disk structures or sematics; a 0.8.x node without the bit cannot mount during a live grow |
@@ -258,8 +258,12 @@ row's state and checksum.
 
 At mount (`kmod/node.c`'s `cetrafs_node_register()`, from `fs.c`'s
 `fill_super()`), the module parses its own UUID and scans the table: a row
-already carrying that UUID is re-attached (`hb_seq`/`last_seen` refreshed);
-otherwise the first `FREE` row is claimed by one CAS (the mutator runs only on
+already carrying that UUID is re-attached (`hb_seq`/`last_seen` refreshed).
+A row not left `CLEAN` is first watched for one stale window, so a second
+machine with the same UUID (a cloned VM) that is still beating in it is
+refused rather than merged into it; a row recorded `DEAD` is not watched,
+since whoever recorded it moved its fence lease and a machine still holding
+it fences at its next renewal. Otherwise the first `FREE` row is claimed by one CAS (the mutator runs only on
 a `FREE` row), and a lost race is retried on the next row. With no `FREE`
 row left, a row whose machine departed `CLEAN` is taken over as it is, and
 failing that a row recorded `DEAD`: the new machine writes its UUID into it
@@ -503,10 +507,12 @@ after the live-peer probe has found nobody beating in it, it records
 every registered row as a peer that watched it stop would (departure
 DEAD, fence epoch moved), then writes a new UUID and the label
 `snap-<8 hex of the old UUID>-<old label>` into block 0 and its copy.
-Nothing is replayed by the tool: the first mount reclaims the dead rows
--- journals, Zone Groups, pending frees -- as after a crash, with no
-stale-window wait, and a host that had the original mounted re-attaches
-to its own row as after a crash.
+`--force` skips the probe, and the stale window it takes, for a script
+that already knows the device is an unused copy. Nothing is replayed by
+the tool: the first mount reclaims the dead rows -- journals, Zone Groups,
+pending frees -- as after a crash, with no stale-window wait, and a host
+that had the original mounted re-attaches to its own row, recorded dead,
+at once.
 
 libblkid has no cetrafs probe, so udev's own rules leave a cetrafs volume
 unnamed. `cetrafs-tools` ships `61-cetrafs.rules` and its helper

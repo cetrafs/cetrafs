@@ -26,7 +26,7 @@ make check
 ```
 
 That is the gate. It runs every suite under `tests/image/` and
-`tests/kernel/` -- **1,033 suites, 8,220 individual assertions** --
+`tests/kernel/` -- **1,035 suites, 8,253 individual assertions** --
 against a loop-backed volume, and exits nonzero if any assertion fails
 OR if any suite aborts without failing one. Nothing ships on a red gate.
 
@@ -63,7 +63,7 @@ writes the structures, a poke helper corrupts exactly one of them, and
 
 This is where the on-disk format is pinned down -- superblock
 validation, geometry, the version window that lets a previous release's
-volume be grown rather than rebuilt, and the 118 distinct errors
+volume be grown rather than rebuilt, and the 116 distinct errors
 `fsck.cetra` can name.
 
 One of them asserts something else: that a fault costs ONE complaint.
@@ -75,7 +75,7 @@ unbounded is still the bug.
 
 ### `tests/kernel/` -- the regression suite proper
 
-931 suites, one concern each, against a loaded module and a real mount.
+937 suites, one concern each, against a loaded module and a real mount.
 Roughly by area:
 
 | area | what it covers |

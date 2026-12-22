@@ -60,7 +60,8 @@ cross-node traffic at all.
 | Online maintenance | live grow, defragmentation, background leak scrub, UNMAP/`fstrim` to a thin LUN |
 
 What it does not do, by design or not yet: POSIX ACLs, special files,
-snapshots, volumes spanning several LUNs, `XCOPY`/`WRITE SAME` offload,
+filesystem snapshots (array snapshots and clones of a volume are mounted
+with `resnap.cetra`), volumes spanning several LUNs, `XCOPY`/`WRITE SAME` offload,
 POSIX byte-range locks across nodes. The full list, with reasons, is
 `docs/internal/LIMITATIONS.md`.
 

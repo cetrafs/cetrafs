@@ -59,15 +59,31 @@ contested claim, the same idea as VMFS's ATS — not over a network.
   LUN (`fstrim`, and an emptied Block Group handed back), a background
   scrubber that reclaims leaked blocks, and an `fsck.cetra` that repairs
   the mechanically-derivable faults and refuses the ambiguous ones.
+- **Array snapshots and replicas**: `resnap.cetra` finds the devices that
+  are copies of one volume and gives a snapshot, clone or replica an
+  identity of its own, so it mounts next to the original or at a
+  disaster-recovery site.
 
 ## Status
 
-**Ready for production use on its target workload** — VM disk images on a
-shared, CAW-capable LUN. The on-disk format, the cluster protocol and the
-recovery paths are complete, and the open-defect list is empty.
+**Stable, and ready for production use on its target workload**: VM disk
+images on a shared, CAW-capable LUN. The on-disk format, the cluster
+protocol and the recovery paths are complete, and the open-defect list is
+empty.
+
+Since the first public release (0.8, October 2026) cetrafs has run on
+users' clusters over Fibre Channel, iSCSI and SAS arrays, and **no one has
+reported data corruption**. What users did report was setup, packaging,
+performance, multipath handling and one crash at unmount, and every one of
+those is fixed.
+
+With array snapshots, clones and replicas now resignatured and mounted
+next to the original (`resnap.cetra`), the feature gap with VMFS is
+closed. The on-disk format is unlikely to change soon: no feature request
+so far has needed it.
 
 That claim rests on the test effort, which is larger than the
-filesystem: 1,033 regression suites and 8,220 assertions per gate, a
+filesystem: 1,035 regression suites and 8,253 assertions per gate, a
 negative control in five suites of six proving each fails without the
 fix it guards, 62 two-node scenarios on real Fibre Channel and iSCSI
 storage,

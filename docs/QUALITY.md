@@ -15,18 +15,19 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
 
 | | |
 |---|---|
-| Automated regression suites (`make check`) | **1,033** -- 935 against a mounted kernel module, 98 against the tools alone |
-| Assertions per full gate | **8,220**, every one of which must pass; a suite that aborts without failing an assertion also fails the gate |
-| Suites with a negative control | about **five in six** of the 935 kernel suites name the protection they test and prove the test fails without it |
-| Test-only switches in the module | **900** -- each removes one protection, injects one fault, or stalls one step to widen a race, so a suite can show *that* protection is what prevents the damage; refused in a release build |
+| Automated regression suites (`make check`) | **1,035** -- 937 against a mounted kernel module, 98 against the tools alone |
+| Assertions per full gate | **8,253**, every one of which must pass; a suite that aborts without failing an assertion also fails the gate |
+| Suites with a negative control | about **five in six** of the 937 kernel suites name the protection they test and prove the test fails without it |
+| Test-only switches in the module | **901** -- each removes one protection, injects one fault, or stalls one step to widen a race, so a suite can show *that* protection is what prevents the damage; refused in a release build |
 | Two-node scenarios on real shared storage (`ctest/`) | **62**; the release suite runs 53 of them, ~500 cross-node assertions, on Fibre Channel and iSCSI LUNs with real COMPARE AND WRITE |
-| Mechanical checks on the source itself | **209** -- locking order, sleeping under spinlocks, allocator families, async drains, signal handlers, one per bug class where a grep can decide it |
+| Mechanical checks on the source itself | **210** -- locking order, sleeping under spinlocks, allocator families, async drains, signal handlers, one per bug class where a grep can decide it |
 | Bug classes on file | **62**, each with the question an audit must ask, a sweep of the tree, and a mechanical check or instrument |
-| Distinct faults `fsck.cetra` names | **118** errors (131 findings with warnings); the image suites inject faults one at a time and require `fsck` to name the one injected |
+| Distinct faults `fsck.cetra` names | **116** errors (129 findings with warnings); the image suites inject faults one at a time and require `fsck` to name the one injected |
 | Fuzz campaigns per release | 4: hostile images against `fsck` and against the mount path, blind and field-aware |
 | Crash-consistency scenarios | 8, replaying every write the filesystem made up to an arbitrary cut |
-| Performance entries | **45** in `docs/PERFORMANCE.md`, each measured on real SAN hardware; the rules among them name the test that guards them |
+| Performance entries | **43** in `docs/PERFORMANCE.md`, each measured on real SAN hardware; the rules among them name the test that guards them |
 | Lines of test code | **~158,000** -- 1.5x the kernel module and tools combined |
+| Data corruption reported by users | **none** since the first public release (0.8, October 2026) |
 | Known open defects | **none** (`docs/internal/OPEN-DEFECTS.md` is kept empty by fixing, not by moving things out of it) |
 
 ---
@@ -37,12 +38,12 @@ This page is the summary. `docs/TEST-SUITES.md` is the full map, and
    reproduces the fault. The fix is then removed -- or its test-only switch
    flipped -- and the suite must fail. A check that has never been seen to
    fail is not counted as coverage.
-2. **The full gate.** All 1,033 suites on loop-backed volumes, sharded across
+2. **The full gate.** All 1,035 suites on loop-backed volumes, sharded across
    three machines. Nothing ships on a red gate, and a
    change to the userspace tools gets the whole gate too: almost every kernel
    suite runs `mkfs` and `fsck`.
 3. **The source invariants.** `image/source_invariants.sh` reads the code,
-   not its behaviour: 209 checks that hold the tree to rules learned from
+   not its behaviour: 210 checks that hold the tree to rules learned from
    real bugs (below).
 4. **The two-node suite on real hardware.** `ctest/` drives two or three
    machines against one shared LUN. It is the only tier that exercises the
@@ -199,27 +200,33 @@ counts the operations rather than timing them.
 
 ## The last validation run
 
-The 0.11.1 release tree, 2026-12-14, on Proxmox VE 7.3.6 (three amd64
-nodes), with the KASAN run on 7.2.11 (arm64):
+The 0.11.2 release tree, 2026-12-22, on Proxmox VE 7.3.6 (three amd64
+nodes). Since 0.11.1 no data path changed: what is new is node
+registration (a mount takes over a row recorded dead, and a host
+re-attaches its own dead row without waiting a stale window), the
+`resnap.cetra` tool, and an `fsck` note in place of an error.
 
 | stage | result |
 |---|---|
-| full gate, 1,026 suites, twice: at the device's data alignment and with it forced | **8,158 assertions** per gate. One failed once in the two: a suite's sampler read the lock free during a legitimate release-and-restart and took it for the fault it watches for. The suite was corrected and its control proved again |
-| full gate on a KASAN kernel | 0 KASAN reports. Three suites shorten the node's lease to about 2 s, and under the sanitizer a heavy fill outran it; each passes alone, at that lease and at a wider one |
-| after the last kernel change (a compare-and-write that only loses races now retries for up to a second, not a fixed count): full gate again, once on three iSCSI nodes and once on a KASAN kernel | 8,145 and 8,131 assertions, **0 failed**, 0 KASAN reports; the two-node release suite again, 53 of 53 |
-| device suites: COMPARE AND WRITE on a real FC array, through device-mapper | 1,600 of 1,600 contended swaps correct, about 2,000 of them lost a race and retried |
-| two-node release suite, three nodes on an FC multipath LUN | 53 scenarios, 505 cross-node assertions. Three scenarios failed on their own expectations -- one new this release, two that this release's changes had outdated -- and passed on the rig once corrected |
-| crash rig, both halves | passed |
-| fuzz: `fsck` blind / field-aware | 3,000 / 3,000 iterations, 0 findings |
-| fuzz: mount blind / field-aware | 300 / 300 hostile images, 0 findings |
-| soak, a full `fsck` after every round | 200 rounds clean |
-| 2026-12-15, after the volume label, the udev links and a multipath fix: full gate across three nodes on the tree before the last six commits, 1,032 suites | 8,196 assertions, **0 failed**. The six commits after it -- the multipath fix, a mkfs message, the udev relink -- ran their own suites: the new multipath suite 24 of 24, its control seen to fail |
-| sparse file at the 1 EiB limit | passed |
+| full gate, 1,035 suites, across three nodes | **8,253 assertions, 0 failed** |
+| the new suites' negative control: the dead-row re-attach removed from the module | `resnap.sh` fails on that assertion and only there |
+| two-node scenarios for registration and fencing, on an FC multipath LUN: fence and reclaim, reader reclaim, reader re-attach, the twin watch, the repair claim race | all passed; a fenced node that returns re-attaches its row, recorded dead by the peer that reclaimed it, at once, and a live twin is still refused |
+| the same with three nodes: the replay race, sweep against an open replay | passed |
+| resignature of a real array snapshot, presented to a host of the original cluster, by a user on their own array | the snapshot resignatured and mounted beside the original |
 
-Every failure in the run was in a test, not in the filesystem, and each
-corrected test passed when run again. Not repeated for this
-release: the endianness check (the on-disk format did not change), and the
-device suite that needs two separate multipath LUNs.
+Not repeated for this release, because the code they cover did not
+change since the 0.11.1 run: the KASAN gate, the crash rig, the fuzzers,
+soak, the sparse-file limit, the full two-node release suite and the
+device suites.
+
+The 0.11.1 run, 2026-12-14, on the same nodes (KASAN on 7.2.11, arm64):
+full gate twice, 8,158 assertions per gate; the KASAN gate, 0 reports;
+the two-node release suite, 53 scenarios and 505 cross-node assertions;
+COMPARE AND WRITE on a real FC array, 1,600 of 1,600 contended swaps
+correct; the crash rig's two halves; the fuzzers, 3,000 + 3,000 hostile
+images against `fsck` and 300 + 300 against the mount path, 0 findings;
+200 soak rounds clean; the sparse file at the 1 EiB limit. Every failure
+in it was in a test, and each corrected test passed when run again.
 
 ---
 

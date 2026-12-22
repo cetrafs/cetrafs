@@ -160,8 +160,8 @@ and at least one of them has to run before a layer is called clean.
 
 ## Confidence bar
 
-The filesystem itself arrives here already gated: 1,026 suites and
-8,158 assertions per change, a negative control in five suites of six,
+The filesystem itself arrives here already gated: 1,035 suites and
+8,253 assertions per change, a negative control in five suites of six,
 62 two-node scenarios on real shared storage, crash replay, fuzzing, a
 KASAN build and a randomized content oracle whose seeded replays caught
 microsecond-window races at one-in-millions per-operation odds
