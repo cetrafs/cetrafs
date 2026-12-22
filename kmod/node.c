@@ -1208,6 +1208,17 @@ static int cetrafs_node_row_quiet(struct super_block *sb, u32 idx, const cetrafs
 
     if (!pi)
         pi = CETRAFS_HEARTBEAT_INTERVAL_SECS;
+    /* Recorded DEAD: whoever recorded it (a reclaiming peer, the dead=
+     * control, resnap.cetra) moved its fence lease in the same write, so
+     * a machine still holding it fails its next renewal and fences. The
+     * re-attach CAS is bound to the row as read here, so a twin that
+     * takes it back first makes ours miscompare and the mount refuse. */
+    if (cetrafs_le32(ne->departure) == CETRAFS_NODE_DEPART_DEAD) {
+        pr_info("node registration: row %u carries this machine's identity and is recorded dead -- not watching "
+                "it\n",
+                idx);
+        return 0;
+    }
     /* Watched stand still already, by this mount's mode walk, and still
      * at that mark: silent for longer than a window (BM-22). */
     if (cetrafs_sb_row_silent(sb, idx, ne)) {
