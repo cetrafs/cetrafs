@@ -146,9 +146,17 @@ got="$(cat "$MNT2/f")"
 fsid1="$(stat -f -c %i "$MNT")"
 fsid2="$(stat -f -c %i "$MNT2")"
 win="$(announced "$mark")"
+log5="$(dmesg_since "$mark")"
 [ "$got" = snapshot-data ] && [ -z "$win" ] && [ "$fsid1" != "$fsid2" ] &&
     pass "5: the resignatured copy mounts next to the original with no watch, its data intact, its own fsid" ||
     fail "5: data '$got', gate announced '${win}'s, fsid $fsid1 vs $fsid2"
+# 5b: row 0 is this host's own, recorded dead by the resignature: it is
+# taken back without the twin watch (the harness shortens that watch to
+# a few seconds, so only its message shows it ran).
+[[ "$log5" == *"row 0 carries this machine's identity and is recorded dead -- not watching it"* ]] &&
+    [[ "$log5" != *"carries this machine's identity and was not left cleanly -- watching"* ]] &&
+    pass "5b: this host's own row, recorded dead, is re-attached without the twin watch" ||
+    fail "5b: the mount watched this host's own dead row first: $(grep -F 'node registration' <<<"$log5" | tr '\n' '|')"
 
 # 6
 ct_umount "$MNT2"
