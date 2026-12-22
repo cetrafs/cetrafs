@@ -1,3 +1,35 @@
+cetrafs (0.11.2) unstable; urgency=medium
+
+  A feature release for array snapshots and disaster recovery.
+  Recommended if you mount snapshots, clones or replicas of a cetrafs
+  LUN; nothing changes for anyone else.
+
+  * New tool resnap.cetra. "resnap.cetra list" shows every cetrafs
+    volume a host sees and marks the devices that are copies of the
+    same volume. "resnap.cetra resignature" gives a snapshot, clone or
+    replica a new identity, so it can be mounted next to the original
+    or at another site. It refuses a volume still in use, which takes
+    up to two minutes to prove; --force skips that check for scripts
+    that already know the device is an unused copy.
+
+  * A host can now mount a volume whose node slots are all taken by
+    hosts that are gone for good: it takes one of their slots over.
+    This lets a disaster-recovery site mount a copy, and lets a
+    replacement machine join a cluster sized with mkfs.cetra -M.
+    fsck.cetra no longer reports such a volume as an error.
+
+  * A host that lost its storage and was declared gone by the others
+    mounts again at once, instead of waiting two minutes first. The
+    same for a host mounting a resignatured copy of a volume it had
+    mounted.
+
+  * The kernel log names the right path after a multipath failover
+    moves COMPARE AND WRITE to another port.
+
+  No format change: 0.11.1 volumes mount as they are.
+
+ -- Massimo Cetra <mcetra@gmail.com>  Tue, 22 Dec 2026 19:17:53 +0000
+
 cetrafs (0.11.1) unstable; urgency=medium
 
   A feature and speed release for VM datastores. Recommended for
