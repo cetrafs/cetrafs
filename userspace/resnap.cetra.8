@@ -8,6 +8,7 @@ resnap.cetra \- find and resignature array snapshots of a cetrafs volume
 .B resnap.cetra resignature
 .RB [ \-L
 .IR label ]
+.RB [ \-\-force ]
 .I device
 .SH DESCRIPTION
 A snapshot, clone or replica of a cetrafs LUN taken on the storage array
@@ -52,7 +53,7 @@ control does. A host that had unmounted cleanly is left as it is. The first moun
 once: their journals are replayed and their space taken back by the
 kernel, as after a crash. Nothing is replayed by this tool. A host that
 had the original mounted finds its own old registration and resumes it
-as after a crash; it watches it for one stale window first. A host that was not in the original
+as after a crash, at once. A host that was not in the original
 cluster, such as one at a disaster-recovery site, takes over one of
 the dead registrations when no free one is left;
 .IP \(bu 2
@@ -85,6 +86,15 @@ before mounting it.
 The new label, instead of the
 .BR snap\- name.
 Up to 32 bytes of UTF-8.
+.TP
+.B \-\-force
+Do not check whether a node is using the device, and so do not wait the
+stale window that check takes. For a script that already knows the
+device is an unused copy. Named wrongly, a volume in use is
+resignatured under its nodes, which then stop writing to it: every
+other check (the device mounted on this host, a repair or grow holding
+it) still applies, but nothing protects a volume another host has
+mounted.
 .SH EXIT STATUS
 .TP
 .B 0

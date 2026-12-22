@@ -3,7 +3,7 @@
  * resnap.cetra -- find and resignature copies of a cetrafs volume.
  *
  *   resnap.cetra list
- *   resnap.cetra resignature [-L label] <device>
+ *   resnap.cetra resignature [-L label] [--force] <device>
  *
  * An array snapshot, clone or replica of a cetrafs LUN is a whole copy of
  * the volume: the same volume UUID, and a Node Registry frozen at the
@@ -21,7 +21,11 @@
  *     a copy, or the production LUN given by mistake while it is mounted
  *     -- is refused, never touched. Nothing on the device tells a copy
  *     from its original, so the production LUN unmounted on every node
- *     IS resignatured if it is named; `list` is how to tell them apart;
+ *     IS resignatured if it is named; `list` is how to tell them apart.
+ *     --force skips the probe, and with it the one stale window it
+ *     takes, for a script that already knows the device is an unused
+ *     copy: named wrongly, a volume in use is resignatured under its
+ *     nodes, which then fence. The claim and the local checks stay;
  *   - every registry row left by a node that had the original mounted is
  *     recorded DEAD with its fence lease moved, as an operator's
  *     declaration through controls dead= records it (fence reason
@@ -475,7 +479,7 @@ static void write_identity(int fd, uint64_t lba, uint8_t *blk, const uint8_t *uu
     write_all(fd, blk, CETRAFS_BLOCK_SIZE, (off_t) lba * CETRAFS_BLOCK_SIZE, "the superblock");
 }
 
-static int cmd_resignature(const char *dev, const char *want)
+static int cmd_resignature(const char *dev, const char *want, bool force)
 {
     uint8_t blk0[CETRAFS_BLOCK_SIZE], copyblk[CETRAFS_BLOCK_SIZE], uuid[16];
     cetrafs_superblock_t sb, copy;
@@ -534,11 +538,14 @@ static int cmd_resignature(const char *dev, const char *want)
     claim_sb = sb;
     atexit(release_claim);
     cetrafs_test_hold("CETRAFS_TEST_REPAIR_HOLD_SECS");
-    printf("%s: checking that no node is using it (this takes up to one stale window)\n", dev);
-    fflush(stdout);
-    {
+    if (force) {
+        printf("%s: --force: not checking whether a node is using it\n", dev);
+        fflush(stdout);
+    } else {
         char node[CETRAFS_NODE_LABEL_LEN + 1] = {0};
 
+        printf("%s: checking that no node is using it (this takes up to one stale window)\n", dev);
+        fflush(stdout);
         lp = cetrafs_find_live_peer_on(fd, dev, &sb, &row, node, sizeof(node), &age);
         if (lp < 0)
             die_dev("%s: cannot read its Node Registry (I/O error) -- so it is impossible to prove no node uses it",
@@ -628,33 +635,42 @@ static void usage(const char *argv0)
 {
     fprintf(stderr,
             "Usage: %s list\n"
-            "       %s resignature [-L label] <device>\n"
+            "       %s resignature [-L label] [--force] <device>\n"
             "  list         every cetrafs volume this host sees, by UUID; devices that\n"
             "               share one are copies of one volume (snapshot, clone, replica)\n"
             "  resignature  give an unused copy its own identity: a new UUID, the label\n"
             "               snap-<old uuid>-<old label> (or -L), and the original's nodes\n"
             "               recorded as gone so the first mount reclaims them at once.\n"
-            "               Refused if any node is using the device.\n",
+            "               Refused if any node is using the device; proving that\n"
+            "               takes one stale window (2 minutes by default).\n"
+            "  --force      do not check whether a node is using the device. Named\n"
+            "               wrongly, a volume in use is resignatured under its nodes.\n",
             argv0, argv0);
 }
 
 int main(int argc, char **argv)
 {
     const char *label = NULL;
+    bool force = false;
     int i = 2;
 
     if (argc == 2 && !strcmp(argv[1], "list"))
         return cmd_list();
     if (argc >= 3 && !strcmp(argv[1], "resignature")) {
-        if (!strcmp(argv[i], "-L")) {
-            if (argc < 4)
+        while (i < argc - 1) {
+            if (!strcmp(argv[i], "-L") && !label) {
+                label = argv[i + 1];
+                i += 2;
+            } else if (!strcmp(argv[i], "--force") && !force) {
+                force = true;
+                i++;
+            } else {
                 goto bad;
-            label = argv[i + 1];
-            i += 2;
+            }
         }
         if (argc != i + 1 || argv[i][0] == '-')
             goto bad;
-        return cmd_resignature(argv[i], label);
+        return cmd_resignature(argv[i], label, force);
     }
 bad:
     usage(argv[0]);

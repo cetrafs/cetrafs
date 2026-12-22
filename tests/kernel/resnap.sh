@@ -20,6 +20,9 @@
 #   9. a run stopped between block 0 and its copy (the old copy put
 #      back) is FINISHED by running again: block 0 keeps the UUID it was
 #      given, the copy gets it, the label does not nest;
+#  11. --force resignatures a copy a node IS heartbeating in, the
+#      probe skipped (2 is its control: the same copy without it is
+#      refused);
 #  10. -L sets the label; a registered row whose checksum fails is
 #      reported and left as it is; bad arguments exit 2;
 #   8. on a LIO disk with COMPARE AND WRITE and two paths (skipped where
@@ -85,6 +88,8 @@ CTRL="$(copy_of snapctrl)"
 plant "$CTRL"
 LIVE="$(copy_of snaplive)"
 plant "$LIVE"
+FORCED="$(copy_of snapforce)"
+plant "$FORCED"
 RERUN="$(copy_of snaprerun)"
 plant "$RERUN"
 BAD="$(copy_of snapbad)"
@@ -203,13 +208,26 @@ out="$("$U/resnap.cetra" resignature -L restore-01 "$BAD" 2>&1)" || rc=$?
     pass "10a: -L sets the label, and a row with a bad checksum is reported and left alone" ||
     fail "10a: exit $rc, identity '$(ident "$BAD" 0)' / '$(ident "$BAD" 2048)', departures $(row_field "$BAD" 1 departure)/$(row_field "$BAD" 2 departure); output: $out"
 bad_args=""
-for a in "" "resignature" "resignature -L" "resignature -L x" "bogus $COPY" "resignature $COPY extra"; do
+for a in "" "resignature" "resignature -L" "resignature -L x" "resignature --force" \
+    "resignature --force --force $COPY" "bogus $COPY" "resignature $COPY extra"; do
     rc=0
     # shellcheck disable=SC2086
     "$U/resnap.cetra" $a >/dev/null 2>&1 || rc=$?
     [ "$rc" = 2 ] || bad_args="$bad_args [$a]=$rc"
 done
 [ -z "$bad_args" ] && pass "10b: bad arguments exit 2" || fail "10b: exit codes:$bad_args"
+
+# 11
+ct_beat_row "$FORCED" 1
+rc=0
+out="$("$U/resnap.cetra" resignature --force "$FORCED" 2>&1)" || rc=$?
+ct_unbeat
+nf="$(ident "$FORCED" 0)"
+[ "$rc" = 0 ] && [[ "$out" == *"--force: not checking whether a node is using it"* ]] &&
+    [[ "$out" != *"checking that no node is using it"* ]] && [ "${nf%% *}" != "$orig_uuid" ] &&
+    [ "$(ident "$FORCED" 2048)" = "$nf" ] && [ "$(row_field "$FORCED" 0 departure)" = 2 ] &&
+    pass "11: --force resignatures without the probe, even a copy a node is heartbeating in" ||
+    fail "11: exit $rc, identity '$nf' / '$(ident "$FORCED" 2048)', row 0 departure $(row_field "$FORCED" 0 departure); output: $out"
 
 # 8: the CAW path, on a LUN with two paths.
 if disks="$(ct_lio_disks "$LIOIMG" 2 2>&1)"; then
